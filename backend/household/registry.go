@@ -26,20 +26,20 @@ type Policy struct {
 
 // Account is one financial account in the registry.
 type Account struct {
-	ID                  int64    `json:"id"`
-	LedgerAccount       string   `json:"ledger_account"`
-	Kind                string   `json:"kind"`
-	Institution         string   `json:"institution"`
-	Last4               *string  `json:"last4,omitempty"`
-	VPA                 *string  `json:"vpa,omitempty"`
-	SenderIDs           []string `json:"sender_ids"`
-	LegalOwnerMemberID  int64    `json:"legal_owner_member_id"`
-	Purpose             string   `json:"purpose"`
-	SpendDefault        string   `json:"spend_default"`
-	Visibility          string   `json:"visibility"`
-	IsFamilyAccount     bool     `json:"is_family_account"`
-	Access              []Access `json:"access"`
-	Policies            []Policy `json:"settlement_policies"`
+	ID                 int64    `json:"id"`
+	LedgerAccount      string   `json:"ledger_account"`
+	Kind               string   `json:"kind"`
+	Institution        string   `json:"institution"`
+	Last4              *string  `json:"last4,omitempty"`
+	VPA                *string  `json:"vpa,omitempty"`
+	SenderIDs          []string `json:"sender_ids"`
+	LegalOwnerMemberID int64    `json:"legal_owner_member_id"`
+	Purpose            string   `json:"purpose"`
+	SpendDefault       string   `json:"spend_default"`
+	Visibility         string   `json:"visibility"`
+	IsFamilyAccount    bool     `json:"is_family_account"`
+	Access             []Access `json:"access"`
+	Policies           []Policy `json:"settlement_policies"`
 }
 
 // ledgerName derives the ledger account from the registry facts, e.g. Assets:Bank:HDFC-2210 or
