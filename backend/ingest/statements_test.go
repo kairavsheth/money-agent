@@ -1,0 +1,177 @@
+package ingest_test
+
+import (
+	"context"
+	"os"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/kairavsheth/money-agent/backend/db"
+	"github.com/kairavsheth/money-agent/backend/household"
+	"github.com/kairavsheth/money-agent/backend/ingest"
+	"github.com/kairavsheth/money-agent/backend/ledger"
+	"github.com/kairavsheth/money-agent/backend/testdb"
+)
+
+func read(t *testing.T, name string) []byte {
+	b, err := os.ReadFile("../../testdata/statements/" + name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func TestParseCSV(t *testing.T) {
+	p, err := ingest.LoadProfile("generic")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := ingest.ParseCSV(p, read(t, "bank_nov.csv"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 6 {
+		t.Fatalf("got %d rows", len(rows))
+	}
+	if rows[0].Paise != 8500000 || rows[1].Paise != -45000 || *rows[5].Balance != 12830050 {
+		t.Fatalf("rows parsed wrong: %+v", rows)
+	}
+	cp, _ := ingest.LoadProfile("generic_card")
+	crows, err := ingest.ParseCSV(cp, read(t, "card_nov.csv"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(crows) != 4 || crows[0].Paise != -149900 || crows[2].Paise != 1000000 {
+		t.Fatalf("card rows: %+v", crows)
+	}
+}
+
+func str(s string) *string { return &s }
+
+func TestImportStatement(t *testing.T) {
+	d := testdb.New(t)
+	ctx := context.Background()
+	var hh, dad, kairav int64
+	var code string
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(db.InTx(ctx, d.Sys, func(tx pgx.Tx) (err error) {
+		hh, dad, err = household.Create(ctx, tx, "Sheth", "Dad")
+		if err != nil {
+			return err
+		}
+		code, err = household.CreateInvite(ctx, tx, hh, &dad, household.InviteRequest{DisplayName: "Kairav"})
+		if err != nil {
+			return err
+		}
+		dev, err := household.RegisterDevice(ctx, tx, code, make32(), "phone", nil)
+		kairav = dev.MemberID
+		return err
+	}))
+	var bank, card household.Account
+	must(db.AsMember(ctx, d.App, hh, kairav, func(tx pgx.Tx) (err error) {
+		if bank, err = household.CreateAccount(ctx, tx, hh, kairav, household.Account{Kind: "bank", Institution: "Synthetic Bank", Last4: str("2210")}); err != nil {
+			return err
+		}
+		card, err = household.CreateAccount(ctx, tx, hh, kairav, household.Account{Kind: "card", Institution: "Synthetic Card", Last4: str("4417")})
+		return
+	}))
+
+	imp := func(reg int64, profile, file string, closing *int64) ingest.ImportResult {
+		t.Helper()
+		var res ingest.ImportResult
+		must(db.AsMember(ctx, d.App, hh, kairav, func(tx pgx.Tx) (err error) {
+			res, err = ingest.ImportStatement(ctx, tx, ingest.ImportRequest{HouseholdID: hh, MemberID: kairav,
+				RegistryID: reg, Profile: profile, FileName: file, Data: read(t, file), ClosingBalance: closing})
+			return
+		}))
+		return res
+	}
+	r := imp(bank.ID, "generic", "bank_nov.csv", nil)
+	if r.RowsNew != 6 || r.Assertions != 6 || *r.OpeningPaise != 5000000 {
+		t.Fatalf("nov: %+v", r)
+	}
+	if again := imp(bank.ID, "generic", "bank_nov.csv", nil); !again.AlreadyDone {
+		t.Fatal("same file imported twice")
+	}
+	r = imp(bank.ID, "generic", "bank_nov_dec.csv", nil)
+	if r.RowsNew != 2 || r.RowsTotal != 3 {
+		t.Fatalf("overlap: %+v", r)
+	}
+	closing := int64(249750)
+	r = imp(card.ID, "generic_card", "card_nov.csv", &closing)
+	if r.RowsNew != 4 || *r.OpeningPaise != -1000000 {
+		t.Fatalf("card: %+v", r)
+	}
+
+	var gaps []ledger.Gap
+	must(db.InTx(ctx, d.Sys, func(tx pgx.Tx) (err error) {
+		gaps, err = ledger.CheckAssertions(ctx, tx, hh)
+		return
+	}))
+	if len(gaps) != 0 {
+		t.Fatalf("unexpected gaps: %+v", gaps)
+	}
+	bals := map[string]int64{}
+	must(db.InTx(ctx, d.Sys, func(tx pgx.Tx) (err error) {
+		bals, err = ledger.Balances(ctx, tx, hh)
+		return
+	}))
+	if bals["Assets:Bank:Synthetic-Bank-2210"] != 21130150 || bals["Liabilities:Card:Synthetic-Card-4417"] != -249750 {
+		t.Fatalf("balances: %v", bals)
+	}
+
+	// A statement whose balance skips a transaction opens a missing-transaction item for Kairav.
+	imp(bank.ID, "generic", "bank_gap.csv", nil)
+	must(db.InTx(ctx, d.Sys, func(tx pgx.Tx) (err error) {
+		gaps, err = ledger.CheckAssertions(ctx, tx, hh)
+		return
+	}))
+	if len(gaps) != 1 || gaps[0].Diff() != -50000 {
+		t.Fatalf("gaps: %+v", gaps)
+	}
+	var items int
+	must(db.AsMember(ctx, d.App, hh, kairav, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT count(*) FROM inbox_item WHERE kind = 'missing_transaction'`).Scan(&items)
+	}))
+	if items != 1 {
+		t.Fatalf("Kairav sees %d missing-transaction items", items)
+	}
+
+	// Dad (the admin) sees none of Kairav's private entries, postings or items.
+	must(db.AsMember(ctx, d.App, hh, dad, func(tx pgx.Tx) error {
+		var n int
+		for _, q := range []string{`SELECT count(*) FROM journal_entry`, `SELECT count(*) FROM posting`,
+			`SELECT count(*) FROM raw_event`, `SELECT count(*) FROM balance_assertion`, `SELECT count(*) FROM inbox_item`} {
+			if err := tx.QueryRow(ctx, q).Scan(&n); err != nil {
+				return err
+			}
+			if n != 0 {
+				t.Errorf("Dad: %s = %d", q, n)
+			}
+		}
+		return nil
+	}))
+	// Dad cannot import into Kairav's account.
+	err := db.AsMember(ctx, d.App, hh, dad, func(tx pgx.Tx) error {
+		_, err := ingest.ImportStatement(ctx, tx, ingest.ImportRequest{HouseholdID: hh, MemberID: dad,
+			RegistryID: bank.ID, Profile: "generic", FileName: "x.csv", Data: read(t, "bank_gap.csv")})
+		return err
+	})
+	if err != ingest.ErrNotVisible {
+		t.Fatalf("Dad importing into Kairav's account: %v", err)
+	}
+}
+
+func make32() []byte {
+	b := make([]byte, 32)
+	for i := range b {
+		b[i] = byte(i + 1)
+	}
+	return b
+}

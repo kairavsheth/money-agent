@@ -42,7 +42,7 @@ If they disagree, stop and ask the owner.
 | Part | Choice |
 | --- | --- |
 | Android | Kotlin, Jetpack Compose, Room + SQLCipher, WorkManager, Hilt, minSdk 29, target current. Sideloaded, never published to Play |
-| Backend | Python 3.12, FastAPI, one container on Google Cloud Run (asia-south1), scales to zero. No long-running worker: periodic work runs through `POST /tick` |
+| Backend | Go (1.25+), standard `net/http`, `pgx` for Postgres, one container on Google Cloud Run (asia-south1), scales to zero. No long-running worker: periodic work runs through `POST /tick`. The nightly books check runs `bean-check` (Python Beancount) as a subprocess in the same container |
 | Database | Neon Postgres (free plan) is the only database. Enable `btree_gist` (and `pgvector` when semantic search lands) in P0 and confirm both are available |
 | Files | Cloudflare R2: raw emails, statement PDFs, dictation audio. Postgres stores pointers only |
 | Scheduling | One Cloud Scheduler job calls `/tick` every 15 minutes (OIDC-authenticated) |
@@ -51,7 +51,7 @@ If they disagree, stop and ask the owner.
 | Push | FCM from server to phone |
 | Models | Chosen per call by `backend/router` from `models.yaml` and `tasks.yaml` (see Model routing). Initial set: Workers AI Qwen3-30B-A3B, Qwen3-embedding-0.6b, Whisper large-v3-turbo, gpt-oss-120b (tax-rule checker); Claude Haiku 5.5, Claude Sonnet 5.5; Jev optional, shadow only |
 
-The owner may switch the backend to Go. If so, change it here once and keep everything else.
+The owner switched the backend from Python to Go on 2026-12-02. Everything else is unchanged.
 
 ## Layout
 

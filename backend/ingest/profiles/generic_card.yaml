@@ -1,0 +1,14 @@
+# Generic card statement CSV: one Amount column plus a Dr/Cr column. Purchases are Dr, payments and
+# refunds are Cr. Card statements usually have no running balance; pass the closing balance on import.
+name: generic_card
+header_contains: [date, amount]
+columns:
+  date: [date, transaction date, txn date]
+  description: [description, transaction details, details, merchant]
+  ref: [reference, ref no]
+  amount: [amount, amount (in rs.), amount(inr)]
+  direction: [dr/cr, type, debit/credit, cr/dr]
+direction_values:
+  debit: [dr, debit, d]
+  credit: [cr, credit, c]
+date_formats: ["02/01/2006", "02/01/06", "02-01-2006", "2006-01-02", "02 Jan 2006", "02-Jan-2006", "02 Jan 06"]
