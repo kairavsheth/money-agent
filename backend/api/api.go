@@ -1,0 +1,337 @@
+// Package api is the HTTPS surface of the backend (see AGENTS.md, "API between phone and backend").
+// Phone requests are signed with the device key and run under row-level security as that member;
+// /tick is called by Cloud Scheduler with an OIDC token. All amounts are integer paise.
+package api
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"strconv"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/kairavsheth/money-agent/backend/auth"
+	"github.com/kairavsheth/money-agent/backend/db"
+	"github.com/kairavsheth/money-agent/backend/household"
+	"github.com/kairavsheth/money-agent/backend/ingest"
+	"github.com/kairavsheth/money-agent/backend/tick"
+)
+
+type Server struct {
+	Sys       *pgxpool.Pool // owner role: device lookup, registration, /tick
+	App       *pgxpool.Pool // money_app login role: every member request
+	Scheduler interface {
+		Verify(ctx context.Context, r *http.Request) error
+	}
+	Tick *tick.Runner
+	Now  func() time.Time
+	Log  *slog.Logger
+}
+
+func (s *Server) now() time.Time {
+	if s.Now != nil {
+		return s.Now()
+	}
+	return time.Now()
+}
+
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, map[string]string{"status": "ok"}) })
+	mux.HandleFunc("POST /devices/register", s.register)
+	mux.HandleFunc("POST /household/invite", s.member(s.invite))
+	mux.HandleFunc("GET /members", s.member(s.members))
+	mux.HandleFunc("GET /accounts", s.member(s.listAccounts))
+	mux.HandleFunc("POST /accounts", s.member(s.createAccount))
+	mux.HandleFunc("POST /accounts/{id}/access", s.member(s.setAccess))
+	mux.HandleFunc("PUT /accounts/{id}/policies", s.member(s.setPolicy))
+	mux.HandleFunc("POST /statements", s.member(s.importStatement))
+	mux.HandleFunc("GET /inbox", s.member(s.inbox))
+	mux.HandleFunc("GET /balances", s.member(s.balances))
+	mux.HandleFunc("POST /tick", s.tick)
+	return mux
+}
+
+type apiErr struct {
+	status int
+	msg    string
+}
+
+func (e apiErr) Error() string { return e.msg }
+
+func bad(msg string) error { return apiErr{400, msg} }
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	json.NewEncoder(w).Encode(v)
+}
+
+func (s *Server) fail(w http.ResponseWriter, err error) {
+	var ae apiErr
+	var pe *pgconn.PgError
+	switch {
+	case errors.As(err, &ae):
+		writeJSON(w, ae.status, map[string]string{"error": ae.msg})
+	case errors.Is(err, auth.ErrUnauthorized):
+		writeJSON(w, 401, map[string]string{"error": "unauthorized"})
+	case errors.Is(err, household.ErrForbidden), errors.As(err, &pe) && pe.Code == "42501":
+		writeJSON(w, 403, map[string]string{"error": "not allowed"})
+	case errors.Is(err, household.ErrInvalidInvite), errors.Is(err, household.ErrInvalid), errors.Is(err, ingest.ErrBadStatement):
+		writeJSON(w, 400, map[string]string{"error": err.Error()})
+	case errors.Is(err, household.ErrConflict):
+		writeJSON(w, 409, map[string]string{"error": err.Error()})
+	case errors.Is(err, ingest.ErrNotVisible), errors.Is(err, pgx.ErrNoRows):
+		writeJSON(w, 404, map[string]string{"error": "not found"})
+	default:
+		if s.Log != nil {
+			s.Log.Error("request failed", "err", err)
+		}
+		writeJSON(w, 500, map[string]string{"error": "internal error"})
+	}
+}
+
+type memberHandler func(ctx context.Context, tx pgx.Tx, c auth.Caller, r *http.Request) (int, any, error)
+
+// member authenticates a signed phone request and runs the handler as that member under RLS.
+func (s *Server) member(h memberHandler) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		ctx := r.Context()
+		c, err := auth.Device(ctx, s.Sys, r, s.now())
+		if err != nil {
+			s.fail(w, err)
+			return
+		}
+		var status int
+		var out any
+		err = db.AsMember(ctx, s.App, c.HouseholdID, c.MemberID, func(tx pgx.Tx) (err error) {
+			status, out, err = h(ctx, tx, c, r)
+			return
+		})
+		if err != nil {
+			s.fail(w, err)
+			return
+		}
+		writeJSON(w, status, out)
+	}
+}
+
+func decode(r *http.Request, v any) error {
+	dec := json.NewDecoder(io.LimitReader(r.Body, auth.MaxBody))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		return bad("invalid JSON: " + err.Error())
+	}
+	return nil
+}
+
+func pathID(r *http.Request) (int64, error) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		return 0, bad("invalid id")
+	}
+	return id, nil
+}
+
+func (s *Server) register(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		InviteCode string  `json:"invite_code"`
+		PublicKey  string  `json:"public_key"` // base64 Ed25519
+		Label      string  `json:"label"`
+		FCMToken   *string `json:"fcm_token"`
+	}
+	if err := decode(r, &req); err != nil {
+		s.fail(w, err)
+		return
+	}
+	pub, err := base64.StdEncoding.DecodeString(req.PublicKey)
+	if err != nil || len(pub) != 32 {
+		s.fail(w, bad("public_key must be a base64 Ed25519 public key"))
+		return
+	}
+	var d household.Device
+	err = db.InTx(r.Context(), s.Sys, func(tx pgx.Tx) (err error) {
+		d, err = household.RegisterDevice(r.Context(), tx, req.InviteCode, pub, req.Label, req.FCMToken)
+		return
+	})
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, 201, d)
+}
+
+func (s *Server) invite(ctx context.Context, tx pgx.Tx, c auth.Caller, r *http.Request) (int, any, error) {
+	var req household.InviteRequest
+	if err := decode(r, &req); err != nil {
+		return 0, nil, err
+	}
+	code, err := household.CreateInvite(ctx, tx, c.HouseholdID, &c.MemberID, req)
+	if err != nil {
+		return 0, nil, err
+	}
+	return 201, map[string]any{"code": code, "expires_in_hours": int(household.InviteTTL.Hours())}, nil
+}
+
+func (s *Server) members(ctx context.Context, tx pgx.Tx, c auth.Caller, r *http.Request) (int, any, error) {
+	m, err := household.ListMembers(ctx, tx)
+	return 200, map[string]any{"members": m, "me": c.MemberID}, err
+}
+
+func (s *Server) listAccounts(ctx context.Context, tx pgx.Tx, c auth.Caller, r *http.Request) (int, any, error) {
+	list, err := household.ListAccounts(ctx, tx)
+	if list == nil {
+		list = []household.Account{}
+	}
+	return 200, map[string]any{"accounts": list}, err
+}
+
+func (s *Server) createAccount(ctx context.Context, tx pgx.Tx, c auth.Caller, r *http.Request) (int, any, error) {
+	var a household.Account
+	if err := decode(r, &a); err != nil {
+		return 0, nil, err
+	}
+	out, err := household.CreateAccount(ctx, tx, c.HouseholdID, c.MemberID, a)
+	return 201, out, err
+}
+
+func (s *Server) setAccess(ctx context.Context, tx pgx.Tx, c auth.Caller, r *http.Request) (int, any, error) {
+	id, err := pathID(r)
+	if err != nil {
+		return 0, nil, err
+	}
+	var x household.Access
+	if err := decode(r, &x); err != nil {
+		return 0, nil, err
+	}
+	if err := household.SetAccess(ctx, tx, id, x); err != nil {
+		return 0, nil, err
+	}
+	a, err := household.GetAccount(ctx, tx, id)
+	return 200, a, err
+}
+
+func (s *Server) setPolicy(ctx context.Context, tx pgx.Tx, c auth.Caller, r *http.Request) (int, any, error) {
+	id, err := pathID(r)
+	if err != nil {
+		return 0, nil, err
+	}
+	var p household.Policy
+	if err := decode(r, &p); err != nil {
+		return 0, nil, err
+	}
+	if err := household.SetPolicy(ctx, tx, id, p); err != nil {
+		return 0, nil, err
+	}
+	a, err := household.GetAccount(ctx, tx, id)
+	return 200, a, err
+}
+
+// importStatement takes multipart form fields account_id, profile, optional closing_balance_paise,
+// and the CSV as "file". The upload is the signed body.
+func (s *Server) importStatement(ctx context.Context, tx pgx.Tx, c auth.Caller, r *http.Request) (int, any, error) {
+	if err := r.ParseMultipartForm(auth.MaxBody); err != nil {
+		return 0, nil, bad("expected multipart form: " + err.Error())
+	}
+	reg, err := strconv.ParseInt(r.FormValue("account_id"), 10, 64)
+	if err != nil {
+		return 0, nil, bad("account_id is required")
+	}
+	profile := r.FormValue("profile")
+	if profile == "" {
+		profile = "generic"
+	}
+	f, fh, err := r.FormFile("file")
+	if err != nil {
+		return 0, nil, bad("file is required")
+	}
+	defer f.Close()
+	data, err := io.ReadAll(f)
+	if err != nil {
+		return 0, nil, err
+	}
+	req := ingest.ImportRequest{HouseholdID: c.HouseholdID, MemberID: c.MemberID, RegistryID: reg,
+		Profile: profile, FileName: fh.Filename, Data: data}
+	if cb := r.FormValue("closing_balance_paise"); cb != "" {
+		v, err := strconv.ParseInt(cb, 10, 64)
+		if err != nil {
+			return 0, nil, bad("closing_balance_paise must be an integer")
+		}
+		req.ClosingBalance = &v
+	}
+	res, err := ingest.ImportStatement(ctx, tx, req)
+	return 201, res, err
+}
+
+func (s *Server) inbox(ctx context.Context, tx pgx.Tx, c auth.Caller, r *http.Request) (int, any, error) {
+	type item struct {
+		ID        int64           `json:"id"`
+		Kind      string          `json:"kind"`
+		Title     string          `json:"title"`
+		Payload   json.RawMessage `json:"payload"`
+		Status    string          `json:"status"`
+		CreatedAt time.Time       `json:"created_at"`
+	}
+	rows, err := tx.Query(ctx, `SELECT id, kind, title, payload, status, created_at FROM inbox_item
+		WHERE status = 'open' ORDER BY created_at DESC, id DESC LIMIT 200`)
+	if err != nil {
+		return 0, nil, err
+	}
+	items, err := pgx.CollectRows(rows, pgx.RowToStructByPos[item])
+	if items == nil {
+		items = []item{}
+	}
+	return 200, map[string]any{"items": items}, err
+}
+
+// balances: P0 returns each Splitwise person balance (positive: they owe you). Balances between
+// household members arrive with attribution in P3.
+func (s *Server) balances(ctx context.Context, tx pgx.Tx, c auth.Caller, r *http.Request) (int, any, error) {
+	type person struct {
+		SplitwiseUserID int64  `json:"splitwise_user_id"`
+		Name            string `json:"name"`
+		BalancePaise    int64  `json:"balance_paise"`
+	}
+	rows, err := tx.Query(ctx, `SELECT sp.splitwise_user_id, sp.name, COALESCE(SUM(p.amount_paise), 0)::bigint
+		FROM splitwise_person sp LEFT JOIN posting p ON p.account_id = sp.account_id
+		WHERE sp.member_id = $1 GROUP BY 1, 2 ORDER BY 2`, c.MemberID)
+	if err != nil {
+		return 0, nil, err
+	}
+	ps, err := pgx.CollectRows(rows, pgx.RowToStructByPos[person])
+	if ps == nil {
+		ps = []person{}
+	}
+	return 200, map[string]any{"splitwise": ps, "members": []any{}}, err
+}
+
+func (s *Server) tick(w http.ResponseWriter, r *http.Request) {
+	if s.Scheduler == nil {
+		s.fail(w, auth.ErrUnauthorized)
+		return
+	}
+	if err := s.Scheduler.Verify(r.Context(), r); err != nil {
+		if s.Log != nil {
+			s.Log.Warn("tick rejected", "err", err)
+		}
+		s.fail(w, auth.ErrUnauthorized)
+		return
+	}
+	res, err := s.Tick.Run(r.Context())
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	if res == nil {
+		res = []tick.JobResult{}
+	}
+	writeJSON(w, 200, map[string]any{"jobs": res})
+}

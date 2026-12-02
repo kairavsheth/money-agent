@@ -42,7 +42,7 @@ If they disagree, stop and ask the owner.
 | Part | Choice |
 | --- | --- |
 | Android | Kotlin, Jetpack Compose, Room + SQLCipher, WorkManager, Hilt, minSdk 29, target current. Sideloaded, never published to Play |
-| Backend | Go (1.25+), standard `net/http`, `pgx` for Postgres, one container on Google Cloud Run (asia-south1), scales to zero. No long-running worker: periodic work runs through `POST /tick`. The nightly books check runs `bean-check` (Python Beancount) as a subprocess in the same container |
+| Backend | Go (version pinned in `go.mod`), standard `net/http`, `pgx` for Postgres, one container on Google Cloud Run (asia-south1), scales to zero. No long-running worker: periodic work runs through `POST /tick`. The nightly books check runs `bean-check` (Python Beancount) as a subprocess in the same container |
 | Database | Neon Postgres (free plan) is the only database. Enable `btree_gist` (and `pgvector` when semantic search lands) in P0 and confirm both are available |
 | Files | Cloudflare R2: raw emails, statement PDFs, dictation audio. Postgres stores pointers only |
 | Scheduling | One Cloud Scheduler job calls `/tick` every 15 minutes (OIDC-authenticated) |

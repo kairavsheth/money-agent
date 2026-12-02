@@ -69,7 +69,7 @@ func ledgerName(a Account, ownerName string) (name, kind string, err error) {
 	case "other":
 		return "Assets:Other:" + tail, "asset", nil
 	}
-	return "", "", fmt.Errorf("unknown account kind %q", a.Kind)
+	return "", "", fmt.Errorf("%w: unknown account kind %q", ErrInvalid, a.Kind)
 }
 
 // CreateAccount registers an account. q must be a member transaction: row-level security lets a
@@ -79,10 +79,10 @@ func CreateAccount(ctx context.Context, q db.Q, householdID, me int64, a Account
 		a.LegalOwnerMemberID = me
 	}
 	if a.Last4 != nil && len(*a.Last4) != 4 {
-		return Account{}, fmt.Errorf("last4 must be 4 digits")
+		return Account{}, fmt.Errorf("%w: last4 must be 4 digits", ErrInvalid)
 	}
 	if a.Kind != "cash" && strings.TrimSpace(a.Institution) == "" && a.VPA == nil {
-		return Account{}, fmt.Errorf("institution is required")
+		return Account{}, fmt.Errorf("%w: institution is required", ErrInvalid)
 	}
 	if a.Purpose == "" {
 		a.Purpose = "personal"
@@ -99,7 +99,7 @@ func CreateAccount(ctx context.Context, q db.Q, householdID, me int64, a Account
 	var ownerName string
 	if err := q.QueryRow(ctx, `SELECT display_name FROM member WHERE id = $1 AND household_id = $2`,
 		a.LegalOwnerMemberID, householdID).Scan(&ownerName); err != nil {
-		return Account{}, fmt.Errorf("legal owner %d is not in this household", a.LegalOwnerMemberID)
+		return Account{}, fmt.Errorf("%w: legal owner %d is not in this household", ErrInvalid, a.LegalOwnerMemberID)
 	}
 	name, kind, err := ledgerName(a, ownerName)
 	if err != nil {
@@ -134,6 +134,9 @@ func CreateAccount(ctx context.Context, q db.Q, householdID, me int64, a Account
 		if errors.As(err, &pe) && pe.Code == "23505" {
 			return Account{}, fmt.Errorf("%w: %s", ErrConflict, pe.Detail)
 		}
+		if errors.As(err, &pe) && (pe.Code == "23514" || pe.Code == "22P02") {
+			return Account{}, fmt.Errorf("%w: %s", ErrInvalid, pe.Message)
+		}
 		return Account{}, err
 	}
 	for _, x := range a.Access {
@@ -152,12 +155,18 @@ func CreateAccount(ctx context.Context, q db.Q, householdID, me int64, a Account
 var ErrConflict = errors.New("conflict")
 
 func SetAccess(ctx context.Context, q db.Q, registryID int64, x Access) error {
+	if x.Role != "manager" && x.Role != "user" && x.Role != "viewer" {
+		return fmt.Errorf("%w: role must be manager, user or viewer", ErrInvalid)
+	}
 	_, err := q.Exec(ctx, `INSERT INTO account_access (registry_id, member_id, role) VALUES ($1, $2, $3)
 		ON CONFLICT DO NOTHING`, registryID, x.MemberID, x.Role)
 	return rlsErr(err)
 }
 
 func SetPolicy(ctx context.Context, q db.Q, registryID int64, p Policy) error {
+	if p.Mode != "reimburse" && p.Mode != "allowance" && p.Mode != "family" {
+		return fmt.Errorf("%w: mode must be reimburse, allowance or family", ErrInvalid)
+	}
 	_, err := q.Exec(ctx, `INSERT INTO settlement_policy (registry_id, member_id, mode) VALUES ($1, $2, $3)
 		ON CONFLICT (registry_id, member_id) DO UPDATE SET mode = EXCLUDED.mode, updated_at = now()`,
 		registryID, p.MemberID, p.Mode)

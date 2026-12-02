@@ -182,7 +182,11 @@ type ImportResult struct {
 	AlreadyDone  bool       `json:"already_imported"`
 }
 
-var ErrNotVisible = errors.New("account not found")
+var (
+	ErrNotVisible = errors.New("account not found")
+	// ErrBadStatement wraps problems with the uploaded file or profile, so callers can answer 400.
+	ErrBadStatement = errors.New("bad statement")
+)
 
 // ImportStatement posts each new statement line against Expenses:Uncategorized or Income:Uncategorized
 // (categorising is P2) and records the statement's balances as assertions. q must be a member
@@ -194,7 +198,7 @@ func ImportStatement(ctx context.Context, q db.Q, req ImportRequest) (ImportResu
 	var res ImportResult
 	p, err := LoadProfile(req.Profile)
 	if err != nil {
-		return res, err
+		return res, fmt.Errorf("%w: %v", ErrBadStatement, err)
 	}
 	var accID int64
 	var kind string
@@ -226,7 +230,7 @@ func ImportStatement(ctx context.Context, q db.Q, req ImportRequest) (ImportResu
 
 	rows, err := ParseCSV(p, req.Data)
 	if err != nil {
-		return res, err
+		return res, fmt.Errorf("%w: %v", ErrBadStatement, err)
 	}
 	res.RowsTotal = len(rows)
 	now := time.Now()
@@ -237,7 +241,7 @@ func ImportStatement(ctx context.Context, q db.Q, req ImportRequest) (ImportResu
 	}
 	if fileEvent == 0 {
 		// Same bytes already uploaded for another account in the registry.
-		return res, fmt.Errorf("this file was already imported for another account")
+		return res, fmt.Errorf("%w: this file was already imported for another account", ErrBadStatement)
 	}
 
 	expAcc, err := ledger.SystemAccount(ctx, q, req.HouseholdID, ledger.KeyUncategorizedExpense)

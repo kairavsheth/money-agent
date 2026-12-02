@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/kairavsheth/money-agent/backend/db"
 	"github.com/kairavsheth/money-agent/backend/migrate"
 )
 
@@ -38,6 +37,11 @@ func New(t *testing.T) *DB {
 		t.Fatal(err)
 	}
 	defer admin.Close(ctx)
+	// Roles are cluster-wide and test packages run in parallel: serialise setup on the admin database.
+	if _, err := admin.Exec(ctx, `SELECT pg_advisory_lock(4242)`); err != nil {
+		t.Fatal(err)
+	}
+	defer admin.Exec(ctx, `SELECT pg_advisory_unlock(4242)`)
 	b := make([]byte, 6)
 	rand.Read(b)
 	name := "t_" + hex.EncodeToString(b)
@@ -56,11 +60,12 @@ func New(t *testing.T) *DB {
 	if _, err := migrate.Up(ctx, sys); err != nil {
 		t.Fatal(err)
 	}
-	// Roles are cluster-wide; create the login role once.
-	sys.Exec(ctx, `DO $$ BEGIN
+	if _, err := sys.Exec(ctx, `DO $$ BEGIN
 		IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '`+AppRole+`') THEN
 		  CREATE ROLE `+AppRole+` LOGIN PASSWORD 'test' IN ROLE money_app;
-		END IF; END $$`)
+		END IF; END $$`); err != nil {
+		t.Fatal(err)
+	}
 	appCfg, _ := pgxpool.ParseConfig(base)
 	appCfg.ConnConfig.Database = name
 	appCfg.ConnConfig.User = AppRole
@@ -78,6 +83,5 @@ func New(t *testing.T) *DB {
 			c.Close(context.Background())
 		}
 	})
-	_ = db.Q(nil)
 	return &DB{Sys: sys, App: app, DSN: dsn}
 }

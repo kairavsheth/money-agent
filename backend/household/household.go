@@ -21,6 +21,8 @@ import (
 var (
 	ErrInvalidInvite = errors.New("invite code is invalid, used or expired")
 	ErrForbidden     = errors.New("not allowed")
+	// ErrInvalid wraps every validation error, so callers can answer 400.
+	ErrInvalid = errors.New("invalid request")
 )
 
 const InviteTTL = 72 * time.Hour
@@ -63,13 +65,13 @@ type InviteRequest struct {
 func CreateInvite(ctx context.Context, q db.Q, householdID int64, createdBy *int64, req InviteRequest) (string, error) {
 	if req.MemberID == nil {
 		if strings.TrimSpace(req.DisplayName) == "" {
-			return "", fmt.Errorf("display_name is required for a new member")
+			return "", fmt.Errorf("%w: display_name is required for a new member", ErrInvalid)
 		}
 		if req.Role == "" {
 			req.Role = "member"
 		}
 		if req.Role != "member" && req.Role != "admin" {
-			return "", fmt.Errorf("role must be member or admin")
+			return "", fmt.Errorf("%w: role must be member or admin", ErrInvalid)
 		}
 	}
 	code := newCode()
@@ -82,7 +84,7 @@ func CreateInvite(ctx context.Context, q db.Q, householdID int64, createdBy *int
 		VALUES ($1, $2, $3, $4, $5, $6, $7)`,
 		householdID, hashCode(code), req.MemberID, name, role, createdBy, time.Now().Add(InviteTTL))
 	if err != nil {
-		return "", err
+		return "", rlsErr(err)
 	}
 	if tag.RowsAffected() != 1 {
 		return "", ErrForbidden
@@ -100,7 +102,7 @@ type Device struct {
 // It runs as the system: the phone has no identity yet.
 func RegisterDevice(ctx context.Context, tx pgx.Tx, code string, publicKey []byte, label string, fcmToken *string) (Device, error) {
 	if len(publicKey) != 32 {
-		return Device{}, fmt.Errorf("public_key must be a 32-byte Ed25519 key")
+		return Device{}, fmt.Errorf("%w: public_key must be a 32-byte Ed25519 key", ErrInvalid)
 	}
 	var (
 		inviteID, hh int64
