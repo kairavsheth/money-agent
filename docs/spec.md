@@ -1,0 +1,463 @@
+# Money agent: product and system spec
+
+2026-12-03 · @Kairav Sheth
+
+> Copied from the Claude Doc https://claude.ai/artifact/B2v4mY1TfQ2iT4kYs6h5Pq (rev 25) on 2026-12-02. The two diagrams are rendered here as a table and a text sketch. The Doc stays the place to edit; refresh this copy when it changes.
+
+## Summary
+
+A money agent for your household that captures every transaction as it happens, asks for context while you still remember it, and handles splits, settlements, refunds, bills, trips and tax for you. It runs on free tiers for about $0.25–5 a month, depending on which Claude model answers your questions (cost section).
+
+It has two parts. An **Android app** is both the main feeder and the interface. It reads bank SMS and app notifications, nudges you the moment a transaction lands, takes dictation, and opens your UPI app with payments prefilled. A **backend** holds the ledger, syncs with email and Splitwise, and runs the agent.
+
+**Goals**
+
+- Capture at least 98% of transactions without manual entry, verified against monthly statements.
+- Get the context you can add yourself (what, who, which trip) within seconds of a transaction, in one or two taps or a voice note.
+- Keep splits, settlements, refunds and bills from slipping through, with reminders and one-tap actions.
+- Produce capital-gains and advance-tax figures that match broker statements to the paisa.
+- Ask less each month as the system learns.
+
+**Non-goals**
+
+- Moving money or trading on its own. Every payment goes through your UPI app and PIN.
+- Storing bank or broker login credentials.
+- Specific investment advice.
+- Publishing on Google Play. Play allows SMS access for non-default SMS apps only through a reviewed exception (one exists for SMS-based money management), so this app is sideloaded for personal use. Apply for that exception later if you ever publish it.
+
+**Principles**
+
+1. The money path is deterministic: ledger, matching rules and tax maths are code. The LLM parses, classifies, proposes and explains.
+2. The agent is free with context (tags, trips, reminders) and careful with money (entries go through a confidence gate or your confirmation).
+3. Statements are the source of truth. Alerts and dictation are the fast early record and are reconciled against statements monthly.
+4. Data stays private: redacted before it reaches any LLM, encrypted on the phone, with a full backup kept on your own machine.
+
+## Architecture
+
+```
+Phone (Android app) --redacted alerts, answers, dictation--> Backend (Cloud Run + Neon + R2)
+Backend --FCM pushes--> Phone
+Email / Splitwise / statements --> Backend   (Splitwise writes only after you confirm)
+Agent: reads ledger + context, writes context and reminders, money entries go through the gate
+```
+
+The phone is both feeder and interface. It captures alerts the moment they arrive and puts the agent's questions in front of you. The backend holds the record, and only redacted text crosses from phone to backend.
+
+- **Phone → backend:** alerts, location and contact links, your answers, dictation audio.
+- **Backend → phone:** FCM pushes for reminders and anything that arrived by email.
+- **Outside services → backend:** email, Splitwise and statements. Splitwise also receives writes, but only after you confirm.
+- **The agent:** reads the ledger and context engine, writes context and reminders directly, and sends money entries back through the gate.
+
+## Android app
+
+The app is a Kotlin and Jetpack Compose client that works offline first. It captures transactions, nudges you, takes dictation and launches payments. It is a new codebase, built from scratch.
+
+### Permissions
+
+| Permission | Used for | Notes |
+| --- | --- | --- |
+| RECEIVE_SMS, READ_SMS | Live bank alerts; one-time backfill of past SMS | On Play, only with an approved money-management exception. Sideloaded, you grant it yourself |
+| Notification listener | Alerts from bank, UPI and broker apps, which often arrive as notifications rather than SMS | Android 13+ blocks this for sideloaded apps until you tap "Allow restricted settings" in App info |
+| Location (coarse; background optional) | Where a transaction happened, to detect trips and label merchants | Store a place cluster and city by default, not raw coordinates |
+| READ_CONTACTS | Matching people to Splitwise friends and UPI IDs | Only contacts you link are synced to the backend |
+| POST_NOTIFICATIONS | Nudges, reminders, digest | One channel per kind so you can mute each |
+| RECORD_AUDIO | Dictation | Only while you hold the button |
+
+### Capture
+
+1. An SMS or notification arrives. The app keeps the raw text locally, encrypted (SQLCipher), and deduplicates by UTR, reference number, amount and time.
+2. Sender templates on the device parse it: amount, direction, account suffix, counterparty, reference, balance. If none match, the app sends redacted text to the backend for LLM parsing.
+3. It attaches the last known location and any active context (an ongoing trip).
+4. It sends a redacted event to the backend, queued with WorkManager when offline.
+
+### The nudge
+
+Every new debit gets a heads-up notification within seconds, showing the parsed amount, the merchant or person, and the agent's best guess at category and context.
+
+- **Action buttons:** Confirm guess · Change · Split · Voice note.
+- **Inline reply** (RemoteInput): type "dinner w rohan, split 3 ways" without opening the app.
+- **Split** opens a sheet with the Splitwise group or friends preselected from context, then posts to Splitwise after you confirm.
+- **Ignored nudges** collect into the evening digest rather than being re-sent. Quiet hours and a per-merchant "don't ask again" setting keep it from nagging.
+- **Learning:** once a merchant is auto-confirmed reliably (see the gate), its nudge becomes a silent notification you can edit.
+
+### Dictation
+
+You can dictate from a home-screen widget, a quick-settings tile, the notification's Voice button, or inside the app. Audio goes to the backend for transcription, then an LLM turns it into one of these:
+
+- an expense ("600 cash for the auto, split with Rohan")
+- context ("in Goa till Sunday with the ACM folks")
+- a reminder ("remind me if MakeMyTrip hasn't refunded by Friday")
+- a question ("how much this trip so far?")
+
+You get a confirm card back. Android's on-device speech recognizer is a free fallback that works offline.
+
+### Contacts and UPI pay
+
+- Each contact can hold one or more UPI IDs. They're learned from the counterparty in UPI SMS and notifications, and you confirm before one is saved.
+- **Pay** builds a UPI deep link (`upi://pay?pa=&pn=&am=&cu=INR&tn=`) and opens the Android chooser so you pick GPay, PhonePe, Paytm or BHIM. You check the details and enter your PIN there.
+- **Settle up** uses the same flow, with the amount from the Splitwise balance and a note like "Goa trip settle". When the debit SMS arrives, the app records the settlement in Splitwise after one confirm tap.
+- **Risk:** some UPI apps reject person-to-person payments opened from another app with a prefilled amount, showing a "for your safety" error. Test each app in P3. Fallbacks: open the link with the payee only, copy the amount to the clipboard, or try a different UPI app. The app never handles your PIN or the payment itself.
+
+### Screens
+
+- **Inbox**: things needing input.
+- **Timeline**: transactions grouped by day and context.
+- **People**: balances, UPI IDs, pay and settle.
+- **Contexts**: trips and events with budget burn.
+- **Reminders**: open obligations.
+- **Ask**: a chat with the agent, by text or voice.
+- **Settings**: sources, quiet hours, autonomy level.
+
+## Backend and integrations
+
+The backend is a Python container on Google Cloud Run in Mumbai (asia-south1), with Neon Postgres as the only database and Cloudflare R2 for raw files. It scales to zero when idle. A single Cloud Scheduler job calls /tick every 15 minutes, which runs polling, reminders and the daily agent pass. Your home machine only pulls nightly backups.
+
+| Source | How | Notes |
+| --- | --- | --- |
+| Android app | HTTPS with a per-device key; FCM for server-to-phone pushes | Events arrive already redacted |
+| Email | Recommended: Gmail filters forward bank, broker, booking and bill mail to an address on your domain, where a Cloudflare Email Worker posts it to the backend | Avoids Gmail API OAuth verification. A Gmail OAuth app left in "Testing" mode has refresh tokens that expire every 7 days |
+| Email (alternative) | Gmail API with a read-only scope and label filter, plus push via Pub/Sub | Use if forwarding misses mail |
+| Splitwise | Official API with your own key or OAuth. Poll `get_expenses` with `updated_after` every 15 minutes; `create_expense` only after you confirm | Store `splitwise_expense_id` against each matched ledger entry |
+| Statements | Monthly import: bank PDF or CSV, card statements, CAS for mutual funds and demat, broker tradebook and P&L, AIS | The source of truth that alerts are reconciled against |
+| Contract notes | Your existing Rust parser, run as a CLI that prints JSON | Lots and fees |
+
+**Ledger.** This is `schema.sql` from the earlier work: double-entry in integer paise, append-only, a balance check on every entry, lots consumed FIFO. Add balance assertions: the closing balance in each statement and alert is checked against the ledger, and any gap opens a "missing transaction" item.
+
+**Nightly books check.** Every night, /tick exports the ledger to a Beancount file and runs bean-check. That confirms:
+
+- every entry balances
+- every statement balance assertion holds
+- investment lots book correctly
+
+It then compares Beancount's account balances and realized capital gains with Postgres. Beancount is a second, independent implementation, so any difference points to a bug. A difference opens a "books don't add up" item naming the accounts and dates. Each night's file is kept as a versioned copy in R2, and the home machine pulls it with the backups. The export is one-way: nothing is ever edited in the Beancount file.
+
+**Tax rules.** Rules are stored as rows with effective dates and source citations. One correction to the earlier design: each rule declares its lookup key. Rates and holding periods are looked up by **transaction date**, because they changed mid-year on 23 Jul 2024. Exemptions, slabs, deductions and cess are looked up by **tax year**. For example, the ₹1.25 lakh LTCG exemption [applied across all of FY 2024-25](https://www.bajajfinserv.in/investments/section-112a-income-tax-act), not ₹1 lakh before July. Rule updates are LLM-drafted pull requests with golden tests, approved by you.
+
+**LLM routing.**
+
+- Workers AI open models (free daily allowance) for routine parsing, categorization and dictation intents, with Claude Haiku 5.5 when they're unsure.
+- Claude Haiku 5.5 by default for the daily agent pass and chat. Sonnet 5.5 if answers need more reasoning, and for drafting rule changes.
+- Workers AI Whisper for transcription.
+
+Only redacted text reaches any model. The full rules are in Model routing, next.
+
+## Model routing
+
+A plain-code router, not an LLM, picks the model for every call. It reads a registry of the models you've given access to and a profile for each task. It chooses the cheapest model that has proven good enough on that task, and steps up to a stronger one when an output fails validation. Ledger maths, tax maths and attribution never use a model.
+
+### Models to give access to
+
+| Model | Used for | Price per million tokens (input / output) |
+| --- | --- | --- |
+| Workers AI Qwen3-30B-A3B | Routine parsing, categorizing, dictation intent | $0.051 / $0.335, effectively $0 inside the free daily allowance |
+| Workers AI Qwen3-embedding-0.6b | Embeddings for similar-merchant lookup and semantic search | $0.012 (input only) |
+| Workers AI Whisper large-v3-turbo | Transcription | $0.00051 per audio minute |
+| Claude Haiku 5.5 | Step-up for anything uncertain; daily agent pass; chat | $0.10 / $0.50 for prompts up to 100K tokens |
+| Claude Sonnet 5.5 | Rare, high-stakes work: tax-rule drafting, SMS template regexes, the Tally mapping, hard chat questions, the weekly review | $2 / $10 |
+| Workers AI gpt-oss-120b | Independent second check on tax-rule extraction | $0.35 / $0.75 |
+| Jev (optional) | Calibrated yes/no and pick-one decisions, tried in shadow mode first | $0.042 (input) |
+
+The tax-rule checker is from a different model family on purpose: models from the same family tend to make the same mistakes. Skip Opus (nothing here needs it), China-hosted APIs (this is household financial data), and any free tier whose terms let it use your data.
+
+### Which model each task uses
+
+| Task | Order of attempts |
+| --- | --- |
+| SMS or notification the templates don't recognize | Qwen3, then Haiku |
+| Category | Merchant memory, then the nearest confirmed example by embedding, then Qwen3, then Haiku |
+| Who made the payment | No model: phone signals and patterns, then ask the account manager |
+| Splitwise, refund and settlement matching | Deterministic scorer, then Haiku for borderline cases |
+| Dictation | Whisper, then Qwen3 for intent, then Haiku if unsure |
+| Booking and bill emails | Template, then Haiku |
+| Daily agent pass and digest | Haiku |
+| Chat | Haiku, then Sonnet when you tap "think harder" or the question needs several steps |
+| Weekly review | Sonnet |
+| Tax-rule drafting | Sonnet extracts, gpt-oss-120b checks independently, you approve |
+| SMS template drafting, Tally mapping proposals | Sonnet, you approve |
+
+### How the router decides
+
+1. **Registry.** `models.yaml` lists each model's provider, price, context window and capabilities. Capabilities include JSON-schema output, tool use, long context, reasoning, embeddings and speech-to-text. Each entry also records privacy (region, retention), quotas, and a status of active, candidate or disabled. Adding a model is one entry with status candidate.
+2. **Task profiles.** `tasks.yaml` gives each task the capabilities it needs, a latency budget, and a quality floor (minimum accuracy on your confirmed answers). Each task also has a risk class (money, context or text) and a list of candidate models.
+3. **Choosing.**
+   - Drop models that lack a needed capability, can't fit the input, are over quota or budget, or are failing.
+   - Of those left, keep the ones whose measured score on this task meets the floor, and take the cheapest. Ties go to lower latency.
+4. **Validating.** Output must match the schema, and every amount, date and reference it extracts must appear literally in the source text. If validation fails, the model errors, or confidence is low, the next candidate runs. If every candidate fails on a money task, you're asked; nothing is guessed.
+5. **Learning.** Every answer you confirm or edit becomes a labelled example. 5% of live calls also run a cheaper candidate in shadow mode, where its answer is scored but never used. After 200 or more examples at or above the floor, it's promoted automatically for context and text tasks. Money tasks need your approval. A model whose score drops after a provider update is demoted automatically.
+6. **Budgets.**
+   - Each provider has a monthly cap. Past 80%, text tasks drop to cheaper models.
+   - Money tasks never drop below their floor. Their items wait for you instead.
+   - Every call is logged with its model, tokens, cost, latency and outcome. The weekly digest shows the totals.
+
+## Context model
+
+Three things beyond the ledger make the agent context-aware: contexts, bookings and obligations. Each transaction gets a category (what it was) and optionally a context (why it happened).
+
+**Contexts** cover trips, events, club activities and projects.
+
+- **Fields:** date range, places, people, linked Splitwise group, budget, and a reimbursable flag with who pays back.
+- **Proposed from:**
+   - a booking email (flight, train, hotel)
+   - a new Splitwise group
+   - a calendar event
+   - spending clustered in another city
+   - dictation
+- **Confirming:** once you confirm a context, the agent tags transactions in its window. It uses location, the Splitwise group and merchant city, and asks when unsure.
+- **Club trips:** these link the club's Splitwise group. If the club reimburses, a reimbursement obligation is opened.
+
+**Bookings** are parsed from email: PNR, provider, dates, origin and destination, amount, and cancellation terms. They seed contexts, and cancellations seed refund obligations.
+
+**Obligations** are money you expect to move later. Each has an expected amount, a due window, a counterparty, a matcher that closes it, and an escalation plan.
+
+| Kind | Opened by | Closed by | Escalation |
+| --- | --- | --- | --- |
+| Refund | Cancellation email, failed-payment SMS, return pickup | Matching credit from that merchant or bank | Reminder after due date, with a drafted follow-up email and dispute steps |
+| Card bill | Statement email | Payment to that card | Nudges 5 and 1 days before; warns if you pay only the minimum |
+| Settlement | Splitwise balance older than N days | Settle-up in Splitwise or a matching UPI transfer | Nudge with a prefilled UPI link; drafted Splitwise reminder |
+| Reimbursement | Club or employer expense marked reimbursable | Matching credit | Weekly reminder to follow up |
+| Subscription or autopay | Recurring pattern or mandate SMS | Each expected charge | Alert on a missed charge, price change or trial ending |
+| Return window or warranty | Invoice email | Window expiry | Reminder before expiry |
+
+**Matching** uses deterministic scoring: amount (exact, or within tolerance for forex and fees), a date window, counterparty similarity, and context. Above the threshold it links automatically. Below it, the LLM proposes and you confirm. The same matcher pairs Splitwise expenses with bank debits, settle-ups with UPI transfers, and refunds with credits. Anything left unmatched becomes a suggestion, for example: "₹3,400 at a bar Friday, not in Splitwise. Split with the Goa group?"
+
+## Household
+
+The system serves one household. Each member has their own phone and login, and every account has a known owner, manager and purpose. Every transaction records whose money paid, who spent it, and who it was for. Those three facts decide who gets nudged and who owes whom.
+
+### Members and phones
+
+- **Setup:** you create the household as admin and invite members with a one-time code. Each phone belongs to one member.
+- **Roles:**
+   - The admin manages the account registry and settlement policies.
+   - Members manage their own accounts and answer their own nudges.
+- **Visibility:**
+   - Each member sees their own accounts, accounts shared with them, and transactions where they paid, spent or benefited.
+   - Nothing else is visible, not even to the admin, unless it's shared.
+- **Connections:** each member links their own Splitwise and email intake. Raw SMS never leaves the phone that received it.
+
+### Account registry
+
+Every account gets basic context once, when it's first seen.
+
+| Field | Example |
+| --- | --- |
+| Account | Credit card ending 4417, savings account ending 2210, a UPI ID, a demat account |
+| In whose name | Dad (the legal owner, which decides tax) |
+| Managed by | Dad (gets bills and "who made this?" questions) |
+| Also used by | Kairav (add-on card, or the card saved in his apps) |
+| Purpose | Personal, family household, savings, investment, business |
+| Spends default to | The owner personally, or the family pool |
+| Visible to | Private, whole household, or chosen members |
+| Settlement policy | Per member who uses it (see Family settlements) |
+
+Onboarding: each phone scans its past SMS to find accounts by sender and last 4 digits, and proposes registry entries. The manager fills in the rest in one short form.
+
+### Three facts per transaction
+
+| Fact | Meaning | How it's filled |
+| --- | --- | --- |
+| Paid from | Which account, so whose money | Read from the alert (sender and last 4 digits) |
+| Spent by | Which member made the payment | Inferred, then confirmed |
+| Spent for | One member, the family, or shared with others through Splitwise | Asked of the spender |
+
+The agent infers the spender from several signals:
+
+- which phone got the payment app's notification
+- whose phone was near the merchant at that time
+- past patterns ("Kairav uses Dad's card on Swiggy")
+- dictation
+
+When it isn't sure, the account manager gets a one-tap "Who made this?".
+
+### Who gets nudged
+
+1. The alert arrives on whichever phone receives that account's SMS, usually the manager's.
+2. If the spender is unknown, the manager gets "Who made this?" with a button per member.
+3. Once the spender is known, the details nudge (what it was, who it was for, any split) goes to the spender, not the manager. The manager sees a quiet note that it was tagged.
+4. Unanswered after 12 hours, it moves to that person's digest. After 3 days, the manager gets a reminder.
+5. Bills and due dates go to the account's manager, settlement reminders to whoever owes, and family-pool items to the admin.
+
+The same transaction seen on several phones (a joint account, or alerts sent to two numbers) is deduplicated across the household.
+
+### Family settlements
+
+The family pool is an entity in the ledger, like a member, backed by one or more family accounts. Balances between members and the pool update automatically from the three facts.
+
+| Situation | Result |
+| --- | --- |
+| You pay a family expense from your personal account | The family pool owes you |
+| You spend on Dad's card for yourself | Set by the policy for (Dad's card, you) |
+| You spend on Dad's card for the family | The family pool owes Dad, unless his card is registered as a family account |
+| The family account transfers money to your account | Settles what the pool owed you. Not counted as income |
+
+A settlement policy is set for each pair of (account, member who uses it):
+
+- **Reimburse:** tracked as a debt and settled.
+- **Allowance:** no debt. Reports count it as support from the owner to the member.
+- **Family-covered:** charged to the family pool.
+
+Transfers between household accounts are recognised by matching the debit on one with the credit on the other, so they never count as spending or income. The agent suggests netted settle-ups weekly or monthly. One tap builds a UPI link to the right family account, and the resulting debit and credit close the balance.
+
+### Reports
+
+- Per person, whatever account paid (what each member actually spent).
+- Per account.
+- Family against personal spending.
+- Allowances given and received, and open balances between members.
+
+Tax stays per legal owner: investments and capital gains are computed for the person whose name the account is in.
+
+Cost barely changes. A household of four phones fits the same free tiers, and Claude usage grows roughly with the number of members (about $1–2 a month on Haiku).
+
+### Family features
+
+| Priority | Feature | What it does |
+| --- | --- | --- |
+| First | Cash floats | "Gave Mom ₹5,000 cash" opens a float that her dictated spends draw down, closing the biggest gap in family records |
+| First | Bill ownership | Each recurring bill (electricity, gas, broadband, society maintenance, rent, fees) has a payer and a due date, with alerts when it's missed or jumps in price |
+| First | Family deadline calendar | Insurance renewals and premiums, FD maturities, SIP dates, property tax, vehicle insurance and PUC. Each reminder goes to the responsible member |
+| First | Per-member LTCG harvesting | Each member has their own ₹1.25 lakh annual exemption, so harvesting nudges go to each owner before 31 March |
+| Next | Allowances and money requests | Recurring pocket money with an optional budget. "Request ₹2,000 for books" is approved with a prefilled UPI link |
+| Next | Domestic staff | Salaries, advances, leave and festival bonuses, mostly paid in cash or by UPI |
+| Next | Family portfolio | Net worth and asset allocation per member and for the household |
+| Next | Loans and gift ledger | Money lent to relatives and friends, with reminders. Who gave what at weddings and festivals |
+| Next | Shared goals and delegation | Goals with each member's contribution. "Dad's away till Sunday, send his card questions to Mom" |
+| Later | Medical bills and claims, emergency information | Insurer reimbursement tracked as an obligation. A record of accounts, policies, nominees and document locations, which a chosen member can open |
+| Later | Tax-relevant family flags | Health premiums paid for parents, rent paid to parents, large gifts. Flagged for a CA because of the income-clubbing rules, never advised on |
+
+**Deferred until the app is shared beyond this household:** scam watch for older members, and a simple large-text mode in Indian languages.
+
+**Out of scope:** quietly monitoring adult members. Every account a member shares is their own choice.
+
+## Agent scope
+
+The agent runs on every new event and once a day. Each run looks at new events, open obligations and active contexts, then does three kinds of thing:
+
+- **Writes freely:** context tags, obligations, reminders and notes about people.
+- **Proposes:** money entries, which go through the gate.
+- **Sends:** nudges and an evening digest.
+
+Once a week it gives a 2-minute review of what changed, what's due and what needs a decision.
+
+| Priority | Capability |
+| --- | --- |
+| Core | Capture, nudge, categorize, Splitwise sync and matching, settlements with UPI pay, dictation |
+| Core | Refunds: failed payments, cancellations and returns, with follow-up drafts |
+| Core | Card bills and due dates; subscription and autopay tracking |
+| Core | Trips and contexts from bookings and location, with budget burn ("70% spent, 3 days left") |
+| Next | Return windows and warranties from invoices; orders charged but not delivered |
+| Next | 30-day cash-flow forecast; sinking funds for annual costs; "can I afford X" |
+| Next | Cash lent or borrowed outside Splitwise; shared subscriptions |
+| Next | Anomalies: duplicate charges, unknown merchants, unusual amounts, forex markup |
+| Investments | Lots and capital gains across brokers, LTCG harvesting before 31 Mar, missed SIPs, IPO refunds still blocked, allocation drift |
+| Tax | Advance-tax dates, AIS/26AS cross-check, year-end filing pack |
+| Later | Card reward points and expiry, which card to use, annual-fee waiver progress; a receipt vault; insurance and KYC renewals; developer and cloud spend |
+
+**Out of scope:** moving money on its own, placing trades, holding bank credentials, and recommending specific investments.
+
+**Autonomy ladder:** auto-posting starts at confidence 0.97, at least 3 prior confirmations for the merchant, and a ₹5,000 cap. A scope widens after 30 days with under 1% of auto-posts edited. It shuts off automatically if edits exceed 2% in 14 days.
+
+## Data model and privacy
+
+The ledger, lots and rules tables from `schema.sql` stay. P0 adds them in one migration:
+
+| Table | Holds |
+| --- | --- |
+| device | Registered phones, public key, FCM token, last sync |
+| contact | Name, phone hash, linked Splitwise user, notes the agent learned |
+| contact_vpa | UPI IDs per contact, where each was learned, confirmed flag |
+| place | Location clusters with city and label ("home", "campus", "Goa") |
+| context, context_member | Trips and events, their people, Splitwise group, budget, reimbursable flag |
+| txn_context | Which context a ledger entry belongs to, and who set it (agent or you) |
+| booking | Parsed bookings linked to their source email and context |
+| obligation | Kind, expected amount and window, counterparty, matcher spec, status, escalation state |
+| obligation_match | Which ledger entry or Splitwise item closed which obligation |
+| nudge | What was asked, when, your answer, response time (to tune nagging) |
+| dictation | Audio reference, transcript, parsed intent, outcome |
+| rule_def.lookup | New column: `transaction_date` or `tax_year` |
+
+Household tables, also in migration 001:
+
+| Table | Holds |
+| --- | --- |
+| household, member | Members, roles (admin or member) |
+| member_device | Replaces device: each phone bound to one member |
+| account_registry | Each financial account: legal owner, managers, other users, purpose, spend default, visibility, sender IDs and last 4 digits |
+| settlement_policy | For each (account, member who uses it): reimburse, allowance or family-covered |
+| txn_attribution | For each ledger entry: paid from, spent by, spent for, how each was inferred, who was asked, when they answered |
+| Ledger accounts | One family pool, and a balance account for each pair of members ("Due: Kairav to Dad") |
+
+Access is enforced in the database with Postgres row-level security keyed on member and visibility, not only in app code.
+
+**Privacy and security**
+
+- **Redaction on the phone.** Account and card numbers (except the last 4 digits), OTPs and balances are stripped before text leaves the device. Raw text stays on the phone, encrypted.
+- **Backend access.** The Cloud Run service accepts only requests signed with a device key, or coming from the Email Worker or Cloud Scheduler. Neon encrypts data at rest. An encrypted nightly pg_dump goes to R2, and your home machine pulls a copy.
+- **Contacts.** The app syncs only contacts you link, and stores a phone-number hash rather than the number itself.
+- **Location.** Locations are stored as place clusters. Raw coordinates are kept 30 days and then dropped.
+- **LLMs.** The LLM sees redacted text only. Gmail access, if used, is read-only and limited to one label.
+- **Logs.** Every agent action is logged and can be undone.
+
+## Cost estimate
+
+The chosen setup costs **about $****0.25**** a month** with Haiku answering agent and chat, or **about $****5** with Sonnet. Everything else stays inside free tiers: Cloud Run, Neon, Cloud Scheduler, Workers AI and R2. Your home machine only stores backups, so it adds nothing.
+
+**Assumptions:** 400 transactions a month, 300 parsed emails, 30 minutes of dictation, 100 questions, and one daily agent pass. Prices are list prices as of December 2026, at about ₹85–90 per dollar.
+
+| Item | $/month | Basis |
+| --- | --- | --- |
+| Cloud Run: API, ingest, /tick | 0 | Request-billed free tier of [180,000 vCPU-seconds, 360,000 GiB-seconds and 2 million requests a month](https://cloud.google.com/run/pricing). Expected use is under a third of that |
+| Neon Postgres | 0 | [Free: 1 GB storage and 100 CU-hours per project](https://neon.com/faqs/free-plan-limits-and-quotas). It sleeps after 5 idle minutes, so nothing may poll it |
+| Cloud Scheduler | 0 | One /tick job. [3 jobs per billing account are free](https://cloud.google.com/scheduler/pricing) |
+| Workers AI: routine model calls, Whisper | 0 | About 1,500 neurons a day against [10,000 free](https://developers.cloudflare.com/workers-ai/platform/pricing/) |
+| Claude: agent pass, chat, hard cases | 0.25 to 4.60 | Haiku 5.5 at [$0.10 / $0.50 per million tokens](https://platform.claude.com/docs/en/about-claude/pricing). Sonnet 5.5 at $2 / $10 for better chat answers |
+| Cloudflare R2: raw files, backups | 0 | Well inside the free storage tier |
+| **Total** | **about 0.25 to 5** |  |
+
+**One-time costs:** none. Google Cloud needs a card on the billing account, so set a budget alert of around ₹100 a month.
+
+**What could raise it:**
+
+- Anything that keeps Neon awake (polling, open connections), which burns its CU-hours. Add an alert on CU-hour use.
+- Long chats that pull in a year of transactions.
+- A free tier changing its terms. Standard formats and the home backup mean you can move in an afternoon.
+
+## Roadmap, risks and open decisions
+
+| Stage | Builds | Exit gate |
+| --- | --- | --- |
+| P0 Foundation | Backend, household members and account registry, statement import, Splitwise read sync | One month of ledger matches the bank statement and Splitwise balances |
+| P1 Capture and nudge | Android SMS and notification capture, on-device templates, nudges with actions, sync | 2 weeks with at least 95% of debits captured and no duplicates |
+| P2 Learning | Confidence gate, merchant memory, LLM fallback, email forwarding, evening digest | At least 60% auto-posted with under 2% edited |
+| P3 People and pay | Contacts and UPI IDs, attribution and routing, family and Splitwise settlements | UPI flow works in each app you use; every Splitwise item matched or explained |
+| P4 Context | Dictation, trips and contexts, bookings, refunds, card bills, subscriptions | One real trip tagged at least 90% correctly, and no refund missed |
+| P5 Investments and tax | Lots, multi-broker capital gains, harvesting nudges, advance tax, filing pack | Last financial year matches broker P&L to the paisa |
+| P6 Accounting export (last stage, or a separate project) | Quarterly Tally export: you approve the account mapping and each voucher batch before import | Tally trial balance matches the checked Beancount books for the quarter |
+
+Each phase starts only after the previous gate passes.
+
+Capture and nudges come first because every later feature depends on complete data. Investments and tax come last because statements and your broker already cover them.
+
+**P6 Accounting export** is the last stage, and can be split into a separate project. Every quarter, just before each advance-tax date, a local agent on the home machine converts that quarter's checked Beancount books into Tally XML vouchers.
+
+- **Separate books:** one Tally company per legal owner.
+- **Mapping:** you approve it. An LLM proposes how each account maps to a Tally ledger and group, you approve or edit each line, and the approved mapping is saved. A new account always waits for you, never a guess.
+- **Booking:** you approve each batch. Plain code turns entries into vouchers using the approved mapping. You review the quarter's batch before anything is imported, and the import is yours to run.
+- **Safety:** each voucher carries a stable ID, so re-importing the same quarter creates no duplicates. After import, Tally's trial balance must match the Beancount balances, or the quarter is marked failed.
+- **Direction:** Tally is a read-only mirror. Corrections go into the app and flow out next quarter.
+
+**Risks**
+
+- **UPI apps blocking person-to-person payments opened from another app.** Test each app in P3 and keep the fallbacks ready.
+- **Phone makers' battery savers killing the notification listener.** Run a foreground service, request the autostart permission, and send a daily heartbeat to the backend so silence gets noticed.
+- **Banks changing SMS formats or moving alerts to app notifications only.** The notification listener and monthly statement reconciliation cover this.
+- **Too many nudges.** Measure response time per kind and auto-silence any kind you consistently ignore.
+- **Misreading tax law.** Use golden tests, an AIS cross-check, and a yearly CA review of the rule set before filing.
+
+**Open decisions** (defaults in brackets)
+
+- [ ] Backend language (Python; Go if you prefer it)
+- [ ] Hosting: decided. Cloud Run + Neon + R2, with the home machine for backups only
+- [ ] Email intake (forwarding to a Cloudflare Email Worker; Gmail API if forwarding misses mail)
+- [ ] Background location (only when an alert arrives; always-on only if trip detection needs it)
+- [ ] Beancount export for audit and reporting (optional, after P2)
