@@ -1,0 +1,308 @@
+# AGENTS.md: Money agent
+
+A money agent for one household (several members, each with their own phone), made of two parts:
+
+- **Android app** (`android/`): reads bank SMS and app notifications, nudges the owner for context the moment a transaction lands, takes dictation, and opens UPI apps with payments prefilled.
+- **Backend** (`backend/`): keeps a double-entry ledger, syncs email and Splitwise, tracks trips and obligations, computes tax, and runs the agent.
+
+Sources of truth, in order:
+
+1. The product spec doc: *Money agent: product and system spec*. It covers what to build and why.
+2. `schema.sql`: data shapes.
+3. This file: how to build it.
+
+If they disagree, stop and ask the owner.
+
+## Invariants (never break these)
+
+1. **Money is integer paise** (`BIGINT` in SQL, `Long` in Kotlin). Never use a float near money. Rates use `Decimal`/`NUMERIC`.
+2. **The LLM never produces a number that lands in the ledger or a tax figure.** It parses, classifies, proposes and explains. Arithmetic is code.
+3. **Append-only history.** Never edit or delete `raw_event`, `journal_entry`, `posting` or approved `rule_version` rows. Fix mistakes with reversing entries or superseding rules.
+4. **Two write lanes for the agent.**
+   - *Context lane*: it may write context tags, obligations, reminders and person notes directly. These are logged and can be undone.
+   - *Money lane*: it may only propose (`txn_proposal`, Splitwise drafts). Money moves through the confidence gate or the owner's confirmation.
+5. **No autonomous payments.** The app only builds a `upi://pay` link and hands it to the owner's UPI app. It never handles a PIN, and it never calls a payment API.
+6. **Idempotent ingest.** Re-running anything must not duplicate it. Dedupe on `raw_event(source, source_ref)` and `txn_proposal.dedupe_key`, built from UTR or reference, amount and time.
+7. **Redact on the phone.** Raw SMS and notification text stays on the device, encrypted. The backend and any LLM only see redacted text: account and card numbers reduced to the last 4 digits, and no OTPs or balances. Unit tests cover the redactor.
+8. **Tax rules are data.** Read rules with `rule_at(key, date)`. Each `rule_def.lookup` says which date to pass:
+   - `transaction_date`: the sale or transaction date (rates, holding periods).
+   - `tax_year`: the first day of the financial year (exemptions, slabs, deductions, cess).
+   - A missing approved rule is an error, never a default.
+9. **Every tax figure carries a trace**: the `rule_version` id, the source reference and the working.
+10. **No secrets, real statements or real SMS in the repo.** Fixtures are synthetic but realistically shaped.
+11. **Household scoping.**
+    - Every row belongs to a household.
+    - Every read is filtered by what the requesting member may see: accounts they own, manage or use, accounts shared with them, and transactions where they paid, spent or benefited.
+    - This is enforced with Postgres row-level security keyed on a session variable for the member, not only in app code. The admin gets no implicit access to other members' private accounts.
+12. **Three facts per transaction.** Every ledger entry from an account gets a `txn_attribution`: `paid_from_account`, `spent_by_member`, `spent_for` (a member, `family`, or `shared`). Balances between members are derived from these facts plus `settlement_policy`. Never post them by hand.
+13. **Transfers between household accounts are not income or spending.** Pair the debit and the credit and post one transfer entry. A household transfer that can't be paired stays a proposal until it is.
+
+## Stack
+
+| Part | Choice |
+| --- | --- |
+| Android | Kotlin, Jetpack Compose, Room + SQLCipher, WorkManager, Hilt, minSdk 29, target current. Sideloaded, never published to Play |
+| Backend | Python 3.12, FastAPI, one container on Google Cloud Run (asia-south1), scales to zero. No long-running worker: periodic work runs through `POST /tick` |
+| Database | Neon Postgres (free plan) is the only database. Enable `btree_gist` (and `pgvector` when semantic search lands) in P0 and confirm both are available |
+| Files | Cloudflare R2: raw emails, statement PDFs, dictation audio. Postgres stores pointers only |
+| Scheduling | One Cloud Scheduler job calls `/tick` every 15 minutes (OIDC-authenticated) |
+| Backups | Nightly encrypted `pg_dump` to R2 from `/tick`. The owner's home machine pulls a copy. The home machine does no other work |
+| Email intake | Gmail filters forward to an address on the owner's domain, then a Cloudflare Email Worker posts to `/ingest/email`. The Gmail API is only a fallback |
+| Push | FCM from server to phone |
+| Models | Chosen per call by `backend/router` from `models.yaml` and `tasks.yaml` (see Model routing). Initial set: Workers AI Qwen3-30B-A3B, Qwen3-embedding-0.6b, Whisper large-v3-turbo, gpt-oss-120b (tax-rule checker); Claude Haiku 5.5, Claude Sonnet 5.5; Jev optional, shadow only |
+
+The owner may switch the backend to Go. If so, change it here once and keep everything else.
+
+## Layout
+
+```
+android/
+  capture/      SmsReceiver, NotificationListener, sender templates, redactor, dedupe
+  nudge/        heads-up notifications, action buttons, RemoteInput, digest batching
+  dictation/    recorder, upload, on-device SpeechRecognizer fallback
+  people/       contacts, UPI IDs, upi:// link builder, settle-up flow
+  context/      last-known location, place clusters, active-context cache
+  sync/         device auth, event queue, FCM handler
+  ui/           Inbox, Timeline, People, Contexts, Reminders, Ask, Settings
+backend/
+  ingest/       device events, email, Splitwise sync, statement and CAS importers, contract-note CLI bridge
+  parsers/      templates, LLM fallback, template promotion
+  gate/         confidence gate, merchant memory, autonomy ladder
+  ledger/       postings, reversals, balance assertions, reports
+  matching/     scorer shared by Splitwise, settlements, refunds and obligations
+  contexts/     contexts, bookings, trip detection
+  obligations/  open/close/escalate, reminder scheduling
+  agent/        event + daily loop, tools, digest, chat
+  invest/       lots, corporate actions, disposals, broker reconciliation
+  tax/          pure functions: (inputs, rule snapshot) -> (result, trace)
+  rules/        rule store tooling, golden tests, drafting pipeline
+  notify/       FCM sender
+  household/    members, invites, account registry, settlement policies, row-level security helpers
+  attribution/  spender inference (payment-app notification, phone location, patterns), nudge routing, member balances
+  router/       model registry + task profiles, selection, validation, step-up, shadow evaluation, budgets, call log
+  books/        nightly Beancount export (one per member's visibility + household), bean-check, cross-check against Postgres
+  tick/         /tick dispatcher: Splitwise poll, reminders, obligation escalation, daily agent pass (21:00 IST), nightly books check, nightly backup
+tally-export/   P6 only, runs on the home machine: account mapping review, Tally XML voucher generation, trial-balance check
+schema.sql      baseline (P0); later changes are migrations/NNN_*.sql
+docs/PROGRESS.md  phase log with exit-check evidence
+```
+
+## API between phone and backend
+
+All requests are HTTPS to the Cloud Run service. Every phone request is signed with the device key. Email Worker requests use a shared secret, and Scheduler requests use Google OIDC. Reject anything else. All bodies are JSON with amounts in paise.
+
+| Endpoint | Purpose |
+| --- | --- |
+| `POST /household/invite` | Admin creates a one-time invite code for a new member |
+| `POST /devices/register` | Enrol a phone with an invite or device code; binds it to one member |
+| `GET/POST /accounts` | Account registry: owner, managers, users, purpose, spend default, visibility, settlement policies |
+| `POST /attribution` | Answer "who made this?" or "what was it for?" for an entry |
+| `GET  /balances` | Balances between members and with the family pool; suggested settle-ups |
+| `POST /events` | Batch of redacted capture events, each with `client_id`, `source` (sms/notification), `sender`, `text_redacted`, `parsed` (nullable), `received_at`, `place_id` |
+| `POST /answers` | Owner's response to a nudge: `{nudge_id, action, category?, context_id?, split?, note?}` |
+| `POST /dictation` | Audio upload; returns the parsed intent and a confirm card |
+| `POST /confirm` | Confirm or reject a proposal or card |
+| `GET  /inbox`, `/timeline`, `/people`, `/contexts`, `/reminders` | Screens |
+| `POST /ask` | Chat with the agent |
+| `POST /contacts/link` | Link a contact to a Splitwise user and UPI IDs (phone hash only) |
+
+## Module contracts
+
+- **capture (Android)**
+  - Parse on the device with sender templates first.
+  - Never drop an event: if parsing fails, send it with `parsed = null`.
+  - Dedupe SMS against notifications for the same transaction (same amount and reference within 10 minutes).
+  - Attach a place cluster, never raw coordinates.
+- **nudge (Android)**
+  - A heads-up notification goes out within 5 seconds of a debit, with actions: Confirm guess, Change, Split, Voice.
+  - Suppress it if the gate has already auto-posted (send a silent notification instead).
+  - Respect quiet hours.
+  - Unanswered nudges roll into the evening digest and are never re-sent.
+- **people (Android)**
+  - Build the link as `upi://pay?pa=<vpa>&pn=<name>&am=<x.xx>&cu=INR&tn=<note>` with URL encoding and a two-decimal amount.
+  - Always use the system chooser.
+  - If an app rejects the payment, fall back to opening the link with the payee only and copying the amount to the clipboard.
+  - Confirmation comes only from the resulting debit SMS or notification. The app never assumes the payment went through.
+- **parsers**
+  - Order: active template, then LLM structured output validated against a schema, then mark unparsed.
+  - A successful LLM parse drafts a candidate template. It is promoted after 5 confirmed parses with 0 failures, and demoted after 2 failures.
+- **gate**
+  - Auto-post only when all of these hold:
+    - confidence ≥ the policy minimum
+    - the merchant has ≥ N confirmations
+    - the amount is ≤ the cap
+    - the merchant is not new
+  - Otherwise create a nudge.
+  - A confirmation bumps merchant memory. An edit counts as an override and resets that merchant's confirmations.
+- **matching**
+  - One scorer for every kind of match: amount (exact or within tolerance), date window, counterparty similarity, context.
+  - Above the threshold it links automatically. Between thresholds it proposes. Below that it leaves an "unmatched" suggestion.
+- **splitwise**
+  - Poll `get_expenses` incrementally from a `sync_cursor`. Store `splitwise_expense_id` on links.
+  - `create_expense` and settle-ups only after confirmation.
+  - Never delete anything in Splitwise unless explicitly told to.
+- **contexts**
+  - Propose a context from bookings, new Splitwise groups, calendar events, out-of-city spending clusters or dictation. It becomes active only after confirmation.
+  - Tag transactions in the window, and ask when confidence is low.
+- **obligations**
+  - Every obligation has a kind, expected amount and window, counterparty, matcher spec and escalation plan. Kinds: refund, card bill, settlement, reimbursement, subscription, return window.
+  - A match closes it. A missed due date escalates it: nudge, then a drafted email or a UPI link.
+- **ledger**
+  - Every statement or alert balance becomes a balance assertion.
+  - A failed assertion opens a "missing transaction" item. It is never auto-fixed.
+- **household and attribution**
+  - Find accounts by sender ID and last 4 digits. An unknown account opens a registry prompt to whichever phone saw it.
+  - Deduplicate one transaction across all household phones before attribution.
+  - Infer `spent_by` from these signals, in order:
+    1. the phone that got the payment app's notification
+    2. the member whose phone was near the merchant at that time
+    3. patterns for (account, merchant)
+    4. dictation
+  - If unsure, ask the account manager "Who made this?". Ask `spent_for` and details of the spender, never the manager.
+  - Routing:
+    - bills go to the manager
+    - settlement reminders go to the debtor
+    - family-pool items go to the admin
+    - unanswered items move to the digest after 12 hours and remind the manager after 3 days
+  - Settlement policy modes:
+    - `reimburse`: creates a balance between the members
+    - `allowance`: no balance; reported as support from owner to member
+    - `family`: charged to the family pool
+  - Tax and investments are computed per legal owner of each account.
+- **books (nightly check)**
+  - Generate the `.beancount` file deterministically from Postgres. Same data, same bytes.
+  - Run `bean-check` (balances, statement balance assertions, FIFO lot booking).
+  - Compare Beancount's balances for every account and its realized capital gains for each owner and tax year with Postgres. Any difference opens a "books don't add up" item naming the accounts and dates. Never auto-fix it.
+  - Store each night's file as a versioned R2 object. The export is one-way: never parse edits back from it.
+- **tally-export (P6, human in the loop)**
+  - Input: the checked Beancount file for the quarter. Output: Tally XML vouchers, one Tally company per legal owner.
+  - Mapping (account to Tally ledger and group):
+    - An LLM may propose it.
+    - Each line needs the owner's approval before it's used.
+    - An unmapped account blocks the batch. Never guess one.
+  - Voucher generation is plain code. Each voucher carries a stable ID derived from the ledger entry, so re-importing creates no duplicates.
+  - The owner reviews each quarterly batch and runs the import. The agent never imports into Tally on its own.
+  - After import, Tally's trial balance must equal the Beancount balances for the quarter, or the batch is marked failed.
+  - Tally is a read-only mirror. Corrections are made in the app and flow out next quarter.
+- **tick**
+  - Every 15 minutes `/tick` runs whatever is due, using a `job` table claimed with `SELECT ... FOR UPDATE SKIP LOCKED`.
+  - Each job is idempotent and finishes well inside Cloud Run's request timeout. Long work is split into chunks.
+  - Nothing may poll Neon or hold connections open between requests: idle compute must be allowed to sleep, or the free CU-hours run out. Use a short-lived connection per request (or Neon's pooled endpoint).
+- **agent**
+  - Runs on each event, and daily at 21:00 IST through `/tick`.
+  - Tools: `sql_read` (read-only role, views only), `propose_txn`, `propose_split`, `upsert_context`, `open_obligation`, `close_obligation`, `schedule_reminder`, `draft_email`, `explain_tax_run`, `ask_user`.
+  - Every call is written to `agent_log`. Context-lane writes can be undone from the app.
+- **tax**
+  - Pure and deterministic.
+  - F&O is business income, handled on a separate path.
+  - Classification comes from `cg.classify` and the instrument's facts, never from a hardcoded switch on asset type.
+
+## Model routing
+
+No code calls a model provider directly. Everything goes through `router.run(task_id, input, schema)`.
+
+**`models.yaml`**, one entry per model:
+- `id`, `provider`, `endpoint`
+- `price_in` and `price_out` (USD per million tokens, or per minute for speech)
+- `context_tokens`
+- `capabilities`: `json_schema`, `tools`, `long_context`, `reasoning`, `embeddings`, `asr`
+- `privacy` (region, retention)
+- `quota` (free daily allowance, requests per minute)
+- `status`: `active`, `candidate` or `disabled`
+
+**`tasks.yaml`**, one entry per task:
+- `id`
+- `needs` (capabilities)
+- `risk`: `money`, `context` or `text`
+- `latency_ms`
+- `quality_floor` (accuracy on confirmed answers)
+- `candidates` (ordered model ids)
+- `shadow_rate` (default 0.05)
+
+**Selection for each call:**
+1. Filter out models that lack a capability, whose context is too small, that are over quota or budget, or whose circuit breaker is open.
+2. Rank the rest by score on this task from `model_eval`, keeping only those at or above the floor, then by price, then by latency.
+3. Call the first, then validate:
+   - The output must match the JSON schema.
+   - Every extracted amount, date and reference must appear literally in the input text.
+   - Confidence must be at or above the task threshold.
+4. If validation fails, step up to the next candidate. If every candidate fails on a `money` task, create an ask for the owner. Never use a default value.
+
+**Evaluation:**
+- Confirmed and edited answers are written to `labelled_example`.
+- Shadow calls run asynchronously from `/tick`, never on the user's critical path, and are scored against confirmed answers in `model_eval` (task, model, n, accuracy, calibration, recency).
+- Promotion needs at least 200 examples at or above the floor. It's automatic for `context` and `text` tasks; `money` tasks need the owner's approval.
+- A model is demoted automatically when its rolling accuracy falls below the floor.
+
+**Budgets:**
+- There's a monthly cap per provider.
+- Above 80% of a cap, `text` tasks use cheaper candidates.
+- `money` tasks never drop below their floor; their items queue for the owner.
+
+**Logging:** each call writes `model_call` (task, model, tokens, cost, latency, outcome, step-up count). The weekly digest shows the totals.
+
+**Fixed assignments:**
+- Tax-rule extraction uses Sonnet. The independent check uses a model from a different family (gpt-oss-120b).
+- No model is used for ledger maths, tax maths, attribution or routing.
+
+## Tax rule system
+
+- **Tier 1**: values such as holding periods, rates, slabs, thresholds and exemption amounts. The LLM may draft them.
+- **Tier 2**: JSONLogic predicates (`cg.classify`, `cg.deemed_short_term`). The LLM may draft them; tests must pass.
+- **Tier 3**: new algorithms or categories. These need a code PR. The LLM may only write an `unsupported` note and failing tests.
+
+Workflow for a change in law:
+
+1. Store the official text in `rule_source`.
+2. The LLM drafts rows, each with a verbatim `source_quote`. Reject any draft whose quote is not a literal substring of the stored text.
+3. Run the golden tests. Results dated before the change's effective date must not change.
+4. Show the impact on the owner's own figures.
+5. The owner approves with `activate_rule_version()`.
+
+Seeds in `schema.sql` are unverified drafts that cannot be activated until real source text is attached. Only listed equity and equity funds are seeded. Load everything else (gold and silver ETFs, other funds, bonds, property, physical gold, slabs) through the workflow from primary sources.
+
+## Autonomy ladder
+
+- Start with confidence 0.97, 3 confirmations and a ₹5,000 cap (`gate_policy`).
+- Widen a scope after 30 days with under 1% of auto-posts edited.
+- Disable it automatically and tell the owner if edits exceed 2% over 14 days.
+- Track auto-accept rate, edit rate and nudge response time. These are the product metrics.
+
+## Phases (log each exit check in `docs/PROGRESS.md`)
+
+| Phase | Build | Exit check |
+| --- | --- | --- |
+| P0 Foundation | Backend skeleton, migration 001 (spec's data-model and household tables, row-level security), invites, account registry, statement + CAS import, Splitwise read sync, balance assertions, nightly Beancount books check | One month of ledger matches the bank statement and Splitwise balances |
+| P1 Capture and nudge | Android capture with sender templates written from scratch, redactor, nudges with actions, sync, device auth | 2 weeks: at least 95% of debits captured, no duplicates, redaction tests green |
+| P2 Learning | Gate, merchant memory, LLM fallback, email intake, evening digest | At least 60% auto-posted with under 2% edited |
+| P3 People and pay | Contacts and UPI IDs, pay/settle links, Splitwise matching, attribution and routing across phones, family settlements and household transfer pairing | UPI flow verified in each UPI app the owner uses; every Splitwise item matched or explained; one month of household balances agreed by every member |
+| P4 Context | Dictation, contexts and trips, bookings, refunds, card bills, subscriptions, cash floats, household bill ownership, family deadline calendar | One real trip tagged at least 90% correctly; no refund missed |
+| P5 Investments and tax | Lots, multi-broker gains, harvesting nudges for each member, family portfolio, advance tax, filing pack per legal owner | Last FY matches broker P&L to the paisa or each diff is explained |
+| P6 Accounting export (last stage, or a separate project) | Quarterly Tally export on the home machine: mapping review, voucher batches the owner approves and imports | Tally trial balance matches the checked Beancount books for the quarter |
+
+## Later (not scheduled)
+
+Allowances and money requests, domestic staff, loans and gift ledger, shared goals, delegation, medical claims, emergency information, tax-relevant family flags.
+
+Deferred until the app is shared beyond this household: scam watch for older members, and a simple large-text mode in Indian languages.
+
+## Device setup notes (sideloaded app)
+
+- On Android 13 and later, open App info, choose "Allow restricted settings", then grant notification access and the SMS permissions.
+- Exempt the app from battery optimisation and enable autostart on phones from makers that kill background apps.
+- Run a foreground service for the listener. Send a heartbeat to the backend every 6 hours. The backend alerts the owner if heartbeats stop.
+
+## Cost guardrails
+
+- Set a Google Cloud budget alert (around ₹100 a month) and an Anthropic API spend limit.
+- Alert when Neon CU-hours pass 70% of the monthly allowance, or Workers AI passes 70% of its daily neurons.
+- Keep everything exportable (pg_dump, R2 objects) so any free tier can be left in an afternoon.
+
+## Working agreements for coding agents
+
+- Write tests first for the redactor, parsers, matching and anything in `tax/`. Each parser ships with at least 3 synthetic fixtures.
+- Don't edit `schema.sql` after P0. Add numbered migrations instead.
+- Never write to `rule_version` with ad-hoc SQL.
+- If a rule or a requirement is unclear, stop and ask. Don't guess.
+- Keep PRs small and work on one phase at a time. Don't start a phase until the previous phase's exit check passes.
+- Ask before adding a permission, a third-party SDK or a network destination.
