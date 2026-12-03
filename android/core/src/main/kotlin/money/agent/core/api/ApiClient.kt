@@ -1,0 +1,124 @@
+package money.agent.core.api
+
+import kotlinx.serialization.KSerializer
+import kotlinx.serialization.json.Json
+import money.agent.core.CaptureEvent
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.Base64
+
+/** A non-2xx answer. [retryable] is true for server trouble and rate limits, false for a bad request. */
+class ApiException(val status: Int, val body: String) : IOException("HTTP $status: ${body.take(200)}") {
+    val retryable: Boolean get() = status >= 500 || status == 429 || status == 408
+    val conflict: Boolean get() = status == 409
+    val unauthorized: Boolean get() = status == 401
+}
+
+/** Sends one HTTP request. The default uses HttpURLConnection, which exists on Android and the JVM. */
+fun interface Transport {
+    fun send(method: String, url: String, headers: Map<String, String>, body: ByteArray?): Pair<Int, ByteArray>
+}
+
+class UrlConnectionTransport(private val timeoutMs: Int = 15_000) : Transport {
+    override fun send(method: String, url: String, headers: Map<String, String>, body: ByteArray?): Pair<Int, ByteArray> {
+        val c = URL(url).openConnection() as HttpURLConnection
+        try {
+            c.requestMethod = method
+            c.connectTimeout = timeoutMs
+            c.readTimeout = timeoutMs
+            c.instanceFollowRedirects = false
+            headers.forEach { (k, v) -> c.setRequestProperty(k, v) }
+            if (body != null) {
+                c.doOutput = true
+                c.setFixedLengthStreamingMode(body.size)
+                c.outputStream.use { it.write(body) }
+            }
+            val code = c.responseCode
+            val stream = if (code >= 400) c.errorStream else c.inputStream
+            return code to (stream?.use { it.readBytes() } ?: ByteArray(0))
+        } finally {
+            c.disconnect()
+        }
+    }
+}
+
+val ApiJson = Json {
+    ignoreUnknownKeys = true
+    encodeDefaults = true
+    explicitNulls = true
+}
+
+/**
+ * The phone's side of docs/api.md. Every call but [register] is signed with the device key.
+ * Calls block; run them off the main thread.
+ */
+class ApiClient(
+    baseUrl: String,
+    private val transport: Transport = UrlConnectionTransport(),
+    private val nowSeconds: () -> Long = { System.currentTimeMillis() / 1000 },
+) {
+    private val base = baseUrl.trimEnd('/')
+
+    /** Set after registration. */
+    var credentials: Credentials? = null
+
+    data class Credentials(val deviceId: Long, val signer: Signer)
+
+    fun register(req: RegisterRequest): RegisterResponse =
+        call("POST", "/devices/register", req, RegisterRequest.serializer(), RegisterResponse.serializer(), signed = false)
+
+    fun postEvents(events: List<CaptureEvent>): EventsResponse {
+        require(events.size in 1..MAX_BATCH) { "batch of ${events.size}" }
+        return call("POST", "/events", EventsRequest(events), EventsRequest.serializer(), EventsResponse.serializer())
+    }
+
+    fun pendingProposals(): ProposalsResponse =
+        call("GET", "/proposals?status=pending", null, null, ProposalsResponse.serializer())
+
+    fun categories(): Categories = call("GET", "/categories", null, null, Categories.serializer())
+
+    fun answer(a: Answer): AnswerResponse =
+        call("POST", "/answers", a, Answer.serializer(), AnswerResponse.serializer())
+
+    fun heartbeat(h: Heartbeat) {
+        call<Heartbeat, Unit>("POST", "/heartbeat", h, Heartbeat.serializer(), null)
+    }
+
+    /** Headers for a signed request; public so tests and other callers can check the exact bytes. */
+    fun signedHeaders(method: String, pathAndQuery: String, body: ByteArray): Map<String, String> {
+        val c = credentials ?: throw IllegalStateException("device not registered")
+        val ts = nowSeconds()
+        val sig = c.signer.sign(Signing.signingString(method, pathAndQuery, ts, body).toByteArray(Charsets.UTF_8))
+        return mapOf(
+            "X-Device-Id" to c.deviceId.toString(),
+            "X-Timestamp" to ts.toString(),
+            "X-Signature" to Base64.getEncoder().encodeToString(sig),
+        )
+    }
+
+    private fun <Req, Res> call(
+        method: String,
+        pathAndQuery: String,
+        req: Req?,
+        reqSer: KSerializer<Req>?,
+        resSer: KSerializer<Res>?,
+        signed: Boolean = true,
+    ): Res {
+        val body = if (req != null && reqSer != null) ApiJson.encodeToString(reqSer, req).toByteArray(Charsets.UTF_8) else null
+        val headers = buildMap {
+            put("Accept", "application/json")
+            if (body != null) put("Content-Type", "application/json")
+            if (signed) putAll(signedHeaders(method, pathAndQuery, body ?: ByteArray(0)))
+        }
+        val (code, resBody) = transport.send(method, base + pathAndQuery, headers, body)
+        if (code !in 200..299) throw ApiException(code, resBody.toString(Charsets.UTF_8))
+        @Suppress("UNCHECKED_CAST")
+        if (resSer == null) return Unit as Res
+        return ApiJson.decodeFromString(resSer, resBody.toString(Charsets.UTF_8))
+    }
+
+    companion object {
+        const val MAX_BATCH = 200
+    }
+}
