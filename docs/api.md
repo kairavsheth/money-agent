@@ -97,21 +97,55 @@ LLM reads; phones only read them. Refresh daily.
 
 ## Nudges and answers
 
-`GET /proposals?status=pending`: the member's open proposals, newest first:
-`{"proposals": [{"id", "occurred_at", "amount_paise", "direction", "counterparty", "account", "suggested", "nudge_id"}]}`.
+`GET /proposals?status=pending`: proposals the member reported or is asked about, newest first:
+`{"proposals": [{"id", "occurred_at", "amount_paise", "direction", "counterparty", "account", "suggested",
+"nudge_id", "nudge_kind", "spent_by_member_id", "spent_for"}]}`.
 
-`GET /categories`: `{"expense": ["Expenses:Food:Groceries", ...], "income": [...]}`.
+`nudge_kind` says what this member is asked:
+
+- `details`: what it was, and who it was for. Goes to whoever spent, which may not be the phone that
+  got the SMS.
+- `auto_posted`: posted already; offer **Change**.
+- `who_made`: the account's manager is asked who made the payment, with one button per member from
+  `GET /members` (`{"members": [{"id", "display_name", "role"}], "me": 3}`).
+
+`GET /categories`: `{"expense": ["Expenses:Food:Groceries", ...], "income": [...]}`. A new household
+starts with a standard set.
 
 `POST /answers`:
 
 ```json
 {"proposal_id": 31, "action": "confirm"}                                   // take the suggestion
 {"proposal_id": 31, "action": "change", "category": "Expenses:Food:Dining", "note": "team lunch"}
+{"proposal_id": 31, "action": "confirm", "spent_for": "family"}            // member | family | shared
+{"proposal_id": 31, "action": "confirm", "spent_for": "member", "spent_for_member_id": 4}
+{"proposal_id": 31, "action": "who", "spent_by_member_id": 3}              // answers who_made
 {"proposal_id": 31, "action": "reject", "note": "failed payment"}          // not a real transaction
 ```
 
 A category may be new; it must be a Beancount name under `Expenses:` (debits) or `Income:` (credits).
-Answer `200 {"proposal_id": 31, "status": "confirmed", "entry_id": 88}`. Answering twice is `409`.
+Answer `200 {"proposal_id": 31, "status": "confirmed", "entry_id": 88}`; `who` answers
+`"status": "attributed"` and sends that member the details question. Answering twice is `409`. Any
+member who was asked about a proposal may answer it.
+
+`spent_for` defaults to the spender (or to the family for a family account); the spender confirming
+without it accepts that. Unanswered questions move to the evening digest after 12 hours. After 3 days
+the account's manager gets a reminder.
+
+## Balances
+
+`GET /settle/balances`: what the member owes and is owed. The admin also sees the family pool's
+balances. Member id `0` is the family pool.
+
+```json
+{"balances": [{"debtor_member_id": 4, "creditor_member_id": 3, "amount_paise": 125000}],
+ "allowances": [{"giver_member_id": 3, "receiver_member_id": 4, "amount_paise": 50000}],
+ "unattributed": 2}
+```
+
+Balances come from who paid (the account's owner, or the pool for a family account), who spent, who
+it was for, and the settlement policy for (account, member). Money moved between two household
+accounts is paired automatically: it is neither spending nor income, and it settles balances.
 
 ## Device housekeeping
 
