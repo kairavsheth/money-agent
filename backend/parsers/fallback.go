@@ -20,6 +20,12 @@ type LLM interface {
 	ParseTxn(ctx context.Context, householdID, rawEventID int64, sender, text string) (*capture.Parsed, float64, error)
 }
 
+// Labeler is an LLM that learns from the member's confirmations of its readings (the model router
+// scores its models with them).
+type Labeler interface {
+	Label(ctx context.Context, householdID, rawEventID int64, sender, text string, p capture.Parsed, memberID *int64) error
+}
+
 const (
 	maxAttempts = 3
 	retryAfter  = 15 * time.Minute
@@ -56,6 +62,11 @@ func Fallback(ctx context.Context, pool *pgxpool.Pool, hh int64, llm LLM, now ti
 		return
 	}); err != nil {
 		return st, err
+	}
+	if lb, ok := llm.(Labeler); ok {
+		if err := label(ctx, pool, hh, lb, limit); err != nil {
+			return st, err
+		}
 	}
 	for i := 0; i < limit; i++ {
 		var done bool
@@ -176,4 +187,56 @@ func validate(text string, p capture.Parsed) string {
 		}
 	}
 	return "the amount isn't in the text"
+}
+
+// label hands confirmed model readings back to the model router. A confirmation (with or without a
+// new category) says the amount, direction and account were read right; a rejection says nothing
+// about the reading and is skipped.
+func label(ctx context.Context, pool *pgxpool.Pool, hh int64, lb Labeler, limit int) error {
+	type item struct {
+		ev           int64
+		member       *int64
+		sender, text string
+		p            capture.Parsed
+	}
+	var items []item
+	err := db.InTx(ctx, pool, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT pa.raw_event_id, p.member_id, COALESCE(r.sender, ''), r.body_redacted,
+			p.amount_paise, p.direction, COALESCE(reg.last4, ''), COALESCE(p.reference, ''), COALESCE(p.counterparty, '')
+			FROM parse_attempt pa
+			JOIN raw_event r ON r.id = pa.raw_event_id
+			JOIN txn_proposal p ON p.raw_event_id = pa.raw_event_id AND p.parser_id IS NULL
+			LEFT JOIN account_registry reg ON reg.id = p.registry_id
+			WHERE pa.household_id = $1 AND pa.state = 'parsed' AND pa.labelled_at IS NULL
+			  AND p.status IN ('confirmed','edited') AND p.decided_by LIKE 'member:%'
+			ORDER BY pa.raw_event_id LIMIT $2`, hh, limit)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var it item
+			if err := rows.Scan(&it.ev, &it.member, &it.sender, &it.text, &it.p.AmountPaise, &it.p.Direction,
+				&it.p.AccountLast4, &it.p.Reference, &it.p.Counterparty); err != nil {
+				return err
+			}
+			items = append(items, it)
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		return err
+	}
+	for _, it := range items {
+		if err := lb.Label(ctx, hh, it.ev, it.sender, it.text, it.p, it.member); err != nil {
+			return err
+		}
+		if err := db.InTx(ctx, pool, func(tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `UPDATE parse_attempt SET labelled_at = now() WHERE raw_event_id = $1`, it.ev)
+			return err
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
 }

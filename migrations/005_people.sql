@@ -40,6 +40,9 @@ CREATE TABLE splitwise_match (
 );
 CREATE UNIQUE INDEX splitwise_match_bank_idx ON splitwise_match (bank_entry_id);
 
+-- A model's reading of a message, once the member confirmed it, scores the models (router.Record).
+ALTER TABLE parse_attempt ADD COLUMN labelled_at TIMESTAMPTZ;
+
 CREATE INDEX txn_attribution_open_idx ON txn_attribution (household_id) WHERE spent_by_member_id IS NULL OR spent_for IS NULL;
 
 -- Row-level security: these are visible when the entries are.

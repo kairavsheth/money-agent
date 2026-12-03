@@ -7,6 +7,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/kairavsheth/money-agent/backend/db"
+	"github.com/kairavsheth/money-agent/backend/ledger"
 )
 
 type Proposal struct {
@@ -48,6 +49,9 @@ func ListProposals(ctx context.Context, q db.Q, c Caller, status string, limit i
 
 // Categories lists the household's expense and income accounts.
 func Categories(ctx context.Context, q db.Q, hh int64) (map[string][]string, error) {
+	if err := ledger.EnsureStarterCategories(ctx, q, hh); err != nil {
+		return nil, err
+	}
 	rows, err := q.Query(ctx, `SELECT kind, name FROM account WHERE household_id = $1 AND kind IN ('expense','income')
 		AND closed_on IS NULL ORDER BY name`, hh)
 	if err != nil {
