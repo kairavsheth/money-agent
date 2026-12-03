@@ -74,8 +74,28 @@ To add a template: write the pattern (named groups `amount`, `last4`, `ref`, `pa
 | `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_SPECIAL_USE` | A minimal service that keeps capture alive on phones that kill background apps |
 | `RECEIVE_BOOT_COMPLETED` | Restart that service and the periodic sync after a reboot |
 | `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` | The Setup tab's "Fix" button for battery optimisation |
+| `RECORD_AUDIO` | Dictation, asked the first time the "Say it" button is held |
 
 Backups and device transfer are disabled: the database key lives in this phone's Keystore.
+
+## Plans and dictation (P4)
+
+- **Say it** (bottom right of Captured, To answer and Plans): hold the button and speak; letting go
+  uploads the recording (AAC in MP4, mono 16 kHz, 60 s at most) as `POST /dictation` multipart. A
+  recording that fails to upload is kept in the cache and offered again with "Try again". Or type the
+  line, or (Android 12+ with an offline speech model) tap "Speak (on this phone)", which uses
+  `SpeechRecognizer.createOnDeviceSpeechRecognizer` only, so the words don't leave the phone except to
+  our server. The server needs that transcript when it has no audio transcription configured.
+- The confirm card shows what was heard and read, and the outcome. A `needs_confirm` reading can have
+  its amount, what and category fixed before "Save" (the whole reading goes back as `edits`, since the
+  server replaces it rather than merging); a `not_understood` one can be retyped as a new dictation.
+- **Plans** tab: reminders (inbox kinds for trips, refunds, card bills, subscriptions, bills, deadlines,
+  floats and dictated reminders; the People tab keeps the rest), trips with their bookings, money
+  we're waiting for, household bills, deadlines and cash handed over, each with an Add form.
+- **Tag new payments**: a trip switched on (from its card, or the "On a trip?" chip on Captured) is
+  stored on the phone, and every capture carries its `context_id` until the trip's end date passes or
+  it is closed. Stored per capture row (database version 3), so a queued capture keeps the trip it was
+  made on.
 
 ## Install and set up
 
@@ -92,7 +112,10 @@ Backups and device transfer are disabled: the database key lives in this phone's
 Keystore does: register, events (parsed, unparsed), resend of the same `client_id`s, the same payment
 from a notification (duplicate), proposals, categories, change and reject answers, a second answer
 (409), heartbeat, served templates, members, balances, inbox, a contact round trip with its UPI
-link, a `spent_for: family` answer, and a forged signature (401). It is skipped unless both variables are set:
+link, a `spent_for: family` answer, then P4: a trip and a capture tagged to it, dictation as JSON and
+as multipart audio with a transcript (and its resend), a question, an obligation opened twice with one
+`client_ref` and cancelled (then 409), a bill, a deadline, a cash float given and returned, bookings,
+closing the trip (then 409), and a forged signature (401). It is skipped unless both variables are set:
 
 ```
 MONEY_E2E_URL=http://localhost:8080 MONEY_E2E_INVITE=XXXX-XXXX-XXXX-XXXX ./gradlew :core:test --tests '*E2eTest*'
@@ -102,7 +125,8 @@ MONEY_E2E_URL=http://localhost:8080 MONEY_E2E_INVITE=XXXX-XXXX-XXXX-XXXX ./gradl
 
 - FCM (needs a Firebase project and the Firebase SDK; the phone pulls instead: sync on every capture,
   every 15 minutes, and the To answer tab).
-- Place clusters (`place_id` is always null until P4), dictation (P4).
+- Place clusters (`place_id` is always null), so trips are tagged by date, Splitwise and narration only.
+- Editing or deleting a bill or deadline from the phone, and closing an obligation by hand with an entry.
 - Recording a settle-up in Splitwise after the debit arrives.
 - Past-SMS scan to propose registry entries; the account-registry prompt on the phone.
 - Release signing with a private key: release builds are signed with the CI debug key for sideloading.

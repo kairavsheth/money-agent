@@ -106,6 +106,33 @@ class Settings @Inject constructor(@ApplicationContext context: Context) {
 
     val membersFetchedMillis: Long get() = prefs.getLong("members_at", 0)
 
+    /** P4: the trip switched on for captures, until its end date passes or it is switched off. */
+    data class ActiveContext(val id: Long, val name: String, val endsOn: String?)
+
+    private val _activeContext = MutableStateFlow(readActiveContext())
+    val activeContext: StateFlow<ActiveContext?> = _activeContext
+
+    private fun readActiveContext(): ActiveContext? {
+        val id = prefs.getLong("ctx_id", -1).takeIf { it >= 0 } ?: return null
+        return ActiveContext(id, prefs.getString("ctx_name", "") ?: "", prefs.getString("ctx_ends", null))
+    }
+
+    fun setActiveContext(c: ActiveContext?) {
+        prefs.edit().apply {
+            if (c == null) remove("ctx_id").remove("ctx_name").remove("ctx_ends")
+            else putLong("ctx_id", c.id).putString("ctx_name", c.name).putString("ctx_ends", c.endsOn)
+        }.apply()
+        _activeContext.value = c
+    }
+
+    /** The active trip for a capture on [today], or null; a trip past its end date switches itself off. */
+    fun contextFor(today: java.time.LocalDate): Long? {
+        val c = _activeContext.value ?: return null
+        val ends = c.endsOn?.let { runCatching { java.time.LocalDate.parse(it) }.getOrNull() }
+        if (ends != null && today.isAfter(ends)) { setActiveContext(null); return null }
+        return c.id
+    }
+
     var lastSyncMillis: Long
         get() = prefs.getLong("last_sync", 0)
         set(v) { prefs.edit().putLong("last_sync", v).apply() }

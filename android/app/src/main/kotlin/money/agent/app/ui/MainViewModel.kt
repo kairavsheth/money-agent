@@ -30,8 +30,33 @@ import money.agent.core.people.Phones
 import money.agent.core.people.Upi
 import money.agent.core.api.ApiClient
 import money.agent.core.api.ApiException
+import money.agent.core.api.ApiJson
+import money.agent.core.Money
 import money.agent.core.api.Proposal
 import money.agent.core.api.RegisterRequest
+import money.agent.core.api.Bill
+import money.agent.core.api.Booking
+import money.agent.core.api.CashFloat
+import money.agent.core.api.CloseFloat
+import money.agent.core.api.Deadline
+import money.agent.core.api.DictationCard
+import money.agent.core.api.DictationConfirm
+import money.agent.core.api.DictationText
+import money.agent.core.api.MoneyContext
+import money.agent.core.api.NewBill
+import money.agent.core.api.NewContext
+import money.agent.core.api.NewDeadline
+import money.agent.core.api.NewFloat
+import money.agent.core.api.NewObligation
+import money.agent.core.api.Obligation
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import java.io.File
+import java.io.IOException
+import java.time.OffsetDateTime
+import java.time.format.DateTimeFormatter
+import java.time.temporal.ChronoUnit
+import java.util.UUID
 import java.util.Base64
 import javax.inject.Inject
 
@@ -119,7 +144,7 @@ class MainViewModel @Inject constructor(
     fun refreshPeople() = work {
         val api = engine.api() ?: return@work "Register this phone first"
         val members = api.members().also { settings.members = it }
-        _people.value = People(members, api.balances(), api.inbox().items, api.contacts().contacts)
+        _people.value = People(members, api.balances(), api.inbox().items.filter { it.kind !in PLANS_KINDS }, api.contacts().contacts)
         null
     }
 
@@ -143,6 +168,264 @@ class MainViewModel @Inject constructor(
         null
     }
 
+    // ---- Plans: trips, reminders, obligations, bills, deadlines, cash floats (P4) ----
+
+    data class Plans(
+        val contexts: List<MoneyContext> = emptyList(),
+        val bookings: List<Booking> = emptyList(),
+        val obligations: List<Obligation> = emptyList(),
+        val bills: List<Bill> = emptyList(),
+        val deadlines: List<Deadline> = emptyList(),
+        val floats: List<CashFloat> = emptyList(),
+        val inbox: List<InboxItem> = emptyList(),
+        /** "contextId:entryId" answered on this screen, hidden until the server resolves the question. */
+        val answered: Set<String> = emptySet(),
+        val loaded: Boolean = false,
+        val errors: List<String> = emptyList(),
+    )
+
+    private val _plans = MutableStateFlow(Plans())
+    val plans: StateFlow<Plans> = _plans
+
+    fun refreshPlans() = work { refreshPlansInner(); null }
+
+    private fun refreshPlansInner() {
+        val api = engine.api() ?: return
+        val errors = mutableListOf<String>()
+        fun <T> part(name: String, fallback: T, f: () -> T): T = try {
+            f()
+        } catch (e: ApiException) {
+            if (e.unauthorized) throw e
+            errors += "$name: ${friendly(e)}"; fallback
+        }
+        val old = _plans.value
+        if (settings.members == null) runCatching { settings.members = api.members() }
+        val contexts = part("trips", old.contexts) { api.contexts().contexts.filter { it.status == MoneyContext.ACTIVE || it.status == MoneyContext.PROPOSED } }
+        val inbox = part("reminders", old.inbox) { api.inbox().items.filter { it.kind in PLANS_KINDS } }
+        _plans.value = Plans(
+            contexts = contexts,
+            bookings = part("bookings", old.bookings) { api.bookings().bookings },
+            obligations = part("expected money", old.obligations) { api.obligations().obligations },
+            bills = part("bills", old.bills) { api.bills().bills.filter { it.active } },
+            deadlines = part("deadlines", old.deadlines) { api.deadlines().deadlines.filter { it.status == "active" } },
+            floats = part("cash", old.floats) { api.floats().floats.filter { it.status == "open" } },
+            inbox = inbox,
+            answered = old.answered.filter { key -> inbox.any { it.kind == "context_question" && key.startsWith("${ctxOf(it)}:") } }.toSet(),
+            loaded = true,
+            errors = errors,
+        )
+        // The trip this phone tags captures with ended or was closed elsewhere: stop using it.
+        val active = settings.activeContext.value
+        if (active != null && errors.none { it.startsWith("trips") } && contexts.none { it.id == active.id && it.status == MoneyContext.ACTIVE }) {
+            settings.setActiveContext(null)
+        }
+    }
+
+    private fun ctxOf(item: InboxItem): Long? =
+        (item.payload as? JsonObject)?.get("context_id")?.jsonPrimitive?.content?.toLongOrNull()
+
+    /** Captures from now on carry this trip until it ends; null stops tagging. */
+    fun useForCaptures(c: MoneyContext?) {
+        settings.setActiveContext(c?.let { Settings.ActiveContext(it.id, it.name, it.endsOn) })
+        message.value = c?.let { "New payments are tagged to ${it.name}" } ?: "New payments aren't tagged to a trip"
+    }
+
+    fun contextAction(id: Long, name: String, action: String) = work {
+        val api = engine.api() ?: return@work "Register this phone first"
+        val res = try { api.contextAction(id, action) } catch (e: ApiException) {
+            if (!e.conflict) throw e
+            null
+        }
+        if (action == "close" && settings.activeContext.value?.id == id) settings.setActiveContext(null)
+        refreshPlansInner()
+        when {
+            res == null -> "$name had already changed"
+            action == "confirm" -> "$name is on. Use it for captures to tag payments as you go."
+            action == "close" && res.reimbursementObligationId != null -> "$name closed; the reimbursement is now expected"
+            action == "close" -> "$name closed"
+            else -> null
+        }
+    }
+
+    fun createTrip(name: String, startsOn: String?, endsOn: String?, budgetRupees: String, useNow: Boolean) = work {
+        val api = engine.api() ?: return@work "Register this phone first"
+        val budget = budgetRupees.takeIf { it.isNotBlank() }?.let { Money.parseRupees(it) ?: return@work "The budget isn't an amount" }
+        val c = api.createContext(NewContext(name.trim(), startsOn = startsOn, endsOn = endsOn, budgetPaise = budget))
+        if (useNow) settings.setActiveContext(Settings.ActiveContext(c.id, c.name, c.endsOn))
+        refreshPlansInner()
+        "${c.name} added"
+    }
+
+    fun tagEntry(contextId: Long, entryId: Long, belongs: Boolean) = work {
+        val api = engine.api() ?: return@work "Register this phone first"
+        api.tagContext(contextId, listOf(entryId), belongs)
+        _plans.value = _plans.value.copy(answered = _plans.value.answered + "$contextId:$entryId")
+        null
+    }
+
+    fun cancelObligation(o: Obligation) = work {
+        val api = engine.api() ?: return@work "Register this phone first"
+        try { api.cancelObligation(o.id) } catch (e: ApiException) { if (!e.conflict) throw e }
+        refreshPlansInner()
+        null
+    }
+
+    fun expectMoney(kind: String, counterparty: String, amountRupees: String, dueBy: String?, reference: String) = work {
+        val api = engine.api() ?: return@work "Register this phone first"
+        val amount = amountRupees.takeIf { it.isNotBlank() }?.let { Money.parseRupees(it) ?: return@work "That isn't an amount" }
+        api.openObligation(
+            NewObligation(
+                kind = kind,
+                counterparty = counterparty.trim(),
+                expectedPaise = amount,
+                dueFrom = java.time.LocalDate.now().toString(),
+                dueBy = dueBy,
+                reference = reference.trim().ifBlank { null },
+                contextId = settings.activeContext.value?.id,
+                clientRef = "o-" + UUID.randomUUID(),
+            ),
+        )
+        refreshPlansInner()
+        "We'll watch for it"
+    }
+
+    fun addBill(kind: String, name: String, amountRupees: String, dueDay: Int, matchWords: String) = work {
+        val api = engine.api() ?: return@work "Register this phone first"
+        val amount = amountRupees.takeIf { it.isNotBlank() }?.let { Money.parseRupees(it) ?: return@work "That isn't an amount" }
+        val words = matchWords.split(',', ' ').map { it.trim().lowercase() }.filter { it.length >= 3 }
+        api.createBill(NewBill(kind, name.trim(), amount, dueDay = dueDay, matchWords = words))
+        refreshPlansInner()
+        "${name.trim()} added"
+    }
+
+    fun addDeadline(kind: String, title: String, dueOn: String, recurrence: String, amountRupees: String) = work {
+        val api = engine.api() ?: return@work "Register this phone first"
+        val amount = amountRupees.takeIf { it.isNotBlank() }?.let { Money.parseRupees(it) ?: return@work "That isn't an amount" }
+        api.createDeadline(NewDeadline(kind, title.trim(), dueOn, recurrence, amount))
+        refreshPlansInner()
+        "${title.trim()} added"
+    }
+
+    fun giveFloat(holderMemberId: Long, amountRupees: String) = work {
+        val api = engine.api() ?: return@work "Register this phone first"
+        val amount = Money.parseRupees(amountRupees) ?: return@work "That isn't an amount"
+        api.giveFloat(NewFloat(holderMemberId, amount))
+        refreshPlansInner()
+        "Cash recorded"
+    }
+
+    fun closeFloat(f: CashFloat, action: String, note: String?) = work {
+        val api = engine.api() ?: return@work "Register this phone first"
+        api.closeFloat(f.id, CloseFloat(action, note?.ifBlank { null }))
+        refreshPlansInner()
+        if (action == "return") "Returned" else "Written off"
+    }
+
+    fun memberName(id: Long): String {
+        val m = settings.members
+        return if (id == m?.me) "You" else m?.members?.firstOrNull { it.id == id }?.displayName ?: "Member $id"
+    }
+
+    // ---- Dictation (P4) ----
+
+    /** One dictation on its way: kept until the server answers, so a failed upload can be retried. */
+    data class PendingDictation(val clientId: String, val recordedAt: String, val audioPath: String?, val transcript: String?)
+
+    data class DictationUi(
+        val sending: Boolean = false,
+        val card: DictationCard? = null,
+        val error: String? = null,
+        val retry: PendingDictation? = null,
+    )
+
+    private val _dictation = MutableStateFlow(DictationUi())
+    val dictation: StateFlow<DictationUi> = _dictation
+
+    fun dictateAudio(file: File, transcript: String?) = sendDictation(PendingDictation(newClientId(), now(), file.absolutePath, transcript))
+
+    fun dictateText(text: String) {
+        if (text.isBlank()) return
+        sendDictation(PendingDictation(newClientId(), now(), null, text.trim()))
+    }
+
+    fun retryDictation() { _dictation.value.retry?.let(::sendDictation) }
+
+    fun clearDictation() {
+        _dictation.value.retry?.audioPath?.let { File(it).delete() }
+        _dictation.value = DictationUi()
+    }
+
+    private fun sendDictation(p: PendingDictation) {
+        _dictation.value = DictationUi(sending = true)
+        viewModelScope.launch {
+            val next = withContext(Dispatchers.IO) {
+                val api = engine.api() ?: return@withContext DictationUi(error = "Register this phone first")
+                try {
+                    val card = if (p.audioPath != null) {
+                        api.dictateAudio(p.clientId, p.recordedAt, File(p.audioPath).readBytes(), money.agent.app.dictation.Recorder.MIME, p.transcript)
+                    } else {
+                        api.dictate(DictationText(p.clientId, p.transcript.orEmpty(), p.recordedAt))
+                    }
+                    p.audioPath?.let { File(it).delete() }
+                    DictationUi(card = card)
+                } catch (e: ApiException) {
+                    if (e.retryable) DictationUi(error = friendly(e), retry = p)
+                    else { p.audioPath?.let { File(it).delete() }; DictationUi(error = friendly(e)) }
+                } catch (e: IOException) {
+                    DictationUi(error = "Couldn't reach the server. It's kept; try again when you're online.", retry = p)
+                }
+            }
+            _dictation.value = next
+            next.card?.let { afterCard(it) }
+        }
+    }
+
+    /** Acts on a card the server wasn't sure about: [edits] is the whole reading with the member's changes. */
+    fun confirmDictation(card: DictationCard, edits: JsonObject?) = decideDictation(card, DictationConfirm(edits = edits))
+
+    fun rejectDictation(card: DictationCard) = decideDictation(card, DictationConfirm(reject = true))
+
+    private fun decideDictation(card: DictationCard, c: DictationConfirm) {
+        _dictation.value = _dictation.value.copy(sending = true, error = null)
+        viewModelScope.launch {
+            val next = withContext(Dispatchers.IO) {
+                val api = engine.api() ?: return@withContext DictationUi(error = "Register this phone first")
+                try {
+                    DictationUi(card = api.confirmDictation(card.id, c))
+                } catch (e: ApiException) {
+                    if (e.conflict) DictationUi(card = runCatching { api.dictation(card.id) }.getOrDefault(card), error = "Already decided")
+                    else DictationUi(card = card, error = friendly(e))
+                } catch (e: IOException) {
+                    DictationUi(card = card, error = "Couldn't reach the server; try again")
+                }
+            }
+            _dictation.value = next
+            next.card?.let { afterCard(it) }
+        }
+    }
+
+    /** Drops a card that couldn't be read and sends the member's new words as a fresh dictation. */
+    fun retype(card: DictationCard, text: String) {
+        viewModelScope.launch(Dispatchers.IO) { runCatching { engine.api()?.confirmDictation(card.id, DictationConfirm(reject = true)) } }
+        dictateText(text)
+    }
+
+    private suspend fun afterCard(card: DictationCard) {
+        if (card.status != DictationCard.DONE) return
+        withContext(Dispatchers.IO) {
+            runCatching {
+                when (card.outcome) {
+                    "proposal", "linked_capture" -> refreshProposalsInner()
+                    "float", "obligation", "reminder", "context_proposed" -> refreshPlansInner()
+                }
+            }
+        }
+    }
+
+    private fun newClientId() = "d-" + UUID.randomUUID()
+
+    private fun now() = OffsetDateTime.now().truncatedTo(ChronoUnit.SECONDS).format(DateTimeFormatter.ISO_OFFSET_DATE_TIME)
+
     fun saveQuietHours(q: QuietHours) = settings.saveQuietHours(q)
 
     private fun work(block: suspend () -> String?) {
@@ -150,11 +433,33 @@ class MainViewModel @Inject constructor(
             busy.value = true
             message.value = try {
                 withContext(Dispatchers.IO) { block() }
+            } catch (e: ApiException) {
+                friendly(e)
             } catch (e: Exception) {
                 e.message ?: e.javaClass.simpleName
             } finally {
                 busy.value = false
             }
         }
+    }
+}
+
+/** Inbox kinds shown on the Plans tab; the People tab shows the rest. */
+val PLANS_KINDS = setOf(
+    "context_proposed", "context_question", "context_budget",
+    "refund_overdue", "reimbursement_followup", "card_bill_due", "subscription_alert",
+    "bill_due", "bill_missed", "bill_jump", "deadline_due", "float_low", "dictation_reminder",
+)
+
+/** The server's {"error": "..."} text, else the status. */
+fun friendly(e: ApiException): String {
+    val msg = runCatching {
+        ApiJson.parseToJsonElement(e.body).let { (it as? JsonObject)?.get("error")?.jsonPrimitive?.content }
+    }.getOrNull()
+    return when {
+        e.status == 403 -> "Only the people on it (or the admin) can change that"
+        e.status == 404 -> msg?.takeIf { it != "not found" } ?: "Not found; it may have been removed"
+        msg != null -> msg.replaceFirstChar { it.uppercase() }
+        else -> "Server error ${e.status}"
     }
 }

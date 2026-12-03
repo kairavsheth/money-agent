@@ -142,6 +142,51 @@ class E2eTest {
         }
         println("balances after: ${api.balances()}")
 
+        // P4: a trip, a capture tagged to it, dictation (JSON and multipart), obligations, bills, deadlines, cash.
+        val today = now.toLocalDate()
+        val trip = api.createContext(money.agent.core.api.NewContext("E2E trip ${utr.takeLast(4)}", startsOn = today.toString(), endsOn = today.plusDays(3).toString(), budgetPaise = 500000))
+        assertEquals(money.agent.core.api.MoneyContext.ACTIVE, trip.status)
+        val utr3 = (utr.toLong() + 2).toString()
+        val onTrip = cap(Source.SMS, "VM-HDFCBK", "Sent Rs.${Money.format(amount + 11)}\nFrom HDFC Bank A/C *2210\nTo SEA SHACK\nOn ${today.format(java.time.format.DateTimeFormatter.ofPattern("dd/MM/yy"))}\nRef $utr3", "trip").copy(contextId = trip.id)
+        println("trip event: ${api.postEvents(listOf(onTrip)).results.single()}")
+        println("trip: ${api.context(trip.id)}")
+        assertTrue(api.contexts().contexts.any { it.id == trip.id })
+
+        val said = money.agent.core.api.DictationText("d-$utr", "auto ke 120 cash", now.toString())
+        val dcard = api.dictate(said)
+        println("dictation: $dcard")
+        assertTrue(dcard.status in setOf(money.agent.core.api.DictationCard.DONE, money.agent.core.api.DictationCard.NEEDS_CONFIRM), dcard.toString())
+        assertEquals(dcard.id, api.dictate(said).id, "a resent client_id answers as before")
+        if (dcard.status == money.agent.core.api.DictationCard.NEEDS_CONFIRM) println("confirmed: ${api.confirmDictation(dcard.id, money.agent.core.api.DictationConfirm(edits = dcard.parsed))}")
+        val audio = api.dictateAudio("da-$utr", now.toString(), ByteArray(64) { it.toByte() }, "audio/mp4", "chai 30 cash")
+        println("audio dictation: $audio")
+        assertEquals("chai 30 cash", audio.transcript)
+        val q = api.dictate(money.agent.core.api.DictationText("dq-$utr", "how much did I spend on food this month?", now.toString()))
+        println("question: $q")
+
+        val ob = money.agent.core.api.NewObligation("refund", "Acme Stores", 50000, today.toString(), today.plusDays(7).toString(), "ABC1234567", null, "e2e-$utr")
+        val o1 = api.openObligation(ob)
+        assertTrue(o1.new)
+        assertEquals(o1.id, api.openObligation(ob).id)
+        assertTrue(api.obligations().obligations.any { it.id == o1.id && it.expectedPaise == 50000L })
+        api.cancelObligation(o1.id)
+        try { api.cancelObligation(o1.id); fail("cancelled twice") } catch (e: ApiException) { assertTrue(e.conflict) }
+
+        val bill = api.createBill(money.agent.core.api.NewBill("electricity", "Electricity e2e", 200000, dueDay = 10, matchWords = listOf("bescom")))
+        assertTrue(api.bills().bills.any { it.id == bill.id && it.nextDueOn != null })
+        val dl = api.createDeadline(money.agent.core.api.NewDeadline("vehicle_insurance", "Car insurance e2e", today.plusDays(40).toString(), "yearly", 1850000))
+        assertTrue(api.deadlines().deadlines.any { it.id == dl.id })
+        val other = members.members.firstOrNull { it.id != members.me }
+        if (other != null) {
+            val f = api.giveFloat(money.agent.core.api.NewFloat(other.id, 500000))
+            println("float: $f")
+            assertTrue(api.floats().floats.any { it.id == f.id })
+            println("returned: ${api.closeFloat(f.id, money.agent.core.api.CloseFloat("return"))}")
+        }
+        println("bookings: ${api.bookings()}")
+        println("closed: ${api.contextAction(trip.id, "close")}")
+        try { api.contextAction(trip.id, "close"); fail("closed twice") } catch (e: ApiException) { assertTrue(e.conflict) }
+
         // A wrong signature is refused.
         api.credentials = ApiClient.Credentials(reg.deviceId, Signer { ByteArray(70) })
         try { api.categories(); fail("bad signature accepted") } catch (e: ApiException) { assertTrue(e.unauthorized) }
