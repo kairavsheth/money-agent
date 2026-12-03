@@ -37,12 +37,20 @@ type Stats struct {
 	Waiting   int `json:"waiting"` // no LLM configured
 }
 
-// Fallback reads the household's unparsed phone events: active templates first, then the LLM. Each
+// Fallback reads the household's unparsed phone events and bank alert emails: active templates first, then the LLM. Each
 // event is handled in its own transaction on the owner pool, so one bad message never holds the rest.
 func Fallback(ctx context.Context, pool *pgxpool.Pool, hh int64, llm LLM, now time.Time, limit int) (Stats, error) {
 	var st Stats
 	var ts []Template
 	if err := db.InTx(ctx, pool, func(tx pgx.Tx) (err error) {
+		// Bank alert emails (email intake) are read the same way as phone events.
+		if _, err = tx.Exec(ctx, `INSERT INTO parse_attempt (raw_event_id, household_id, member_id)
+			SELECT m.raw_event_id, m.household_id, m.member_id FROM email_message m
+			WHERE m.household_id = $1 AND m.kind = 'alert'
+			  AND NOT EXISTS (SELECT 1 FROM parse_attempt pa WHERE pa.raw_event_id = m.raw_event_id)
+			ON CONFLICT DO NOTHING`, hh); err != nil {
+			return
+		}
 		ts, err = Active(ctx, tx)
 		return
 	}); err != nil {

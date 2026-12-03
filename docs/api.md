@@ -118,3 +118,17 @@ Answer `200 {"proposal_id": 31, "status": "confirmed", "entry_id": 88}`. Answeri
 - `POST /heartbeat` `{"app_version": "0.1.0", "sms_permission": true, "listener_enabled": true}` every 6
   hours. No heartbeat for 12 hours opens an inbox item for the member.
 - `POST /devices/fcm` `{"fcm_token": "..."}` when Firebase issues or rotates a token.
+
+## Emailed statements
+
+Statements that arrive by email are imported on their own. When one can't be, `GET /inbox` holds an
+item of kind `statement_locked` (no password worked; `payload.password_hint` is the email's hint),
+`statement_unmatched` (which account? `payload.candidates` lists `{registry_id, kind, institution,
+last4}`) or `statement_unreadable`. Every payload has `attachment_id`, `file_name`, `from`, `subject`
+and `reason`.
+
+`POST /email/attachments/{attachment_id}/import` `{"account_id": 12, "password": "..."}` (both
+optional) retries it. Answer `200 {"id", "file_name", "status", "import": {...}, "reason"}` where
+`status` is `imported`, `locked`, `unmatched` or `unreadable`. Choosing an account whose number differs
+from the statement's is `400` and changes nothing. Only the member the email was sent to may answer;
+anyone else gets `404`.
