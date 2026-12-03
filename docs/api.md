@@ -212,6 +212,17 @@ Planning (computed for the caller, today in IST):
   year-end pack, stored as a tax run. `201 {"tax_run_id", "owner", "complete", "capital_gains",
   "schedule", "speculative", "dividends" (by advance-tax period), "dividend_total_paise", "tds_paise",
   "stt_paise", "open_issues", "warnings"}`.
+- `POST /tax/broker-pnl` (multipart: `file` = the broker's realised / tax P&L report as csv, xlsx or
+  xls, `account_id` = the demat account, `fy`): compares it, per instrument and sale date, with the
+  sales worked out here for the account's legal owner. `200 {"groups": [{"instrument", "isin",
+  "sold_on", "status" (match | explained | unexplained), "broker_qty", "our_qty", "sale_value",
+  "cost", "profit" (each `{"broker_paise", "ours_paise", "diff_paise", "explanation", "explained"}`),
+  "problem", "broker_rows", "disposal_ids"}], "matched", "explained", "unexplained", "items_opened",
+  "items_resolved", "warnings"}`. A difference is explained only when it equals a known difference
+  in method exactly (charges left out of cost or the profit, sale value after charges, STT, the 31 Jan
+  2018 value), within a paisa per lot of charge splitting, or within 50 paise a row for a report in
+  whole rupees. Each unexplained one opens a `broker_pnl_mismatch` inbox item; a later check that no
+  longer shows it resolves the item.
 - `POST /invest/prices` `{"isin", "as_of": "2026-03-01", "price_paise": "150000"}`: a unit price for
   planning. Fund NAVs also come from each CAS, and from AMFI's daily file only when `AMFI_NAV_URL` is
   set (off by default until Kairav approves the new network destination).
