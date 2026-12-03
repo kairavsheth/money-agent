@@ -1,0 +1,92 @@
+# Android app
+
+Sideloaded Kotlin app in `android/`. It reads bank SMS and bank or UPI app notifications, keeps the raw
+text encrypted on the phone, sends redacted events to the backend (`docs/api.md`), and asks about each
+debit within 5 seconds.
+
+## Modules
+
+| Module | What | Build |
+| --- | --- | --- |
+| `android/core` | Pure Kotlin/JVM: redactor, sender templates, capture policy, dedupe, quiet hours, request signing, API client | Any JDK 17+: `cd android && ./gradlew :core:test` |
+| `android/app` | Android: Keystore key, Room + SQLCipher queue, SMS receiver, notification listener, WorkManager sync, nudges, Compose screens | Needs the Android SDK; `settings.gradle.kts` only includes it when `sdk.dir` or `ANDROID_HOME` is set. CI builds it (`.github/workflows/android.yml`) and uploads the APK as the `money-agent-apk` artifact |
+
+## Capture path
+
+1. `SmsReceiver` (multi-part SMS joined per sender) or `TxnNotificationListener` (only packages that
+   have a template; every other app's notifications are ignored unread) calls `CaptureProcessor`.
+2. `CapturePolicy` decides what is kept: known bank headers; unknown business headers whose text reads
+   like a transaction (captured unparsed for the backend's fallback); known apps only when the text
+   reads like a transaction (offers are ignored). OTPs and personal SMS (phone-number senders) are
+   never stored.
+3. Sender templates parse the unredacted text (`parsed.reference` survives); the redactor produces
+   `text_redacted`. Raw text stays in the SQLCipher database, whose key is wrapped by a Keystore AES key.
+4. Local dedupe: the same payment seen as SMS and as an app notification (same reference, or same
+   amount and direction within 10 minutes when one side has no reference) is marked and never nudged
+   twice. Both are still sent; the backend decides for the household.
+5. The processor tries to sync for up to 3.5 s. If the backend answers `new`, the nudge carries the
+   proposal and suggested category. Otherwise the phone nudges from its own parse at once and the
+   backend's version later replaces it in place without alerting again. A `duplicate` result clears it.
+6. Confirm and "Not a payment" are notification actions; Change and Categorise open a small category
+   picker (cached `GET /categories`, a typed new category becomes `Expenses:Foo:Bar`). Answers are
+   queued and sent by the same sync; an answer the backend refuses (for example, the account isn't in
+   the registry yet) stays queued, is retried each sync, and is shown on the home screen.
+7. `SyncWorker` drains the queue whenever there is a network (expedited, plus every 15 minutes);
+   batches are at most 200; a 400 is bisected so one bad event can't block the queue.
+   `HeartbeatWorker` posts `/heartbeat` every 6 hours.
+
+Quiet hours (default 22:30 to 07:00, set on the Setup tab) turn the heads-up into a silent notification.
+
+## Templates
+
+`core/.../templates/BankTemplates.kt` and `AppTemplates.kt`, written from scratch for this project:
+HDFC, ICICI, SBI, Axis, Kotak SMS; Google Pay, PhonePe, Paytm notifications. Each template has at
+least three synthetic fixtures in `core/src/test/resources/fixtures/<bank>.json`, and
+`TemplateFixturesTest` fails if a template has fewer. The shapes are realistic guesses: an alert that
+doesn't match is still captured, unparsed, and the backend's fallback reads it.
+
+To add a template: write the pattern (named groups `amount`, `last4`, `ref`, `party`, `vpa`, `date`,
+`time`), add 3 or more fixtures including a negative one, run `./gradlew :core:test`.
+
+## Permissions
+
+| Permission | Why |
+| --- | --- |
+| `RECEIVE_SMS` | Live bank alerts. No `READ_SMS`: the past-SMS scan for onboarding is not built yet |
+| Notification listener | Bank and UPI app alerts that never arrive as SMS |
+| `POST_NOTIFICATIONS` | Nudges |
+| `INTERNET` | The backend, over HTTPS only (cleartext is blocked) |
+| `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_SPECIAL_USE` | A minimal service that keeps capture alive on phones that kill background apps |
+| `RECEIVE_BOOT_COMPLETED` | Restart that service and the periodic sync after a reboot |
+| `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` | The Setup tab's "Fix" button for battery optimisation |
+
+Backups and device transfer are disabled: the database key lives in this phone's Keystore.
+
+## Install and set up
+
+1. Download `money-agent-apk` from the latest green `android` workflow run and install the release APK.
+2. Android 13+: App info, ⋮, "Allow restricted settings", then grant SMS and notification access.
+3. Exempt the app from battery optimisation; on Xiaomi, Oppo, Vivo, Realme and similar, turn on autostart.
+4. Get an invite code (`moneyctl invite -household 1 -name NAME`, or `-member ID` for another phone of
+   an existing member) and register with the server's https address.
+5. Register each account the alerts name (`POST /accounts`) so answers can post; until then they wait.
+
+## End-to-end test
+
+`E2eTest` runs the phone's client against a real backend with a P-256 key signing exactly as the
+Keystore does: register, events (parsed, unparsed), resend of the same `client_id`s, the same payment
+from a notification (duplicate), proposals, categories, change and reject answers, a second answer
+(409), heartbeat, and a forged signature (401). It is skipped unless both variables are set:
+
+```
+MONEY_E2E_URL=http://localhost:8080 MONEY_E2E_INVITE=XXXX-XXXX-XXXX-XXXX ./gradlew :core:test --tests '*E2eTest*'
+```
+
+## Not yet
+
+- FCM (needs a Firebase project and the Firebase SDK; the phone pulls instead: sync on every capture,
+  every 15 minutes, and the To answer tab).
+- Templates served by the backend (`GET /templates`, P2), and the `auto_posted` silent notification (P2).
+- Place clusters (`place_id` is always null until P4), dictation, people and UPI pay (P3/P4).
+- Past-SMS scan to propose registry entries; the account-registry prompt on the phone.
+- Release signing with a private key: release builds are signed with the CI debug key for sideloading.

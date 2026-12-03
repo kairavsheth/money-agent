@@ -1,0 +1,293 @@
+package money.agent.app.ui
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.app.TimePickerDialog
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.Settings as AndroidSettings
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
+import dagger.hilt.android.AndroidEntryPoint
+import money.agent.app.capture.Health
+import money.agent.app.data.CaptureRow
+import money.agent.app.nudge.ChangeActivity
+import money.agent.app.nudge.Nudger
+import money.agent.core.Direction
+import money.agent.core.Money
+import money.agent.core.ParsedTxn
+import money.agent.core.api.Answer
+import money.agent.core.api.ApiJson
+import java.text.DateFormat
+import java.time.LocalTime
+import java.util.Date
+
+@AndroidEntryPoint
+class MainActivity : ComponentActivity() {
+    private val vm: MainViewModel by viewModels()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent {
+            MaterialTheme {
+                Surface(Modifier.fillMaxSize().safeDrawingPadding()) { App(vm) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun App(vm: MainViewModel) {
+    val reg by vm.settings.registration.collectAsStateWithLifecycle()
+    val message by vm.message.collectAsStateWithLifecycle()
+    Column(Modifier.fillMaxSize()) {
+        if (reg == null || vm.settings.authFailed) {
+            RegisterScreen(vm, reg?.serverUrl)
+        } else {
+            var tab by remember { mutableIntStateOf(0) }
+            TabRow(selectedTabIndex = tab) {
+                listOf("Captured", "To answer", "Setup").forEachIndexed { i, t ->
+                    Tab(selected = tab == i, onClick = { tab = i }, text = { Text(t) })
+                }
+            }
+            when (tab) {
+                0 -> CapturedScreen(vm)
+                1 -> ProposalsScreen(vm)
+                else -> SetupScreen(vm)
+            }
+        }
+        message?.let {
+            Text(it, Modifier.fillMaxWidth().clickable { vm.message.value = null }.padding(12.dp), style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}
+
+@Composable
+private fun RegisterScreen(vm: MainViewModel, previousUrl: String?) {
+    val busy by vm.busy.collectAsStateWithLifecycle()
+    var url by remember { mutableStateOf(previousUrl ?: "https://") }
+    var code by remember { mutableStateOf("") }
+    var label by remember { mutableStateOf(Build.MODEL ?: "") }
+    Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text("Join your household", style = MaterialTheme.typography.headlineSmall)
+        if (vm.settings.authFailed) Text("The server stopped accepting this phone. Ask for a new invite code and register again.")
+        Text("Ask the household admin for an invite code. This phone gets its own key, kept in its secure hardware.")
+        OutlinedTextField(url, { url = it }, label = { Text("Server address") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(code, { code = it }, label = { Text("Invite code") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(label, { label = it }, label = { Text("Name for this phone") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        Button(onClick = { vm.register(url, code, label) }, enabled = !busy && code.isNotBlank() && url.length > 8) {
+            Text(if (busy) "Registering…" else "Register")
+        }
+    }
+}
+
+@Composable
+private fun CapturedScreen(vm: MainViewModel) {
+    val rows by vm.recent.collectAsStateWithLifecycle()
+    val pendingEvents by vm.pendingEvents.collectAsStateWithLifecycle()
+    val pendingAnswers by vm.pendingAnswers.collectAsStateWithLifecycle()
+    val answerError by vm.answerError.collectAsStateWithLifecycle()
+    val busy by vm.busy.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    Column(Modifier.padding(horizontal = 16.dp)) {
+        Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            val last = vm.settings.lastSyncMillis
+            Column(Modifier.weight(1f)) {
+                Text("$pendingEvents to send, $pendingAnswers answers queued", style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    if (last == 0L) "Never synced" else "Last sync ${DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(last))}",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            OutlinedButton(onClick = { vm.syncNow() }, enabled = !busy) { Text("Sync now") }
+        }
+        answerError?.let { Text("An answer is waiting: $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+        HorizontalDivider()
+        if (rows.isEmpty()) Text("Nothing captured yet. Bank SMS and UPI app alerts show up here.", Modifier.padding(vertical = 16.dp))
+        LazyColumn {
+            items(rows, key = { it.id }) { r ->
+                CaptureItem(r) { context.startActivity(Intent(context, ChangeActivity::class.java).putExtra("row", r.id)) }
+                HorizontalDivider()
+            }
+        }
+    }
+}
+
+@Composable
+private fun CaptureItem(r: CaptureRow, onOpen: () -> Unit) {
+    val p = remember(r.parsedJson) { r.parsedJson?.let { runCatching { ApiJson.decodeFromString(ParsedTxn.serializer(), it) }.getOrNull() } }
+    val canAnswer = !r.answered && p != null && r.duplicateOf == null && r.resultStatus in setOf(null, "new")
+    Column(Modifier.fillMaxWidth().clickable(enabled = canAnswer, onClick = onOpen).padding(vertical = 10.dp)) {
+        Row {
+            Text(
+                p?.let { (if (it.direction == Direction.DEBIT) "−" else "+") + Money.display(it.amountPaise) } ?: "Not read",
+                style = MaterialTheme.typography.titleSmall,
+                modifier = Modifier.weight(1f),
+            )
+            Text(status(r), style = MaterialTheme.typography.labelSmall)
+        }
+        Text(p?.counterparty ?: p?.vpa ?: r.sender, style = MaterialTheme.typography.bodyMedium)
+        r.suggested?.let { Text(Nudger.shortCategory(it), style = MaterialTheme.typography.bodySmall) }
+        if (p == null) Text(r.textRedacted, style = MaterialTheme.typography.bodySmall, maxLines = 3)
+    }
+}
+
+private fun status(r: CaptureRow): String = when {
+    r.state == CaptureRow.STATE_REFUSED -> "refused: ${r.lastError.orEmpty().take(40)}"
+    r.state == CaptureRow.STATE_PENDING -> if (r.attempts > 0) "waiting (${r.attempts} tries)" else "waiting"
+    r.duplicateOf != null || r.resultStatus == "duplicate" -> "duplicate"
+    r.answered -> "answered"
+    else -> r.resultStatus ?: "sent"
+}
+
+@Composable
+private fun ProposalsScreen(vm: MainViewModel) {
+    val proposals by vm.proposals.collectAsStateWithLifecycle()
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(Unit) { lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { vm.refreshProposals() } }
+    LazyColumn(Modifier.padding(horizontal = 16.dp)) {
+        if (proposals.isEmpty()) item { Text("Nothing waiting for you.", Modifier.padding(vertical = 16.dp)) }
+        items(proposals, key = { it.id }) { p ->
+            Card(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+                Column(Modifier.padding(12.dp)) {
+                    Text("${Money.display(p.amountPaise)} · ${p.counterparty ?: "unknown"}", style = MaterialTheme.typography.titleSmall)
+                    Text(listOfNotNull(p.account, p.occurredAt?.take(16)?.replace('T', ' ')).joinToString(" · "), style = MaterialTheme.typography.bodySmall)
+                    p.suggested?.let { Text("Looks like ${Nudger.shortCategory(it)}") }
+                    Row {
+                        if (p.suggested != null) TextButton(onClick = { vm.answer(p, Answer.CONFIRM) }) { Text("Confirm") }
+                        TextButton(onClick = { vm.answer(p, Answer.REJECT) }) { Text("Not a payment") }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@SuppressLint("BatteryLife")
+@Composable
+private fun SetupScreen(vm: MainViewModel) {
+    val context = LocalContext.current
+    var tick by remember { mutableIntStateOf(0) }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(Unit) { lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { tick++ } }
+    val perms = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { tick++ }
+    val quiet by vm.settings.quietHours.collectAsStateWithLifecycle()
+    val reg by vm.settings.registration.collectAsStateWithLifecycle()
+
+    LazyColumn(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        item { Text("Capture needs all of these", style = MaterialTheme.typography.titleMedium) }
+        item {
+            Check("Read incoming bank SMS", tick.let { Health.smsPermission(context) }) {
+                perms.launch(arrayOf(Manifest.permission.RECEIVE_SMS))
+            }
+        }
+        item {
+            Check("Show nudges", tick.let { Health.notificationsAllowed(context) }) {
+                if (Build.VERSION.SDK_INT >= 33) perms.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS))
+            }
+        }
+        item {
+            Check("Read bank and UPI app notifications", tick.let { Health.listenerEnabled(context) }) {
+                context.startActivity(Intent(AndroidSettings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+            }
+        }
+        item {
+            Check("Not stopped by battery saving", tick.let { Health.batteryUnrestricted(context) }) {
+                context.startActivity(
+                    Intent(AndroidSettings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${context.packageName}")),
+                )
+            }
+        }
+        item {
+            Text(
+                "On Android 13 and later, a sideloaded app must first be allowed: App info → ⋮ → Allow restricted settings. " +
+                    "Then grant SMS and notification access. On phones that close background apps, also turn on autostart.",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            TextButton(onClick = {
+                context.startActivity(Intent(AndroidSettings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}")))
+            }) { Text("Open App info") }
+        }
+        item { HorizontalDivider() }
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Quiet hours", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                Switch(quiet.enabled, { vm.saveQuietHours(quiet.copy(enabled = it)) })
+            }
+            Text("Nudges still arrive, without sound or a pop-up.", style = MaterialTheme.typography.bodySmall)
+        }
+        item {
+            Row {
+                TimeButton("From", quiet.start) { vm.saveQuietHours(quiet.copy(start = it)) }
+                Spacer(Modifier.padding(8.dp))
+                TimeButton("Until", quiet.end) { vm.saveQuietHours(quiet.copy(end = it)) }
+            }
+        }
+        item {
+            Text(
+                "Device ${reg?.deviceId} · member ${reg?.memberId} · ${reg?.serverUrl}",
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
+    }
+}
+
+@Composable
+private fun Check(label: String, ok: Boolean, fix: () -> Unit) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text((if (ok) "✓  " else "✗  ") + label, Modifier.weight(1f))
+        if (!ok) TextButton(onClick = fix) { Text("Fix") }
+    }
+}
+
+@Composable
+private fun TimeButton(label: String, t: LocalTime, onPick: (LocalTime) -> Unit) {
+    val context = LocalContext.current
+    OutlinedButton(onClick = {
+        TimePickerDialog(context, { _, h, m -> onPick(LocalTime.of(h, m)) }, t.hour, t.minute, true).show()
+    }) { Text("$label %02d:%02d".format(t.hour, t.minute)) }
+}
+

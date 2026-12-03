@@ -1,0 +1,139 @@
+package money.agent.app.data
+
+import androidx.room.Dao
+import androidx.room.Database
+import androidx.room.Entity
+import androidx.room.Index
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.PrimaryKey
+import androidx.room.Query
+import androidx.room.RoomDatabase
+import kotlinx.coroutines.flow.Flow
+
+/**
+ * One captured alert. [rawText] stays on this phone (the database is SQLCipher-encrypted); only
+ * [textRedacted] and [parsedJson] are sent. Rows are never deleted by the app.
+ */
+@Entity(tableName = "capture", indices = [Index(value = ["clientId"], unique = true), Index("state"), Index("receivedAtMillis")])
+data class CaptureRow(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val clientId: String,
+    val source: String,
+    val sender: String,
+    val rawText: String,
+    val textRedacted: String,
+    val receivedAt: String,
+    val receivedAtMillis: Long,
+    val parsedJson: String?,
+    /** clientId of an earlier capture of the same payment on this phone. */
+    val duplicateOf: String? = null,
+    val state: String = STATE_PENDING,
+    val attempts: Int = 0,
+    val lastError: String? = null,
+    val resultStatus: String? = null,
+    val proposalId: Long? = null,
+    val nudgeId: Long? = null,
+    val suggested: String? = null,
+    val nudgeShown: Boolean = false,
+    val answered: Boolean = false,
+) {
+    companion object {
+        const val STATE_PENDING = "pending"
+        const val STATE_SENT = "sent"
+        /** The backend refused this event on its own (400). Kept and shown; not retried. */
+        const val STATE_REFUSED = "refused"
+    }
+}
+
+/** A member's answer to a nudge, queued until it reaches POST /answers. */
+@Entity(tableName = "answer", indices = [Index("state")])
+data class AnswerRow(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    /** Known when the nudge came from the backend's result. */
+    val proposalId: Long?,
+    /** Set instead when the member answered a nudge shown before the event reached the backend. */
+    val captureClientId: String?,
+    val action: String,
+    val category: String? = null,
+    val note: String? = null,
+    val createdAtMillis: Long,
+    val state: String = STATE_PENDING,
+    val lastError: String? = null,
+) {
+    companion object {
+        const val STATE_PENDING = "pending"
+        const val STATE_SENT = "sent"
+        /** Nothing to answer: the event was unparsed, refused, or already answered (409). */
+        const val STATE_DROPPED = "dropped"
+    }
+}
+
+@Dao
+interface CaptureDao {
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insert(row: CaptureRow): Long
+
+    @Query("SELECT * FROM capture WHERE id = :id")
+    suspend fun byId(id: Long): CaptureRow?
+
+    @Query("SELECT * FROM capture WHERE clientId = :clientId")
+    suspend fun byClientId(clientId: String): CaptureRow?
+
+    @Query("SELECT * FROM capture WHERE state = 'pending' ORDER BY id LIMIT :limit")
+    suspend fun pending(limit: Int): List<CaptureRow>
+
+    @Query("SELECT * FROM capture WHERE parsedJson IS NOT NULL AND receivedAtMillis >= :sinceMillis AND id != :excludeId")
+    suspend fun parsedSince(sinceMillis: Long, excludeId: Long): List<CaptureRow>
+
+    @Query("UPDATE capture SET duplicateOf = :dupOf WHERE id = :id")
+    suspend fun markDuplicate(id: Long, dupOf: String)
+
+    @Query(
+        "UPDATE capture SET state = 'sent', resultStatus = :status, proposalId = :proposalId, nudgeId = :nudgeId, " +
+            "suggested = :suggested, lastError = :message WHERE clientId = :clientId",
+    )
+    suspend fun markSent(clientId: String, status: String, proposalId: Long?, nudgeId: Long?, suggested: String?, message: String?)
+
+    @Query("UPDATE capture SET state = 'refused', lastError = :error WHERE id = :id")
+    suspend fun markRefused(id: Long, error: String)
+
+    @Query("UPDATE capture SET attempts = attempts + 1, lastError = :error WHERE id IN (:ids)")
+    suspend fun markAttempt(ids: List<Long>, error: String)
+
+    @Query("UPDATE capture SET nudgeShown = 1 WHERE id = :id")
+    suspend fun markNudged(id: Long)
+
+    @Query("UPDATE capture SET answered = 1 WHERE id = :id")
+    suspend fun markAnswered(id: Long)
+
+    @Query("SELECT * FROM capture ORDER BY id DESC LIMIT :limit")
+    fun recent(limit: Int): Flow<List<CaptureRow>>
+
+    @Query("SELECT COUNT(*) FROM capture WHERE state = 'pending'")
+    fun pendingCount(): Flow<Int>
+}
+
+@Dao
+interface AnswerDao {
+    @Insert
+    suspend fun insert(row: AnswerRow): Long
+
+    @Query("SELECT * FROM answer WHERE state = 'pending' ORDER BY id")
+    suspend fun pending(): List<AnswerRow>
+
+    @Query("UPDATE answer SET state = :state, lastError = :error WHERE id = :id")
+    suspend fun setState(id: Long, state: String, error: String?)
+
+    @Query("SELECT COUNT(*) FROM answer WHERE state = 'pending'")
+    fun pendingCount(): Flow<Int>
+
+    @Query("SELECT lastError FROM answer WHERE state = 'pending' AND lastError IS NOT NULL ORDER BY id DESC LIMIT 1")
+    fun lastError(): Flow<String?>
+}
+
+@Database(entities = [CaptureRow::class, AnswerRow::class], version = 1, exportSchema = true)
+abstract class AppDb : RoomDatabase() {
+    abstract fun captures(): CaptureDao
+    abstract fun answers(): AnswerDao
+}
