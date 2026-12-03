@@ -22,6 +22,7 @@ const (
 	KeyFamilyPool           = "family_pool"
 	KeySplitwiseExpense     = "splitwise:expense"
 	KeySplitwiseClearing    = "splitwise:settlements"
+	KeyTransfers            = "transfers:household"
 )
 
 var systemAccounts = map[string]struct{ name, kind string }{
@@ -31,6 +32,8 @@ var systemAccounts = map[string]struct{ name, kind string }{
 	KeyFamilyPool:           {"Equity:Household:Family-Pool", "equity"},
 	KeySplitwiseExpense:     {"Expenses:Splitwise:Uncategorized", "expense"},
 	KeySplitwiseClearing:    {"Assets:Clearing:Splitwise-Settlements", "asset"},
+	// Money moving between two household accounts passes through here: neither spending nor income.
+	KeyTransfers: {"Assets:Clearing:Household-Transfers", "asset"},
 }
 
 var nonComponent = regexp.MustCompile(`[^A-Za-z0-9]+`)

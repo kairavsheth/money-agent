@@ -363,3 +363,33 @@ func applyFor(ctx context.Context, q db.Q, c Caller, a Answer, pr proposalRow) e
 	}
 	return saveFacts(ctx, q, pr.id, f)
 }
+
+// PostTransfer books an unanswered proposal as one side of a transfer between household accounts:
+// its money goes to the transfer clearing account, it counts as answered, and its questions close.
+func PostTransfer(ctx context.Context, q db.Q, pid, clearingID int64, now time.Time) (*int64, error) {
+	var pr proposalRow
+	err := q.QueryRow(ctx, `SELECT id, household_id, status, direction, amount_paise, occurred_on, registry_id, entry_id,
+		category_account_id, counterparty, merchant_key, raw_event_id FROM txn_proposal WHERE id = $1 FOR UPDATE`, pid).
+		Scan(&pr.id, &pr.hh, &pr.status, &pr.direction, &pr.amount, &pr.occurredOn, &pr.regID, &pr.entryID,
+			&pr.category, &pr.counterparty, &pr.merchant, &pr.rawEvent)
+	if err != nil {
+		return nil, err
+	}
+	if pr.regID == nil {
+		return nil, fmt.Errorf("%w: proposal %d has no registry account", ErrInvalid, pid)
+	}
+	entry, err := Place(ctx, q, pr, clearingID, "system", "")
+	if err != nil {
+		return nil, err
+	}
+	if pr.status == "pending" {
+		if _, err := q.Exec(ctx, `UPDATE txn_proposal SET status = 'confirmed', decided_by = 'transfer', decided_at = $2 WHERE id = $1`,
+			pid, now); err != nil {
+			return nil, err
+		}
+	}
+	ans, _ := json.Marshal(map[string]any{"household_transfer": true})
+	_, err = q.Exec(ctx, `UPDATE nudge SET status = 'answered', answered_at = $2, answer = $3
+		WHERE proposal_id = $1 AND status IN ('pending','digested')`, pid, now, ans)
+	return entry, err
+}

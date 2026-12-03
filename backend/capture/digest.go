@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/kairavsheth/money-agent/backend/attrib"
 	"github.com/kairavsheth/money-agent/backend/db"
 	"github.com/kairavsheth/money-agent/backend/inbox"
 	"github.com/kairavsheth/money-agent/backend/money"
@@ -68,5 +69,59 @@ func Digest(ctx context.Context, q db.Q, hh int64, now time.Time) (int, error) {
 			return 0, err
 		}
 	}
-	return len(order), nil
+	return len(order), overdue(ctx, q, hh, now)
+}
+
+// overdueAfter: a details question the spender hasn't answered in this long goes to the account's
+// manager as a reminder (spec, Who gets nudged).
+const overdueAfter = 3 * 24 * time.Hour
+
+func overdue(ctx context.Context, q db.Q, hh int64, now time.Time) error {
+	rows, err := q.Query(ctx, `SELECT DISTINCT p.id, p.registry_id, n.member_id, p.amount_paise, p.counterparty
+		FROM nudge n JOIN txn_proposal p ON p.id = n.proposal_id
+		WHERE n.household_id = $1 AND n.kind = 'details' AND n.status IN ('pending','digested')
+		  AND p.status = 'pending' AND p.registry_id IS NOT NULL AND n.sent_at < $2`, hh, now.Add(-overdueAfter))
+	if err != nil {
+		return err
+	}
+	type late struct {
+		pid, reg, asked, amount int64
+		cp                      *string
+	}
+	var all []late
+	for rows.Next() {
+		var l late
+		if err := rows.Scan(&l.pid, &l.reg, &l.asked, &l.amount, &l.cp); err != nil {
+			rows.Close()
+			return err
+		}
+		all = append(all, l)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, l := range all {
+		acct, err := attrib.LoadAccount(ctx, q, l.reg)
+		if err != nil {
+			return err
+		}
+		what := money.Format(l.amount)
+		if l.cp != nil && *l.cp != "" {
+			what += " at " + *l.cp
+		}
+		for _, m := range acct.Managers {
+			if m == l.asked {
+				continue
+			}
+			member := m
+			if _, err := inbox.Open(ctx, q, inbox.Item{HouseholdID: hh, MemberID: &member, Kind: "details_overdue",
+				DedupeKey: fmt.Sprintf("overdue:%d:%d", l.pid, m),
+				Title:     "Still unanswered after 3 days: " + what,
+				Payload:   map[string]any{"proposal_id": l.pid, "asked_member_id": l.asked}}); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }

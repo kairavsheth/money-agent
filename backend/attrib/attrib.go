@@ -233,3 +233,55 @@ func Members(ctx context.Context, q db.Q, hh int64) ([]map[string]any, error) {
 	}
 	return out, rows.Err()
 }
+
+// Backfill records the facts of debits that reached the ledger without a phone proposal (statement
+// lines), from what the account alone says. Unknown facts stay empty and show as unattributed.
+func Backfill(ctx context.Context, q db.Q, hh int64) (int, error) {
+	rows, err := q.Query(ctx, `SELECT e.id, r.id FROM journal_entry e
+		JOIN posting p ON p.entry_id = e.id AND p.amount_paise < 0
+		JOIN account_registry r ON r.account_id = p.account_id
+		WHERE e.household_id = $1 AND e.reverses_id IS NULL
+		  AND NOT EXISTS (SELECT 1 FROM journal_entry rev WHERE rev.reverses_id = e.id)
+		  AND NOT EXISTS (SELECT 1 FROM txn_attribution a WHERE a.entry_id = e.id)
+		  AND NOT EXISTS (SELECT 1 FROM txn_proposal tp WHERE tp.entry_id = e.id)
+		  AND NOT EXISTS (SELECT 1 FROM household_transfer t WHERE e.id IN (t.out_entry_id, t.in_entry_id))
+		  AND NOT EXISTS (SELECT 1 FROM posting x JOIN account_registry rx ON rx.account_id = x.account_id
+		                  WHERE x.entry_id = e.id AND x.id <> p.id)
+		  AND NOT EXISTS (SELECT 1 FROM raw_event re WHERE re.id = e.raw_event_id AND re.source IN ('splitwise'))
+		ORDER BY e.id LIMIT 500`, hh)
+	if err != nil {
+		return 0, err
+	}
+	type pair struct{ entry, reg int64 }
+	var todo []pair
+	for rows.Next() {
+		var p pair
+		if err := rows.Scan(&p.entry, &p.reg); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		todo = append(todo, p)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	accts := map[int64]Account{}
+	for _, p := range todo {
+		a, ok := accts[p.reg]
+		if !ok {
+			if a, err = LoadAccount(ctx, q, p.reg); err != nil {
+				return 0, err
+			}
+			accts[p.reg] = a
+		}
+		f, err := Infer(ctx, q, hh, a, Signals{Channel: "statement"})
+		if err != nil {
+			return 0, err
+		}
+		if err := Record(ctx, q, hh, p.entry, p.reg, f, nil, false); err != nil {
+			return 0, err
+		}
+	}
+	return len(todo), nil
+}
