@@ -11,8 +11,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import money.agent.app.data.AppDb
+import money.agent.app.data.Settings
 import money.agent.app.security.DbPassphrase
 import money.agent.core.CapturePolicy
+import money.agent.core.templates.ServedTemplateSet
 import money.agent.core.templates.TemplateRegistry
 import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
 import javax.inject.Qualifier
@@ -30,6 +32,7 @@ object AppModule {
         System.loadLibrary("sqlcipher")
         return Room.databaseBuilder(context, AppDb::class.java, "capture.db")
             .openHelperFactory(SupportOpenHelperFactory(DbPassphrase.get(context)))
+            .addMigrations(AppDb.MIGRATION_1_2)
             .build()
     }
 
@@ -41,7 +44,9 @@ object AppModule {
     fun registry(): TemplateRegistry = TemplateRegistry.DEFAULT
 
     @Provides @Singleton
-    fun capturePolicy(registry: TemplateRegistry) = CapturePolicy(registry)
+    fun capturePolicy(registry: TemplateRegistry, settings: Settings) = CapturePolicy(registry).apply {
+        settings.servedTemplates?.let { served = ServedTemplateSet(it.templates) }
+    }
 
     /** Outlives receivers and services, so a capture finishes even after its caller returns. */
     @Provides @Singleton @AppScope

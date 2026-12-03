@@ -111,6 +111,37 @@ class E2eTest {
 
         api.heartbeat(Heartbeat("0.1.0", smsPermission = true, listenerEnabled = true))
 
+        // P2: learned templates are served (possibly none yet) and compile on the JVM.
+        val served = api.templates().templates
+        println("templates: ${served.size}, usable here: ${money.agent.core.templates.ServedTemplateSet(served).size}")
+
+        // P3: members, balances, inbox, contacts.
+        val members = api.members()
+        println("members: $members")
+        assertEquals(reg.memberId, members.me)
+        println("balances: ${api.balances()}")
+        println("inbox: ${api.inbox().items.map { it.kind + ": " + it.title }}")
+        val hash = money.agent.core.people.Phones.sha256("+91 98000 00001")!!
+        val stored = api.postContacts(listOf(money.agent.core.api.ContactIn("Priya Shah", hash, listOf("Priya.S@okhdfc"))))
+        println("contacts: $stored")
+        val c = api.contacts().contacts.single { it.phoneSha256 == hash }
+        assertTrue(c.vpas.any { it.vpa == "priya.s@okhdfc" && it.confirmed }, "contact: $c")
+        assertEquals("upi://pay?pa=priya.s@okhdfc&pn=Priya%20Shah&am=400.00&cu=INR&tn=settle", money.agent.core.people.Upi.link(c.vpas[0].vpa, c.name, 40000, "settle"))
+
+        // P3 answer with spent_for: a fresh debit, confirmed as for the family.
+        val utr2 = (utr.toLong() + 1).toString()
+        val fam = cap(Source.SMS, "VM-HDFCBK", "Sent Rs.${Money.format(amount + 7)}\nFrom HDFC Bank A/C *2210\nTo BIGBASKET\nOn ${now.toLocalDate().format(java.time.format.DateTimeFormatter.ofPattern("dd/MM/yy"))}\nRef $utr2", "fam")
+        val fr = api.postEvents(listOf(fam)).results.single()
+        println("family event: $fr")
+        val pf = assertNotNull(fr.proposalId)
+        if (fr.nudgeKind == money.agent.core.api.NudgeKind.AUTO_POSTED) {
+            println("auto-posted; changing it")
+            println(api.answer(Answer(pf, Answer.CHANGE, "Expenses:Food:Groceries", spentFor = money.agent.core.api.SpentFor.FAMILY)))
+        } else {
+            println(api.answer(Answer(pf, Answer.CHANGE, "Expenses:Food:Groceries", spentFor = money.agent.core.api.SpentFor.FAMILY)))
+        }
+        println("balances after: ${api.balances()}")
+
         // A wrong signature is refused.
         api.credentials = ApiClient.Credentials(reg.deviceId, Signer { ByteArray(70) })
         try { api.categories(); fail("bad signature accepted") } catch (e: ApiException) { assertTrue(e.unauthorized) }

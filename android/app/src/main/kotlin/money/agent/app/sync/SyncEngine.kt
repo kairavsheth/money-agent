@@ -11,13 +11,16 @@ import money.agent.app.data.Settings
 import money.agent.app.nudge.Nudger
 import money.agent.app.security.DeviceKey
 import money.agent.core.CaptureEvent
+import money.agent.core.CapturePolicy
 import money.agent.core.Source
 import money.agent.core.api.Answer
 import money.agent.core.api.ApiClient
 import money.agent.core.api.ApiException
 import money.agent.core.api.ApiJson
 import money.agent.core.api.EventResult
+import money.agent.core.api.NudgeKind
 import money.agent.core.ParsedTxn
+import money.agent.core.templates.ServedTemplateSet
 import java.io.IOException
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -33,6 +36,7 @@ class SyncEngine @Inject constructor(
     private val captures: CaptureDao,
     private val answers: AnswerDao,
     private val nudger: Nudger,
+    private val policy: CapturePolicy,
 ) {
     enum class Outcome { DONE, RETRY, AUTH_FAILED, NOT_REGISTERED }
 
@@ -46,8 +50,10 @@ class SyncEngine @Inject constructor(
     suspend fun sync(): Outcome = mutex.withLock {
         val api = api() ?: return Outcome.NOT_REGISTERED
         val outcome = try {
+            refreshMembersIfStale(api)
             sendEvents(api)
             sendAnswers(api)
+            nudgeServerProposals(api)
             settings.lastSyncError = null
             Outcome.DONE
         } catch (e: ApiException) {
@@ -94,14 +100,14 @@ class SyncEngine @Inject constructor(
         val byClient = results.results.associateBy { it.clientId }
         for (row in batch) {
             val r = byClient[row.clientId] ?: continue // not answered: stays pending, retried next run
-            captures.markSent(row.clientId, r.status, r.proposalId, r.nudgeId, r.suggested, r.message)
+            captures.markSent(row.clientId, r.status, r.proposalId, r.nudgeId, r.suggested, r.message, r.nudgeKind)
             captures.byId(row.id)?.let { nudger.onSynced(it, r) }
         }
     }
 
     private suspend fun sendAnswers(api: ApiClient) {
         for (a in answers.pending()) {
-            val proposalId = a.proposalId ?: a.captureClientId?.let { resolveProposal(it) }
+            val proposalId = a.proposalId ?: a.captureClientId?.let { resolveProposal(it) }?.also { answers.setProposal(a.id, it) }
             if (proposalId == null) {
                 // Still waiting for the event to reach the backend, or it never became a proposal.
                 val cap = a.captureClientId?.let { captures.byClientId(it) }
@@ -111,7 +117,7 @@ class SyncEngine @Inject constructor(
                 continue
             }
             try {
-                api.answer(Answer(proposalId, a.action, a.category, a.note))
+                api.answer(Answer(proposalId, a.action, a.category, a.note, a.spentFor, a.spentForMemberId, a.spentByMemberId))
                 answers.setState(a.id, AnswerRow.STATE_SENT, null)
             } catch (e: ApiException) {
                 when {
@@ -122,6 +128,47 @@ class SyncEngine @Inject constructor(
                     else -> answers.setState(a.id, AnswerRow.STATE_PENDING, e.message)
                 }
             }
+        }
+    }
+
+    /**
+     * Without FCM the phone pulls: any pending proposal it hasn't nudged and isn't already answering
+     * (an unparsed alert the server read later, a statement line) gets one silent notification.
+     */
+    private suspend fun nudgeServerProposals(api: ApiClient) {
+        var posted = 0
+        for (p in api.pendingProposals().proposals) {
+            val kind = p.nudgeKind
+            if (settings.wasProposalNudged(p.id, kind)) continue
+            // A backlog (first install, a long time offline) stays on the To answer tab instead.
+            if (posted >= MAX_PROPOSAL_NUDGES) { settings.markProposalNudged(p.id, kind); continue }
+            if (answers.countForProposal(p.id, who = kind == NudgeKind.WHO_MADE) > 0) {
+                settings.markProposalNudged(p.id, kind)
+                continue
+            }
+            nudger.showProposal(p)
+            posted++
+        }
+    }
+
+    /** "Who made this?" buttons name the household's members; kept for a day. */
+    private fun refreshMembersIfStale(api: ApiClient) {
+        if (System.currentTimeMillis() - settings.membersFetchedMillis < 24 * 3600_000L && settings.members != null) return
+        runCatching { api.members() }.getOrNull()?.let { settings.members = it }
+    }
+
+    /** Daily: the backend's learned templates (GET /templates). */
+    suspend fun refreshTemplates(): Outcome = mutex.withLock {
+        val api = api() ?: return Outcome.NOT_REGISTERED
+        try {
+            val t = api.templates()
+            settings.servedTemplates = t
+            policy.served = ServedTemplateSet(t.templates)
+            Outcome.DONE
+        } catch (e: ApiException) {
+            if (e.unauthorized) Outcome.AUTH_FAILED else Outcome.RETRY
+        } catch (e: IOException) {
+            Outcome.RETRY
         }
     }
 
@@ -137,6 +184,7 @@ class SyncEngine @Inject constructor(
 
     companion object {
         private const val TAG = "SyncEngine"
+        private const val MAX_PROPOSAL_NUDGES = 5
 
         fun toEvent(row: CaptureRow) = CaptureEvent(
             clientId = row.clientId,
