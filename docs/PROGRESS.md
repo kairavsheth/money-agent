@@ -63,3 +63,30 @@ Exit check: one month of ledger matches the bank statement and Splitwise balance
 
 Pending: deploy, link Splitwise, import one month of real statements, then record here the
 statement closing balances against ledger balances and the Splitwise friend balances against the ledger.
+
+## P2 Learning (in progress)
+
+Exit check: at least 60% auto-posted with under 2% edited.
+
+### Built
+
+- Model router (`backend/router`, migration 010, `docs/router.md`): `models.yaml` registry and
+  `tasks.yaml` profiles (embedded in the binary, checked strictly at startup); selection by capability,
+  context fit, quota, rate limiting, circuit breaker and monthly provider budget; promoted models
+  cheapest first, then the task's listed order; fixed assignments for tax-rule extraction (Sonnet) and
+  checking (gpt-oss-120b). Every output is validated against its JSON schema, every extracted amount,
+  date and reference must appear in the input, and confidence must clear the task threshold; failures
+  step up to the next model. A money task with no valid answer opens a `model_ask` inbox item and
+  returns an error: nothing is guessed. Every attempt is logged to `model_call` with tokens, list
+  cost (integer nano-USD), latency and outcome. Confirmed and edited answers go to `labelled_example`
+  and score every call about the same subject; `model_eval` keeps rolling accuracy and calibration
+  (Brier). 5% shadow calls run from `/tick`; promotion after 200 examples at or above the floor
+  (automatic for context/text, owner approval for money), demotion below the floor. Workers AI and
+  Anthropic clients, enabled by their keys; tests use fake providers.
+
+### Not yet / deferred
+
+- Live smoke test of both providers once keys exist: Workers AI's `response_format` json_schema on
+  Qwen3 and gpt-oss, and Claude structured outputs, are tested only against canned responses.
+- Tool-use (multi-turn) calls for the agent loop; `Run` is single-shot structured output.
+- Jev: no provider client yet; add it to `models.yaml` as a candidate when one exists.

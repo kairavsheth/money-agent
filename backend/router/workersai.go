@@ -234,10 +234,6 @@ func (w *WorkersAI) parseJSON(status int, result json.RawMessage, req Request) (
 	if obj == nil {
 		obj = extractJSONObject(text)
 	}
-	var compact bytes.Buffer
-	if obj == nil || json.Compact(&compact, obj) != nil {
-		return Response{}, w.fail(status, "model output is not a valid JSON object")
-	}
 	in, out := r.Usage.PromptTokens, r.Usage.CompletionTokens
 	if in == 0 {
 		in = r.Usage.InputTokens
@@ -247,9 +243,16 @@ func (w *WorkersAI) parseJSON(status int, result json.RawMessage, req Request) (
 	}
 	if in == 0 && out == 0 {
 		in = (len(req.System) + len(req.Input)) / 4
-		out = (compact.Len() + 3) / 4
+		out = (len(text) + len(obj) + 3) / 4
 	}
-	return Response{Output: json.RawMessage(compact.Bytes()), TokensIn: in, TokensOut: out}, nil
+	// Tokens were spent even when the answer is unusable: report them so the budget counts them.
+	usage := Response{TokensIn: in, TokensOut: out}
+	var compact bytes.Buffer
+	if obj == nil || json.Compact(&compact, obj) != nil {
+		return usage, w.fail(status, "model output is not a valid JSON object")
+	}
+	usage.Output = json.RawMessage(compact.Bytes())
+	return usage, nil
 }
 
 // extractJSONObject strips <think> blocks and code fences and returns the JSON object in s, or nil.

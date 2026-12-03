@@ -51,6 +51,12 @@ func (a *Anthropic) Call(ctx context.Context, req Request) (Response, error) {
 	if len(req.Schema) == 0 || !json.Valid(req.Schema) {
 		return Response{}, &ProviderError{Provider: "anthropic", Msg: "missing or invalid JSON schema"}
 	}
+	// Structured outputs reject some validation keywords (numeric and length bounds). The router
+	// validates the full schema locally, so they are dropped from what is sent, not from what is checked.
+	wire, err := stripKeys(req.Schema, "minimum", "maximum", "minLength", "maxLength", "minItems", "maxItems")
+	if err != nil {
+		return Response{}, &ProviderError{Provider: "anthropic", Msg: "invalid JSON schema"}
+	}
 	maxTokens := req.MaxTokens
 	if maxTokens <= 0 {
 		maxTokens = anthropicDefaultMaxTokens
@@ -60,7 +66,7 @@ func (a *Anthropic) Call(ctx context.Context, req Request) (Response, error) {
 		"max_tokens": maxTokens,
 		"messages":   []map[string]any{{"role": "user", "content": req.Input}},
 		"output_config": map[string]any{
-			"format": map[string]any{"type": "json_schema", "schema": req.Schema},
+			"format": map[string]any{"type": "json_schema", "schema": wire},
 		},
 	}
 	if req.System != "" {
@@ -114,11 +120,13 @@ func (a *Anthropic) Call(ctx context.Context, req Request) (Response, error) {
 	if err := json.Unmarshal(raw, &out); err != nil {
 		return Response{}, &ProviderError{Provider: "anthropic", Status: resp.StatusCode, Msg: "response is not valid JSON"}
 	}
+	// Tokens were spent even when the answer is unusable: report them so the budget counts them.
+	usage := Response{TokensIn: out.Usage.InputTokens, TokensOut: out.Usage.OutputTokens}
 	switch out.StopReason {
 	case "max_tokens":
-		return Response{}, &ProviderError{Provider: "anthropic", Status: resp.StatusCode, Msg: "output truncated: stop_reason max_tokens"}
+		return usage, &ProviderError{Provider: "anthropic", Status: resp.StatusCode, Msg: "output truncated: stop_reason max_tokens"}
 	case "refusal":
-		return Response{}, &ProviderError{Provider: "anthropic", Status: resp.StatusCode, Msg: "model refused the request: stop_reason refusal"}
+		return usage, &ProviderError{Provider: "anthropic", Status: resp.StatusCode, Msg: "model refused the request: stop_reason refusal"}
 	}
 	var text strings.Builder
 	for _, c := range out.Content {
@@ -129,7 +137,7 @@ func (a *Anthropic) Call(ctx context.Context, req Request) (Response, error) {
 	var compact bytes.Buffer
 	t := strings.TrimSpace(text.String())
 	if err := json.Compact(&compact, []byte(t)); err != nil || !strings.HasPrefix(t, "{") {
-		return Response{}, &ProviderError{Provider: "anthropic", Status: resp.StatusCode, Msg: "model output is not a valid JSON object"}
+		return usage, &ProviderError{Provider: "anthropic", Status: resp.StatusCode, Msg: "model output is not a valid JSON object"}
 	}
 	return Response{
 		Output:    json.RawMessage(compact.Bytes()),
