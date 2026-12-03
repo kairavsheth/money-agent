@@ -429,7 +429,7 @@ transcript. Resending a `client_id` answers as before. Answer `200` with the con
 {"id": 41, "status": "done", "transcript": "auto ke 120 cash", "parsed_by": "parser",
  "parsed": {"intent": "expense", "amount_paise": 12000, "amount_text": "120", "paid_with": "cash",
             "what": "auto", "category": "Expenses:Transport", "confidence": 0.9},
- "outcome": "proposal", "result": {"proposal_id": 908, "message": "₹120 auto from your cash float"}}
+ "outcome": "proposal", "result": {"proposal_id": 908}}
 ```
 
 The transcript is read by a deterministic English/Hinglish parser first; only when it can't read it is
@@ -443,7 +443,7 @@ and dates). `status` is `done`, `needs_confirm`, `not_understood`, `rejected` or
 | `float` | "gave Mom 5000 for the house": a float for that member is opened or topped up (`result.float`) |
 | `obligation` | "remind me if Zepto hasn't refunded 450 by 10th": a refund obligation (`oblig.Open`) |
 | `reminder` | any other "remind me ...": a `dictation_reminder` inbox item for the speaker, due on the date said |
-| `answer` | a question ("how much did I spend on food this month?"), answered from what the member may see: `result.total_paise`, `result.count`, `result.message` |
+| `answer` | a question ("how much did I spend on food this month?"), answered from what the member may see: `result.answer` (the sentence), `result.total_paise`, `result.count` |
 | `context_proposed` | "going to Goa from 20 to 24 Dec": a proposed trip context (confirmed on the Contexts screen) |
 | `needs_confirm` | the reading isn't sure (`parsed.unsure` says why) or came from a model: nothing was written yet |
 | `not_understood` | nothing could be read |
@@ -454,7 +454,7 @@ and the names kept in the result; posting it to Splitwise is not built yet.
 `GET /dictation/{id}`: the card again (the speaker only; anyone else gets `404`).
 
 `POST /dictation/{id}/confirm` `{"reject": false, "edits": {...parsed fields...}}`: acts on a
-`needs_confirm` card with the member's edits (merged over the reading; `parsed_by` becomes `member`),
+`needs_confirm` card with the member's edits (they replace the reading, so send the whole reading back; `parsed_by` becomes `member`),
 or `{"reject": true}` drops it. `404` for someone else's card, `409` when already decided.
 
 ## Cash floats (P4)
