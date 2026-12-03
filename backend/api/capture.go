@@ -12,6 +12,7 @@ import (
 	"github.com/kairavsheth/money-agent/backend/capture"
 	"github.com/kairavsheth/money-agent/backend/db"
 	"github.com/kairavsheth/money-agent/backend/parsers"
+	"github.com/kairavsheth/money-agent/backend/settle"
 )
 
 // system runs a phone request on the owner pool, for work that spans the household's phones
@@ -115,4 +116,17 @@ func (s *Server) fcmToken(ctx context.Context, tx pgx.Tx, c capture.Caller, r *h
 func (s *Server) templates(ctx context.Context, tx pgx.Tx, c capture.Caller, r *http.Request) (int, any, error) {
 	ts, err := parsers.Active(ctx, tx)
 	return 200, map[string]any{"templates": ts}, err
+}
+
+// settleBalances: what the member owes and is owed (the admin also sees the family pool's balances).
+func (s *Server) settleBalances(ctx context.Context, tx pgx.Tx, c capture.Caller, r *http.Request) (int, any, error) {
+	rep, err := settle.Compute(ctx, tx, c.HouseholdID)
+	if err != nil {
+		return 0, nil, err
+	}
+	var role string
+	if err := tx.QueryRow(ctx, `SELECT role FROM member WHERE id = $1`, c.MemberID).Scan(&role); err != nil {
+		return 0, nil, err
+	}
+	return 200, rep.For(c.MemberID, role == "admin"), nil
 }

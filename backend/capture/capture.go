@@ -24,6 +24,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/kairavsheth/money-agent/backend/attrib"
 	"github.com/kairavsheth/money-agent/backend/db"
 	"github.com/kairavsheth/money-agent/backend/gate"
 	"github.com/kairavsheth/money-agent/backend/inbox"
@@ -63,8 +64,10 @@ type Result struct {
 	// Suggested is the category the phone can offer on its nudge ("Confirm guess").
 	Suggested string `json:"suggested,omitempty"`
 	// AutoPosted: the gate posted it to Suggested; the phone shows a silent notification with Change.
-	AutoPosted bool   `json:"auto_posted,omitempty"`
-	Message    string `json:"message,omitempty"`
+	AutoPosted bool `json:"auto_posted,omitempty"`
+	// NudgeKind: details | auto_posted | who_made (this phone's member is asked who paid).
+	NudgeKind string `json:"nudge_kind,omitempty"`
+	Message   string `json:"message,omitempty"`
 }
 
 // Caller is the authenticated phone.
@@ -143,7 +146,7 @@ func ingestOne(ctx context.Context, q db.Q, c Caller, ev Event) (Result, error) 
 		return res, nil
 	}
 	src := Source{RawEventID: evID, Sender: ev.Sender, ReceivedAt: ev.ReceivedAt, PlaceID: ev.PlaceID,
-		DeviceID: &c.DeviceID, DocKind: docKind(*ev.Parsed)}
+		DeviceID: &c.DeviceID, DocKind: docKind(*ev.Parsed), Channel: ev.Source}
 	if id, err := strconv.ParseInt(ev.Parsed.Template, 10, 64); err == nil {
 		var active bool
 		if err := q.QueryRow(ctx, `SELECT status = 'active' FROM parser_template WHERE id = $1`, id).Scan(&active); err == nil && active {
@@ -166,6 +169,9 @@ type Source struct {
 	// ParserID is the active template that read the text; DraftedTemplateID the candidate an LLM
 	// parse drafted. The member's answer counts for or against that template.
 	ParserID, DraftedTemplateID *int64
+	// Channel is how it arrived (sms | notification | email): a payment app's notification names
+	// the phone, so the member, that paid.
+	Channel string
 }
 
 // DocKind is the parser_template kind of a parsed transaction.
@@ -215,13 +221,18 @@ func Propose(ctx context.Context, q db.Q, c Caller, src Source, p Parsed, confid
 	// The same payment seen before (SMS and notification, or another phone)?
 	ref := usableRef(p.Reference)
 	var dup *int64
-	err = q.QueryRow(ctx, `SELECT id FROM txn_proposal
-		WHERE household_id = $1 AND amount_paise = $2 AND direction = $3
-		  AND ((reference IS NOT NULL AND reference = $4)
-		       OR (registry_id IS NOT DISTINCT FROM $5 AND occurred_at BETWEEN $6 AND $7
-		           AND (reference IS NULL OR $4 = '' OR reference = $4)))
-		ORDER BY id LIMIT 1`,
-		c.HouseholdID, p.AmountPaise, p.Direction, ref, regID, occurred.Add(-dupWindow), occurred.Add(dupWindow)).Scan(&dup)
+	// Without a reference on both sides, a near match is the same payment only when it was seen
+	// another way (SMS against notification, or another phone): two ₹150 coffees on one card within
+	// minutes, both by SMS on the same phone, are two payments.
+	err = q.QueryRow(ctx, `SELECT p.id FROM txn_proposal p JOIN raw_event r ON r.id = p.raw_event_id
+		WHERE p.household_id = $1 AND p.amount_paise = $2 AND p.direction = $3
+		  AND ((p.reference IS NOT NULL AND p.reference = $4)
+		       OR (p.registry_id IS NOT DISTINCT FROM $5 AND p.occurred_at BETWEEN $6 AND $7
+		           AND (p.reference IS NULL OR $4 = '')
+		           AND (r.source <> $8 OR p.device_id IS DISTINCT FROM $9)))
+		ORDER BY p.id LIMIT 1`,
+		c.HouseholdID, p.AmountPaise, p.Direction, ref, regID, occurred.Add(-dupWindow), occurred.Add(dupWindow),
+		src.Channel, src.DeviceID).Scan(&dup)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return res, err
 	}
@@ -284,6 +295,24 @@ func Propose(ctx context.Context, q db.Q, c Caller, src Source, p Parsed, confid
 		}
 	}
 
+	// The three facts: who paid is the account; who spent and for whom are inferred where a signal
+	// is decisive (attrib), else the account's manager is asked.
+	var facts *attrib.Facts
+	if regID != nil && p.Direction == "debit" {
+		acct, err := attrib.LoadAccount(ctx, q, *regID)
+		if err != nil {
+			return res, err
+		}
+		f, err := attrib.Infer(ctx, q, c.HouseholdID, acct, attrib.Signals{PhoneMember: c.MemberID, Channel: src.Channel, MerchantKey: merchant})
+		if err != nil {
+			return res, err
+		}
+		if err := saveFacts(ctx, q, pid, f); err != nil {
+			return res, err
+		}
+		facts = &f
+	}
+
 	// The gate: post without asking when the merchant is known and trusted, else nudge.
 	kind := "details"
 	if regID != nil {
@@ -310,15 +339,98 @@ func Propose(ctx context.Context, q db.Q, c Caller, src Source, p Parsed, confid
 			res.AutoPosted, kind = true, "auto_posted"
 		}
 	}
-	payload, _ := json.Marshal(map[string]any{"amount_paise": p.AmountPaise, "direction": p.Direction,
-		"counterparty": counterparty(p), "suggested": suggestedName, "auto_posted": res.AutoPosted})
-	var nid int64
-	if err := q.QueryRow(ctx, `INSERT INTO nudge (household_id, member_id, kind, proposal_id, payload)
-		VALUES ($1, $2, $3, $4, $5) RETURNING id`, c.HouseholdID, c.MemberID, kind, pid, payload).Scan(&nid); err != nil {
-		return res, err
+	if res.AutoPosted && facts != nil {
+		if err := recordAttribution(ctx, q, pid, false); err != nil {
+			return res, err
+		}
 	}
-	res.NudgeID = &nid
+	info := map[string]any{"amount_paise": p.AmountPaise, "direction": p.Direction,
+		"counterparty": counterparty(p), "suggested": suggestedName, "auto_posted": res.AutoPosted}
+	// Routing (spec, Who gets nudged): the details question goes to whoever spent; when that isn't
+	// known, the account's manager is asked "Who made this?" first.
+	targets := []int64{c.MemberID}
+	switch {
+	case facts == nil:
+	case facts.SpentBy != nil:
+		targets = []int64{*facts.SpentBy}
+		info["spent_by_member_id"], info["spent_for"] = *facts.SpentBy, facts.SpentFor
+	default:
+		acct, err := attrib.LoadAccount(ctx, q, *regID)
+		if err != nil {
+			return res, err
+		}
+		members, err := attrib.Members(ctx, q, c.HouseholdID)
+		if err != nil {
+			return res, err
+		}
+		kind, targets = "who_made", acct.Managers
+		info["members"] = members
+	}
+	for _, m := range targets {
+		id, err := openNudge(ctx, q, c.HouseholdID, m, kind, pid, info)
+		if err != nil {
+			return res, err
+		}
+		if res.NudgeID == nil || m == c.MemberID {
+			res.NudgeID, res.NudgeKind = &id, kind
+		}
+	}
 	return res, nil
+}
+
+func openNudge(ctx context.Context, q db.Q, hh, member int64, kind string, pid int64, payload map[string]any) (int64, error) {
+	b, _ := json.Marshal(payload)
+	var id int64
+	err := q.QueryRow(ctx, `INSERT INTO nudge (household_id, member_id, kind, proposal_id, payload)
+		VALUES ($1, $2, $3, $4, $5) RETURNING id`, hh, member, kind, pid, b).Scan(&id)
+	return id, err
+}
+
+// saveFacts keeps the facts on the proposal until it is posted.
+func saveFacts(ctx context.Context, q db.Q, pid int64, f attrib.Facts) error {
+	var spentFor *string
+	if f.SpentFor != "" {
+		spentFor = &f.SpentFor
+	}
+	_, err := q.Exec(ctx, `UPDATE txn_proposal SET spent_by_member_id = $2, spent_for = $3, spent_for_member_id = $4, attribution = $5
+		WHERE id = $1`, pid, f.SpentBy, spentFor, f.SpentForMember, f.Inferred)
+	return err
+}
+
+// loadFacts reads the facts kept on a proposal.
+func loadFacts(ctx context.Context, q db.Q, pid int64) (attrib.Facts, error) {
+	var f attrib.Facts
+	var spentFor *string
+	err := q.QueryRow(ctx, `SELECT spent_by_member_id, spent_for, spent_for_member_id, attribution FROM txn_proposal WHERE id = $1`, pid).
+		Scan(&f.SpentBy, &spentFor, &f.SpentForMember, &f.Inferred)
+	if spentFor != nil {
+		f.SpentFor = *spentFor
+	}
+	if f.Inferred == nil {
+		f.Inferred = map[string]string{}
+	}
+	return f, err
+}
+
+// recordAttribution copies a posted debit's facts into txn_attribution.
+func recordAttribution(ctx context.Context, q db.Q, pid int64, answered bool) error {
+	var hh int64
+	var entry, reg *int64
+	var dir string
+	if err := q.QueryRow(ctx, `SELECT household_id, entry_id, registry_id, direction FROM txn_proposal WHERE id = $1`, pid).
+		Scan(&hh, &entry, &reg, &dir); err != nil {
+		return err
+	}
+	if entry == nil || reg == nil || dir != "debit" {
+		return nil
+	}
+	f, err := loadFacts(ctx, q, pid)
+	if err != nil {
+		return err
+	}
+	var asked *int64
+	q.QueryRow(ctx, `SELECT member_id FROM nudge WHERE proposal_id = $1 AND kind = 'who_made' ORDER BY id LIMIT 1`, pid).Scan(&asked)
+	return attrib.Record(ctx, q, hh, *entry, *reg, f, asked, answered)
 }
 
 func signed(p Parsed) int64 {
