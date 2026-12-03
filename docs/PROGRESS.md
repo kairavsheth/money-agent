@@ -200,3 +200,48 @@ Exit check: at least 60% auto-posted with under 2% edited.
   Qwen3 and gpt-oss, and Claude structured outputs, are tested only against canned responses.
 - Tool-use (multi-turn) calls for the agent loop; `Run` is single-shot structured output.
 - Jev: no provider client yet; add it to `models.yaml` as a candidate when one exists.
+
+## P5 Investments and capital-gains tax (built, not yet on real documents)
+
+### Built
+
+- Migration 030: holding pools (FIFO per demat account and per mutual-fund folio), `trade` as the
+  immutable input from any source, `lot` and `disposal` derived by replaying a pool's trades (so a
+  contract note imported late re-orders FIFO), `sale_booking` (the gain entry each sale stands on),
+  `contract_note` and its charges, `cas_import`, `holding_assertion` (statement units to check), four
+  inbox kinds, `instrument.facts_source` (guess / statement / owner), RLS by legal owner, `v_holdings`
+  per pool.
+- `backend/invest/contractnote`: contract-note parsing ported from tally-integration (Zerodha XML,
+  workbooks, CSV, PDF via the text layer and docling Markdown, locked PDFs), with its reconciliation:
+  qty x rate, trades vs obligation, obligation less charges vs net. Charges split across trades.
+- `backend/invest/cas`: CAMS / KFintech mutual-fund CAS reader (locked PDFs via `secrets.Passwords`),
+  with a per-scheme check that opening + transactions = closing units.
+- `backend/invest`: imports post to the ledger at cost (buys at value + deductible charges, sells at
+  value less them, STT to an expense, the net to the broker's or fund house's clearing account). The
+  realised gain is a separate entry from FIFO, reversed and posted again when a late trade changes the
+  cost. Intraday square-offs are marked speculative and kept out of capital gains. Sales without a
+  purchase on record open `missing_acquisition` and book no gain.
+- `backend/tax`: the capital-gains engine. Every rule is read from approved `rule_version`s (JSONLogic
+  classify, deemed short-term, holding period in calendar months, rates for listed and unlisted, the
+  112A exemption, cess); a missing rule blocks the sale, never a default. Grandfathering for pre-2018
+  equity. Losses set off short against short then long, long only against long; the exemption and
+  set-off go to the highest rate first. Every figure has a trace; runs are stored in `tax_run` with
+  the inputs hash and rule ids.
+- `backend/rules`: store official source text, cite a literal passage on a draft, run golden tests
+  (also with drafts laid over the approved rules), approve through `activate_rule_version()`.
+- Migration 031: draft rules for equity-oriented fund units (unlisted regime too), the classifier and
+  deemed short-term predicates. All seed rules are drafts until the owner cites and approves them.
+- API: `/invest/contract-notes`, `/invest/cas`, `/invest/holdings`, `/tax/capital-gains`. moneyctl:
+  `import-contract-note`, `import-cas`, `confirm-instrument`, `rules-*`, `tax-capital-gains`.
+
+### Not yet / unverified
+
+- No tax figure appears until the owner approves the rules (`rules-add-source`, `rules-cite`,
+  `rules-golden -draft …`, `rules-activate`).
+- Surcharge and losses carried forward from earlier years are not computed (the run says so).
+- The CAS layout follows CAMS / KFintech as remembered, not yet checked on a real statement. NSDL /
+  CDSL demat CAS is not read.
+- Equity fund units come in as a guess about their tax type and block the run until confirmed
+  (`confirm-instrument`). No inbox item asks for it yet.
+- Not built: tax-loss harvesting nudges, advance tax, the filing pack, and a books-check cross-check of
+  realised gains.

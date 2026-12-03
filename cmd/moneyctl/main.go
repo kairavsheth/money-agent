@@ -5,13 +5,16 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
 	"os"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/kairavsheth/money-agent/backend/backup"
 	"github.com/kairavsheth/money-agent/backend/config"
@@ -20,10 +23,15 @@ import (
 	"github.com/kairavsheth/money-agent/backend/ingest"
 	"github.com/kairavsheth/money-agent/backend/ingest/email"
 	"github.com/kairavsheth/money-agent/backend/ingest/statement"
+	"github.com/kairavsheth/money-agent/backend/invest"
+	"github.com/kairavsheth/money-agent/backend/invest/cas"
+	"github.com/kairavsheth/money-agent/backend/invest/contractnote"
 	"github.com/kairavsheth/money-agent/backend/ledger"
 	"github.com/kairavsheth/money-agent/backend/migrate"
+	"github.com/kairavsheth/money-agent/backend/rules"
 	"github.com/kairavsheth/money-agent/backend/secrets"
 	"github.com/kairavsheth/money-agent/backend/splitwise"
+	"github.com/kairavsheth/money-agent/backend/tax"
 )
 
 const usage = `moneyctl <command> [flags]
@@ -38,6 +46,20 @@ const usage = `moneyctl <command> [flags]
   import-statement -member ID -account ID [-closing PAISE] [-hint TEXT] [-password PW] FILE
                                              a PDF (locked: tries -password, then passwords from -hint and the
                                              household's details), xlsx, xls or any text export
+  import-contract-note -member ID -account ID [-hint TEXT] [-password PW] FILE
+                                             a broker contract note (PDF, XML, xlsx, csv, md) into a demat account
+  import-cas -member ID [-hint TEXT] [-password PW] FILE
+                                             the member's mutual-fund CAS (CAMS / KFintech PDF)
+  confirm-instrument -isin ISIN [-class C] [-listed B] [-stt-paid B] [-equity-pct P] [-underlying U] [-fmv-2018 PAISE]
+                                             the owner's tax facts for an instrument
+  rules-drafts                               list draft tax rule versions
+  rules-add-source [-kind K] -title T [-url U] FILE
+                                             store a rule's official text
+  rules-cite -version ID -source ID -ref REF -quote TEXT
+                                             cite the exact passage a draft's value is read from
+  rules-golden [-draft ID ...]               run the golden tests (with drafts laid over the approved rules)
+  rules-activate -version ID -approver NAME  approve a cited draft
+  tax-capital-gains -member ID -fy 2025-26   compute and store a capital-gains run
   add-email-route -member ID -address ADDR   mail sent to ADDR (via the Email Worker) belongs to this member
   check-assertions -household ID             open "missing transaction" items for balance gaps
   tick                                       run due jobs now (as /tick does)
@@ -225,6 +247,175 @@ func run(ctx context.Context, cmd string, fs *flag.FlagSet, args []string) error
 		out(res)
 		return nil
 
+	case "import-contract-note":
+		member := fs.Int64("member", 0, "the importing member")
+		account := fs.Int64("account", 0, "the demat account's registry id")
+		hint := fs.String("hint", "", "the email's description of the PDF password")
+		password := fs.String("password", "", "the PDF password, when known")
+		fs.Parse(args)
+		if fs.NArg() != 1 {
+			return fmt.Errorf("give one contract-note file")
+		}
+		data, err := os.ReadFile(fs.Arg(0))
+		if err != nil {
+			return err
+		}
+		hh, _, pan, pws, err := investContext(ctx, sys, *member, *account, *hint, *password, data)
+		if err != nil {
+			return err
+		}
+		var file *contractnote.File
+		if statement.IsPDF(data) {
+			file, err = contractnote.ParsePDF(ctx, data, pws, statement.PDFTools{}, config.Docling())
+		} else {
+			file, err = contractnote.ParseFile(fs.Arg(0), data)
+		}
+		if err != nil {
+			return err
+		}
+		return db.InTx(ctx, sys, func(tx pgx.Tx) error {
+			res, err := invest.ImportContractNotes(ctx, tx, invest.ContractNoteRequest{HouseholdID: hh, ImporterID: *member,
+				RegistryID: *account, OwnerPAN: pan, FileName: fs.Arg(0), Data: data, File: file, IsPDF: statement.IsPDF(data)})
+			out(res)
+			return err
+		})
+
+	case "import-cas":
+		member := fs.Int64("member", 0, "the investor (the CAS's PAN holder)")
+		hint := fs.String("hint", "", "the email's description of the PDF password")
+		password := fs.String("password", "", "the PDF password, when known")
+		fs.Parse(args)
+		if fs.NArg() != 1 {
+			return fmt.Errorf("give one CAS file")
+		}
+		data, err := os.ReadFile(fs.Arg(0))
+		if err != nil {
+			return err
+		}
+		hh, _, pan, pws, err := investContext(ctx, sys, *member, 0, *hint, *password, data)
+		if err != nil {
+			return err
+		}
+		st, _, err := cas.Read(ctx, data, pws, statement.PDFTools{})
+		if err != nil {
+			return err
+		}
+		return db.InTx(ctx, sys, func(tx pgx.Tx) error {
+			res, err := invest.ImportCAS(ctx, tx, invest.CASRequest{HouseholdID: hh, ImporterID: *member, OwnerID: *member,
+				OwnerPAN: pan, FileName: fs.Arg(0), Data: data, Statement: st})
+			out(res)
+			return err
+		})
+
+	case "confirm-instrument":
+		isin := fs.String("isin", "", "")
+		var u invest.FactsUpdate
+		class := fs.String("class", "", "asset class, e.g. equity_share, equity_mf, debt_mf, gold_etf")
+		listed := fs.String("listed", "", "true or false")
+		stt := fs.String("stt-paid", "", "true or false")
+		equity := fs.String("equity-pct", "", "domestic equity share of a fund, percent")
+		underlying := fs.String("underlying", "", "equity, debt, gold, silver, international, mixed")
+		fmv := fs.Int64("fmv-2018", -1, "fair market value on 31 Jan 2018, paise per unit")
+		fs.Parse(args)
+		str := func(s string) *string {
+			if s == "" {
+				return nil
+			}
+			return &s
+		}
+		boolean := func(s string) (*bool, error) {
+			if s == "" {
+				return nil, nil
+			}
+			b, err := strconv.ParseBool(s)
+			return &b, err
+		}
+		var err error
+		u.AssetClass, u.EquityPct, u.Underlying = str(*class), str(*equity), str(*underlying)
+		if u.Listed, err = boolean(*listed); err != nil {
+			return err
+		}
+		if u.STTPaid, err = boolean(*stt); err != nil {
+			return err
+		}
+		if *fmv >= 0 {
+			u.FMV2018 = fmv
+		}
+		if err := db.InTx(ctx, sys, func(tx pgx.Tx) error { return invest.ConfirmFacts(ctx, tx, *isin, u) }); err != nil {
+			return err
+		}
+		out(map[string]any{"isin": *isin, "facts_source": "owner"})
+		return nil
+
+	case "rules-drafts":
+		ds, err := rules.Drafts(ctx, sys)
+		out(ds)
+		return err
+
+	case "rules-add-source":
+		kind := fs.String("kind", "act", "act, notification, circular, ...")
+		title := fs.String("title", "", "")
+		url := fs.String("url", "", "")
+		fs.Parse(args)
+		if fs.NArg() != 1 {
+			return fmt.Errorf("give the file holding the source's official text")
+		}
+		text, err := os.ReadFile(fs.Arg(0))
+		if err != nil {
+			return err
+		}
+		id, err := rules.AddSource(ctx, sys, *kind, *title, *url, string(text))
+		out(map[string]any{"source_id": id})
+		return err
+
+	case "rules-cite":
+		version := fs.Int64("version", 0, "draft rule_version id")
+		source := fs.Int64("source", 0, "rule_source id")
+		ref := fs.String("ref", "", "section, e.g. \"s.112A(1)\"")
+		quote := fs.String("quote", "", "the exact passage the value is read from")
+		fs.Parse(args)
+		if err := rules.Cite(ctx, sys, *version, *source, *ref, *quote); err != nil {
+			return err
+		}
+		out(map[string]any{"version": *version, "cited": true})
+		return nil
+
+	case "rules-golden":
+		var drafts int64Slice
+		fs.Var(&drafts, "draft", "draft rule_version id to lay over the approved rules (repeatable)")
+		fs.Parse(args)
+		var set tax.Rules = tax.DBRules{Q: sys}
+		if len(drafts) > 0 {
+			set = rules.Proposed{Q: sys, Drafts: drafts}
+		}
+		res, err := rules.RunGolden(ctx, sys, set)
+		out(res)
+		return err
+
+	case "rules-activate":
+		version := fs.Int64("version", 0, "draft rule_version id")
+		approver := fs.String("approver", "", "who approves it")
+		fs.Parse(args)
+		if err := rules.Activate(ctx, sys, *version, *approver); err != nil {
+			return err
+		}
+		out(map[string]any{"version": *version, "status": "approved"})
+		return nil
+
+	case "tax-capital-gains":
+		member := fs.Int64("member", 0, "the taxpayer")
+		fy := fs.String("fy", "", "financial year, e.g. 2025-26")
+		fs.Parse(args)
+		var hh int64
+		if err := sys.QueryRow(ctx, `SELECT household_id FROM member WHERE id = $1`, *member).Scan(&hh); err != nil {
+			return fmt.Errorf("member %d: %w", *member, err)
+		}
+		return db.InTx(ctx, sys, func(tx pgx.Tx) error {
+			run, err := tax.RunCapitalGains(ctx, tx, hh, *member, *fy)
+			out(run)
+			return err
+		})
+
 	case "add-email-route":
 		member := fs.Int64("member", 0, "")
 		address := fs.String("address", "", "recipient address on the owner's domain")
@@ -253,4 +444,57 @@ func run(ctx context.Context, cmd string, fs *flag.FlagSet, args []string) error
 	}
 	fmt.Fprint(os.Stderr, usage)
 	return fmt.Errorf("unknown command %q", cmd)
+}
+
+// investContext finds a member's household, the demat account's legal owner (when an account is
+// given), the owner's stored PAN and the passwords to try on a locked PDF.
+func investContext(ctx context.Context, sys *pgxpool.Pool, member, account int64, hint, password string, data []byte) (hh, owner int64, pan string, pws []string, err error) {
+	if err = sys.QueryRow(ctx, `SELECT household_id FROM member WHERE id = $1`, member).Scan(&hh); err != nil {
+		return 0, 0, "", nil, fmt.Errorf("member %d: %w", member, err)
+	}
+	owner = member
+	if account != 0 {
+		if err = sys.QueryRow(ctx, `SELECT legal_owner_member_id FROM account_registry WHERE id = $1 AND household_id = $2`,
+			account, hh).Scan(&owner); err != nil {
+			return 0, 0, "", nil, fmt.Errorf("account %d: %w", account, err)
+		}
+	}
+	if password != "" {
+		pws = append(pws, password)
+	}
+	key, err := config.SecretsKey()
+	if err != nil || key == nil {
+		return hh, owner, "", pws, err
+	}
+	ids, err := secrets.Household(ctx, sys, key, hh, owner)
+	if err != nil {
+		return 0, 0, "", nil, err
+	}
+	if statement.IsPDF(data) {
+		pws = append(pws, secrets.Passwords(hint, ids...)...)
+	}
+	var sealed []byte
+	switch err := sys.QueryRow(ctx, `SELECT sealed FROM member_secret WHERE member_id = $1`, owner).Scan(&sealed); {
+	case errors.Is(err, pgx.ErrNoRows):
+	case err != nil:
+		return 0, 0, "", nil, err
+	default:
+		id, err := secrets.Open(key, owner, sealed)
+		if err != nil {
+			return 0, 0, "", nil, err
+		}
+		pan = id.PAN
+	}
+	return hh, owner, pan, pws, nil
+}
+
+type int64Slice []int64
+
+func (s *int64Slice) String() string { return fmt.Sprint(*s) }
+func (s *int64Slice) Set(v string) error {
+	n, err := strconv.ParseInt(v, 10, 64)
+	if err == nil {
+		*s = append(*s, n)
+	}
+	return err
 }

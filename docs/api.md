@@ -132,3 +132,30 @@ optional) retries it. Answer `200 {"id", "file_name", "status", "import": {...},
 `status` is `imported`, `locked`, `unmatched` or `unreadable`. Choosing an account whose number differs
 from the statement's is `400` and changes nothing. Only the member the email was sent to may answer;
 anyone else gets `404`.
+
+## Investments and capital gains (P5)
+
+All signed like any other request. Imports are multipart forms with `file`, and optionally `password`
+and `password_hint` (the email's description of the PDF password; passwords are then built from the
+household's stored details, the investor's first).
+
+- `POST /invest/contract-notes` with `account_id` (a demat account's registry id). PDF, Zerodha XML,
+  xlsx/xls, CSV or docling Markdown. The caller must manage the account (legal owner, admin or
+  manager), else `404`. Answer `201 {"account", "already_imported", "notes", "notes_new",
+  "duplicate_contract_nos", "trades_new", "warnings"}`. A note whose figures don't add up, whose client
+  code or PAN is someone else's, or a file that isn't a contract note is `400`; reconciliation problems
+  come back as `{"error", "issues": [...]}` and nothing is imported.
+- `POST /invest/cas`: the caller's own mutual-fund CAS (CAMS / KFintech). The PAN printed on it must be
+  the caller's stored PAN. Answer `201 {"import_id", "already_imported", "folios", "schemes",
+  "rows_total", "rows_new", "trades_new", "unhandled", "period_from", "period_to", "warnings"}`.
+- `GET /invest/holdings`: the caller's holdings per pool (demat account or folio) at FIFO cost,
+  `200 [{"pool_id", "pool", "instrument_id", "isin", "symbol", "name", "qty", "cost_paise"}]`.
+  `qty` is a decimal string.
+- `POST /tax/capital-gains?fy=2025-26`: computes the caller's capital gains for the year from approved
+  rules and stores the run. Answer `201 {"id", "ran_at", "result"}`; `result.complete` is false (and no
+  tax figure is given) while any sale is blocked, with each reason under `result.blocked`: an
+  instrument whose facts are only a guess, no approved rule, or a missing 2018 fair market value.
+
+Problems needing a person open inbox items: `missing_acquisition` (a sale with no purchase on record,
+or a CAS opening balance bought before any statement here), `holdings_mismatch` (a statement's closing
+units differ from the replayed lots), `cas_unhandled` (a CAS line the importer does not understand).

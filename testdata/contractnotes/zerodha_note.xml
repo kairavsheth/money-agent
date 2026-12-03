@@ -1,0 +1,55 @@
+<contract_note version="0.1">
+  <contracts>
+    <contract>
+      <id>CNT-26/27-000000007</id>
+      <name>CONTRACT NOTE CUM BILL</name>
+      <timestamp>2026-08-14</timestamp>
+      <issuer>
+        <name>Zerodha Broking Limited</name>
+        <locations><location><name>Zerodha Broking Limited</name></location></locations>
+        <identities><identity><name>PAN of Trading Member</name><value>XXXXX0000X</value></identity></identities>
+      </issuer>
+      <client>
+        <name>ASHA TESTER</name>
+        <identities>
+          <identity><name>PAN</name><value>ABCDE1234F</value></identity>
+          <identity segment_id="Equity / Derivatives"><name>UCC</name><value>ZZ1234</value></identity>
+        </identities>
+      </client>
+      <trades>
+        <trade segment_id="NSE-EQ " instrument_id="NSE:JUBLPHARMA - EQ / INE700A01033">
+          <id>90000001</id>
+          <order_id>1200000000000001</order_id>
+          <timestamp>11:58:32</timestamp>
+          <exchange>NSE</exchange>
+          <type>S</type>
+          <quantity>-10</quantity>
+          <average_price>424.85</average_price>
+          <value>-4248.5</value>
+          <charges><charge><name>None</name><value>None</value></charge></charges>
+        </trade>
+        <trade segment_id="NSE-EQ " instrument_id="NSE:SUMICHEM - EQ / INE258G01013">
+          <id>90000002</id>
+          <order_id>1300000000000002</order_id>
+          <timestamp>11:57:33</timestamp>
+          <exchange>NSE</exchange>
+          <type>S</type>
+          <quantity>-40</quantity>
+          <average_price>426.45</average_price>
+          <value>-17058.0</value>
+        </trade>
+      </trades>
+      <grandtotals>
+        <grandtotal><name>PAY IN / PAY OUT OBLIGATION</name><type>Tax</type><value>21306.50</value></grandtotal>
+        <grandtotal><name>Brokerage</name><type>Charge</type><value>0.01</value></grandtotal>
+        <grandtotal><name>Exchange Transaction Charges</name><type>Charge</type><value>1.11</value></grandtotal>
+        <grandtotal><name>Clearing Charges</name><type>Charge</type><value>0.0</value></grandtotal>
+        <grandtotal><name>Integrated GST</name><type>Tax</type><value>0.21</value></grandtotal>
+        <grandtotal><name>Central GST</name><type>Tax</type><value>0.00</value></grandtotal>
+        <grandtotal><name>Stamp Duty</name><type>Tax</type><value>0.00</value></grandtotal>
+        <grandtotal><name>Securities Transaction Tax</name><type>Tax</type><value>22.00</value></grandtotal>
+        <grandtotal><name>Net amount Receivable by Client / (Payable by Client)</name><type>Net</type><value>21283.17</value></grandtotal>
+      </grandtotals>
+    </contract>
+  </contracts>
+</contract_note>
