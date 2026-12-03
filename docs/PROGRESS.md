@@ -52,8 +52,7 @@ Exit check: one month of ledger matches the bank statement and Splitwise balance
 ### Not yet / deferred
 
 - CAS import: moved to P5 by the owner on 2026-12-03, where lots and capital gains are built.
-- Reading statements straight from email (P1's Gmail ingestion will call the same import with the
-  email's hint). Scanned PDFs with no text layer go to docling, which runs OCR; untested on real ones.
+- Reading statements straight from email: built in P2 (see below). Scanned PDFs with no text layer go to docling, which runs OCR; untested on real ones.
 - Formula cells in legacy .xls files are not read (the reader skips them; bank exports carry values,
   not formulas).
 - Realised capital gains cross-check in the books check (no lots or disposals exist before P5).
@@ -99,3 +98,33 @@ they need real use; each stage records what is still unverified.
 - Cross-phone routing of nudges (P3: the account manager is asked "who made this?").
 - A capture and its statement line can fall on different dates; a running-balance assertion on the
   earlier date then reports a gap until the next day's balance. Rare (card posting lag); watch for it.
+
+## P2 Learning (in progress)
+
+Exit check: at least 60% auto-posted with under 2% edited.
+
+### Email intake (built)
+
+- Cloudflare Email Worker (`email-worker/`, plain JavaScript, no dependencies, `node --test`) posts each
+  raw message to `POST /ingest/email`, signed with HMAC-SHA256 over timestamp, envelope and body hash
+  (`EMAIL_INGEST_SECRET`, 5-minute window). Unknown recipient: 422, and the Worker rejects the mail. Any
+  other failure: the Worker parks it in R2 `mail/pending/`, and the `email_intake` /tick job drains it.
+- Migration 020: `email_route` (recipient address to member), `email_message` (pointer to the raw mail in
+  R2), `email_attachment` (each possible statement and its state), three inbox kinds, RLS so members see
+  only their own mail.
+- Every email is one `raw_event` with source `email`, keyed on its Message-ID (else its bytes), holding
+  the redacted subject and text (HTML bodies flattened to text). Alerts stop there for the parsers.
+- Statement attachments go through `ingest.ReadStatement`. The password hint is the email's sentences
+  about the password, and passwords are built from every household member's sealed details, the
+  recipient's first. The account is found by the statement's last four digits among accounts the
+  recipient can see, else from the email text, narrowed by sender domain via `sender_ids`. Imports run
+  as the recipient under RLS, so the existing idempotency holds (the same PDF in two emails imports once).
+- Docling never runs inside the Worker's request: a PDF that needs it waits for /tick.
+
+### Not yet / unverified
+
+- No real Cloudflare account yet: the Worker is tested with stand-ins only. Deploy steps are in
+  `email-worker/README.md` and `docs/deploy.md`.
+- Not yet tried on real bank mail. Password hints from real banks may use wording the hint reader
+  doesn't know; every pattern is still tried, so this costs attempts, not imports.
+- The app has no screen yet for the statement inbox items. They are answered with the API.

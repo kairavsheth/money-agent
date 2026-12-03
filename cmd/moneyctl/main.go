@@ -18,6 +18,7 @@ import (
 	"github.com/kairavsheth/money-agent/backend/db"
 	"github.com/kairavsheth/money-agent/backend/household"
 	"github.com/kairavsheth/money-agent/backend/ingest"
+	"github.com/kairavsheth/money-agent/backend/ingest/email"
 	"github.com/kairavsheth/money-agent/backend/ingest/statement"
 	"github.com/kairavsheth/money-agent/backend/ledger"
 	"github.com/kairavsheth/money-agent/backend/migrate"
@@ -37,6 +38,7 @@ const usage = `moneyctl <command> [flags]
   import-statement -member ID -account ID [-closing PAISE] [-hint TEXT] [-password PW] FILE
                                              a PDF (locked: tries -password, then passwords from -hint and the
                                              household's details), xlsx, xls or any text export
+  add-email-route -member ID -address ADDR   mail sent to ADDR (via the Email Worker) belongs to this member
   check-assertions -household ID             open "missing transaction" items for balance gaps
   tick                                       run due jobs now (as /tick does)
   decrypt-backup -in FILE -out FILE          decrypt a nightly backup with $BACKUP_KEY
@@ -221,6 +223,16 @@ func run(ctx context.Context, cmd string, fs *flag.FlagSet, args []string) error
 			return err
 		}
 		out(res)
+		return nil
+
+	case "add-email-route":
+		member := fs.Int64("member", 0, "")
+		address := fs.String("address", "", "recipient address on the owner's domain")
+		fs.Parse(args)
+		if err := email.AddRoute(ctx, sys, *member, *address); err != nil {
+			return err
+		}
+		out(map[string]any{"member_id": *member, "address": *address})
 		return nil
 
 	case "check-assertions":

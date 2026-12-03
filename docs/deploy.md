@@ -39,22 +39,23 @@ PROJECT=<gcp-project>; REGION=asia-south1
 gcloud services enable run.googleapis.com cloudscheduler.googleapis.com secretmanager.googleapis.com artifactregistry.googleapis.com
 
 # One secret per value. BACKUP_KEY and SECRETS_KEY: openssl rand -base64 32 each (keep copies offline:
-# backups can't be read without BACKUP_KEY, nor members' statement-password details without SECRETS_KEY)
-for s in DATABASE_URL APP_DATABASE_URL R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY BACKUP_KEY SECRETS_KEY SPLITWISE_TOKEN_KAIRAV; do
+# backups can't be read without BACKUP_KEY, nor members' statement-password details without SECRETS_KEY).
+# EMAIL_INGEST_SECRET: openssl rand -base64 32; the Email Worker signs with the same value (see Email intake)
+for s in DATABASE_URL APP_DATABASE_URL R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY BACKUP_KEY SECRETS_KEY EMAIL_INGEST_SECRET SPLITWISE_TOKEN_KAIRAV; do
   printf '%s' "<value>" | gcloud secrets create $s --data-file=-
 done
 
 gcloud iam service-accounts create money-run
 gcloud iam service-accounts create money-scheduler
 # let the service read its secrets
-for s in DATABASE_URL APP_DATABASE_URL R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY BACKUP_KEY SECRETS_KEY SPLITWISE_TOKEN_KAIRAV; do
+for s in DATABASE_URL APP_DATABASE_URL R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY BACKUP_KEY SECRETS_KEY EMAIL_INGEST_SECRET SPLITWISE_TOKEN_KAIRAV; do
   gcloud secrets add-iam-policy-binding $s --member serviceAccount:money-run@$PROJECT.iam.gserviceaccount.com --role roles/secretmanager.secretAccessor
 done
 
 gcloud run deploy money-agent --source . --region $REGION \
   --service-account money-run@$PROJECT.iam.gserviceaccount.com \
   --min-instances 0 --max-instances 2 --memory 512Mi --timeout 900 --allow-unauthenticated \
-  --set-secrets DATABASE_URL=DATABASE_URL:latest,APP_DATABASE_URL=APP_DATABASE_URL:latest,R2_ACCESS_KEY_ID=R2_ACCESS_KEY_ID:latest,R2_SECRET_ACCESS_KEY=R2_SECRET_ACCESS_KEY:latest,BACKUP_KEY=BACKUP_KEY:latest,SECRETS_KEY=SECRETS_KEY:latest,SPLITWISE_TOKEN_KAIRAV=SPLITWISE_TOKEN_KAIRAV:latest \
+  --set-secrets DATABASE_URL=DATABASE_URL:latest,APP_DATABASE_URL=APP_DATABASE_URL:latest,R2_ACCESS_KEY_ID=R2_ACCESS_KEY_ID:latest,R2_SECRET_ACCESS_KEY=R2_SECRET_ACCESS_KEY:latest,BACKUP_KEY=BACKUP_KEY:latest,SECRETS_KEY=SECRETS_KEY:latest,EMAIL_INGEST_SECRET=EMAIL_INGEST_SECRET:latest,SPLITWISE_TOKEN_KAIRAV=SPLITWISE_TOKEN_KAIRAV:latest \
   --set-env-vars R2_ACCOUNT_ID=<id>,R2_BUCKET=money-agent,SCHEDULER_SA_EMAIL=money-scheduler@$PROJECT.iam.gserviceaccount.com,TICK_AUDIENCE=https://<service-url>/tick,DOCLING_URL=https://<docling-url>
 ```
 
@@ -93,6 +94,30 @@ moneyctl set-member-secrets -member 1 -name "LEGAL NAME" -dob YYYY-MM-DD -pan AB
 ```
 
 They are sealed with `SECRETS_KEY` in `member_secret`, which only the owner role can read.
+
+## Email intake
+
+Bank mail reaches the backend through a Cloudflare Email Worker (`email-worker/`, deploy steps in
+[email-worker/README.md](../email-worker/README.md)):
+
+1. Each member's Gmail forwards bank mail (statements and alerts) to their own address on the owner's
+   domain, e.g. `kairav@money.<domain>`. Register each address for its member:
+   `moneyctl add-email-route -member <id> -address kairav@money.<domain>`. Mail to an unregistered
+   address is rejected by the Worker.
+2. The Worker signs each raw message with `EMAIL_INGEST_SECRET` and posts it to `/ingest/email`. If
+   the backend can't be reached it parks the mail in R2 under `mail/pending/`; `/tick` takes it from there.
+3. The backend keeps the raw message in R2 (`mail/raw/<sha256>.eml`, never expire this prefix) and one
+   `raw_event` (source `email`) with the redacted text. Statement attachments (password-protected PDFs,
+   or CSV/Excel) are unlocked with passwords built from the email's hint and the household's stored
+   details (`moneyctl set-member-secrets`), matched to the registry account by the last four digits
+   printed on the statement (or the sender domain, when an account's `sender_ids` lists it), and imported.
+4. A statement that can't be opened or matched opens an inbox item (`statement_locked`,
+   `statement_unmatched`, `statement_unreadable`). The member answers with
+   `POST /email/attachments/{id}/import` and `{"account_id": ..., "password": ...}`. Locked statements
+   are also retried by `/tick` once someone in the household saves their details.
+
+PDFs whose text layer doesn't add up wait for `/tick`, which sends them to docling, so the Worker's
+request stays short.
 
 ## Docling (PDF fallback)
 

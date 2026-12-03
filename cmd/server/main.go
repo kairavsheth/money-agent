@@ -46,11 +46,16 @@ func main() {
 	if skey == nil {
 		log.Warn("SECRETS_KEY is not set: locked PDF statements open only with a password sent with them")
 	}
+	runner := config.Runner(env, sys, app, log)
+	if runner.Email == nil {
+		log.Warn("EMAIL_INGEST_SECRET is not set: /ingest/email is off")
+	}
 	s := &api.Server{
+		Email: runner.Email, EmailSecret: config.EmailSecret(),
 		SecretsKey: skey, Docling: config.Docling(),
 		Sys: sys, App: app, Log: log,
 		Scheduler: auth.SchedulerVerifier{Audience: os.Getenv("TICK_AUDIENCE"), ServiceAccount: os.Getenv("SCHEDULER_SA_EMAIL")},
-		Tick:      config.Runner(env, sys, app, log),
+		Tick:      runner,
 	}
 	srv := &http.Server{Addr: ":" + env.Port, Handler: s.Handler(), ReadHeaderTimeout: 10 * time.Second}
 	go func() {
