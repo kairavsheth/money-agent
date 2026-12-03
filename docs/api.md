@@ -267,3 +267,68 @@ kind `splitwise_unmatched`, titled like "₹3,400 Dinner on Splitwise has no mat
 `payload` `{splitwise_link_id, splitwise_expense_id, amount_paise, date, description, payment,
 candidates: [{entry_id, date, amount_paise, narration, score}]}` (up to five near misses). It resolves
 on its own when a match is found later; dismissing it is how the member says it is explained.
+
+## Obligations (P4)
+
+Money the household expects to move later: refunds, card bills, subscriptions and autopay,
+reimbursements, return windows (settlements stay with settle-ups). Each has an expected amount, a due
+window, a counterparty and a `matcher` saying which ledger entry settles it.
+
+`GET /obligations?status=&kind=`: the member's obligations (their own and any assigned to nobody), due
+date first. `status` defaults to open and escalated; `closed`, `cancelled`, `open`, `escalated` or
+`all` filter. Answer `200 {"obligations": [{id, member_id, kind, title, expected_paise, due_from,
+due_by, counterparty, matcher, status, escalation, opened_by, created_at, closed_at, matches:
+[{entry_id, score, matched_by, created_at}]}]}`.
+
+`POST /obligations`: the member opens one by hand, for themselves.
+
+```json
+{"kind": "refund", "counterparty": "Acme Stores", "expected_paise": 50000, "due_from": "2026-11-02",
+ "due_by": "2026-11-09", "registry_id": 12, "reference": "ABC1234567", "context_id": null, "client_ref": "r1"}
+```
+
+`kind` is `refund`, `reimbursement` or `return_window` (which needs `due_by`); `title` or
+`counterparty` is required; `registry_id` (an account the member can see) and `context_id` are
+optional; `client_ref` makes a retried request return the same obligation. `201 {"id", "new": true}`,
+or `200` with `new: false` for a retry.
+
+`POST /obligations/{id}/close` `{"entry_id": 345}`: settles it by hand with a ledger entry the member
+can see (`matched_by: user`). A subscription records the charge and rolls to its next period instead of
+closing. `404` for an obligation or entry the member can't see (or, for one assigned to nobody, a
+member who isn't the admin), `409` when the obligation is no longer open or the entry already settles
+another obligation.
+
+`POST /obligations/{id}/cancel`: the money is no longer expected. Same checks; `409` when not open.
+
+The `matcher` JSON (all fields optional): `direction` (`credit`: money arrived; `debit`: it left),
+`registry_id` (only entries on that account; else any account the obligation's member owns, manages or
+uses), `counterparty_words`, `merchant_key` and `reference` (text evidence: when any is given the entry
+must share some), `amount_tolerance_pct` (a different amount within this percentage still matches when
+the text agrees; subscriptions use 25 and report the price change), `open_ended` (any date after the
+window opens counts: refunds and reimbursements arrive late), `window_days` (slack around the window,
+default 3), `recurrence` (`monthly` | `yearly`), `mode: "sum"` (card bills: payments add up) and
+`minimum_paise` (a card bill's minimum due). Without text evidence a `registry_id` and the amount are
+needed; a bare amount never settles anything.
+
+What opens them on its own:
+
+- a captured SMS or notification saying a payment failed or was declined after money left the account
+  (refund due in 7 days), or that a refund was initiated (7 working days); a second message about the
+  same refund updates it rather than opening another;
+- an e-mandate, UPI AutoPay or standing-instruction message (subscription; next charge on the date it
+  gives, else a period later), and three or more similar debits to one merchant a month (or a year)
+  apart (subscription);
+- an imported card statement that states its due date or total due (card bill, for the card's manager).
+
+Escalations arrive in `GET /inbox`:
+
+| kind | when | payload |
+| --- | --- | --- |
+| `card_bill_due` | 5 days and 1 day before the due date, overdue, and when a payment covers only the minimum | `{obligation_id, stage: 5d\|1d\|overdue\|minimum_only, due_by, total_due_paise, minimum_due_paise, paid_paise, ...}` |
+| `subscription_alert` | a charge not seen 5 days after its date, or charged at a price more than 2% off | `{obligation_id, alert: missed\|price_change, expected_on \| old_paise, new_paise, ...}` |
+| `refund_overdue` | the day after the due date | `{obligation_id, counterparty, expected_paise, due_by, reference, follow_up: {subject, body, steps}}` |
+| `reimbursement_followup` | weekly once due (a week after opening when no due date) | `{obligation_id, counterparty, expected_paise, due_by, follow_up}` |
+
+`follow_up` is a drafted email (not sent) and what to do if it gets no answer: the merchant, then a
+bank dispute or chargeback, then for UPI the in-app complaint, the bank's grievance officer and the RBI
+Ombudsman.

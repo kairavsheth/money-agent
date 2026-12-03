@@ -23,6 +23,7 @@ import (
 	"github.com/kairavsheth/money-agent/backend/ingest/email"
 	"github.com/kairavsheth/money-agent/backend/invest"
 	"github.com/kairavsheth/money-agent/backend/ledger"
+	"github.com/kairavsheth/money-agent/backend/oblig"
 	"github.com/kairavsheth/money-agent/backend/parsers"
 	"github.com/kairavsheth/money-agent/backend/settle"
 	"github.com/kairavsheth/money-agent/backend/splitwise"
@@ -48,6 +49,7 @@ const (
 	pricesAtIST   = "23:30"
 	KindPeople    = "people"
 	KindSWMatch   = "splitwise_match"
+	KindOblig     = "obligations"
 	digestAtIST   = "21:00"
 	ladderAtIST   = "02:00"
 	pollEvery     = 15 * time.Minute
@@ -125,6 +127,10 @@ func (r *Runner) ensureJobs(ctx context.Context) error {
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO job (kind, household_id, scope)
 			SELECT $1, h.id, '' FROM household h ON CONFLICT DO NOTHING`, KindPeople); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO job (kind, household_id, scope)
+			SELECT $1, h.id, '' FROM household h ON CONFLICT DO NOTHING`, KindOblig); err != nil {
 			return err
 		}
 		for _, k := range []string{KindDigest, KindLadder, KindTax} {
@@ -359,6 +365,15 @@ func (r *Runner) runOne(ctx context.Context, c *claimed) (any, error) {
 			return
 		})
 		return map[string]any{"transfers_paired": paired, "entries_attributed": attributed, "settle_ups": suggested}, err
+
+	case KindOblig:
+		// Subscriptions detected, entries matched, card bills opened, then escalations.
+		var res oblig.RunResult
+		err := db.InTx(ctx, r.Sys, func(tx pgx.Tx) (err error) {
+			res, err = oblig.Run(ctx, tx, *c.hh, r.now())
+			return
+		})
+		return res, err
 
 	case KindParse:
 		return parsers.Fallback(ctx, r.Sys, *c.hh, r.LLM, r.now(), parseBatch)
