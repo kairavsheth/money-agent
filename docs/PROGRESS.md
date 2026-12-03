@@ -156,3 +156,31 @@ Exit check: at least 60% auto-posted with under 2% edited.
 - The LLM itself: wired once the model router lands (until then unparsed events wait for templates).
 - Phone side of templates and auto-post notifications (Android thread).
 - Statement-side template failures (a captured amount a statement contradicts) don't count yet.
+
+### Model router (built)
+
+- Model router (`backend/router`, migration 010, `docs/router.md`): `models.yaml` registry and
+  `tasks.yaml` profiles (embedded in the binary, checked strictly at startup); selection by capability,
+  context fit, quota, rate limiting, circuit breaker and monthly provider budget; promoted models
+  cheapest first, then the task's listed order; fixed assignments for tax-rule extraction (Sonnet) and
+  checking (gpt-oss-120b). Every output is validated against its JSON schema, every extracted amount,
+  date and reference must appear in the input, and confidence must clear the task threshold; failures
+  step up to the next model. A money task with no valid answer opens a `model_ask` inbox item and
+  returns an error: nothing is guessed. Every attempt is logged to `model_call` with tokens, list
+  cost (integer nano-USD), latency and outcome. Confirmed and edited answers go to `labelled_example`
+  and score every call about the same subject; `model_eval` keeps rolling accuracy and calibration
+  (Brier). 5% shadow calls run from `/tick`; promotion after 200 examples at or above the floor
+  (automatic for context/text, owner approval for money), demotion below the floor. Workers AI and
+  Anthropic clients, enabled by their keys; tests use fake providers.
+- SMS fallback through the router: `router.SMSParser` implements `parsers.LLM` on the `sms_parse` task
+  (Qwen3, then Haiku), wired into `/tick` when a provider key is set. Values come back as printed and are
+  literal-checked; the amount becomes paise in code. `router.SMSLabel` builds the label for `Record`.
+
+### Model router: not yet
+
+- Calling `Record` when a member confirms or edits a model-parsed proposal (the answers flow), so models
+  are scored on real confirmations.
+- Live smoke test of both providers once keys exist: Workers AI's `response_format` json_schema on
+  Qwen3 and gpt-oss, and Claude structured outputs, are tested only against canned responses.
+- Tool-use (multi-turn) calls for the agent loop; `Run` is single-shot structured output.
+- Jev: no provider client yet; add it to `models.yaml` as a candidate when one exists.

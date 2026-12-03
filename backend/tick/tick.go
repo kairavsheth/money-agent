@@ -33,6 +33,7 @@ const (
 	KindSplitwise = "splitwise_poll"
 	KindBooks     = "books_check"
 	KindBackup    = "backup"
+	KindShadow    = "model_shadow"
 	KindEmail     = "email_intake"
 	KindHeartbeat = "heartbeat_watch"
 	KindDigest    = "evening_digest"
@@ -44,6 +45,7 @@ const (
 	pollEvery     = 15 * time.Minute
 	lease         = 10 * time.Minute
 	defaultBudget = 4 * time.Minute
+	shadowBudget  = time.Minute
 	booksAtIST    = "02:30"
 	parseBatch    = 50
 	backupAtIST   = "03:00"
@@ -61,6 +63,9 @@ type Runner struct {
 	Email     *email.Intake // nil: no email intake job
 	Now       func() time.Time
 	Budget    time.Duration
+	// Shadows runs the model router's queued shadow calls until the deadline (router.RunShadows).
+	// Nil: no shadow job is scheduled.
+	Shadows func(ctx context.Context, deadline time.Time) (any, error)
 }
 
 // JobResult is one job's outcome in the /tick response.
@@ -121,8 +126,8 @@ func (r *Runner) ensureJobs(ctx context.Context) error {
 			SELECT $1, c.household_id, 'member:' || c.member_id FROM splitwise_connection c ON CONFLICT DO NOTHING`, KindSplitwise); err != nil {
 			return err
 		}
-		for _, kind := range []string{KindBackup, KindEmail} {
-			if kind == KindEmail && r.Email == nil {
+		for _, kind := range []string{KindBackup, KindEmail, KindShadow} {
+			if (kind == KindEmail && r.Email == nil) || (kind == KindShadow && r.Shadows == nil) {
 				continue
 			}
 			if _, err := tx.Exec(ctx, `INSERT INTO job (kind, household_id, scope) SELECT $1, NULL, ''
@@ -206,6 +211,13 @@ func (r *Runner) Run(ctx context.Context) ([]JobResult, error) {
 
 func (r *Runner) runOne(ctx context.Context, c *claimed) (any, error) {
 	switch c.kind {
+	case KindShadow:
+		if r.Shadows == nil {
+			return "not configured", nil
+		}
+		// A share of the tick, so shadow calls never crowd out the jobs people wait on.
+		return r.Shadows(ctx, time.Now().Add(shadowBudget))
+
 	case KindSplitwise:
 		var memberID int64
 		if _, err := fmt.Sscanf(c.scope, "member:%d", &memberID); err != nil {
