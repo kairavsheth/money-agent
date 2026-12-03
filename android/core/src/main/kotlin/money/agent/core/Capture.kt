@@ -1,6 +1,7 @@
 package money.agent.core
 
 import money.agent.core.templates.SenderIds
+import money.agent.core.templates.ServedTemplateSet
 import money.agent.core.templates.TemplateRegistry
 import java.time.OffsetDateTime
 import java.time.format.DateTimeFormatter
@@ -14,6 +15,9 @@ data class Captured(val event: CaptureEvent, val rawText: String, val receivedAt
  * ignored and never stored.
  */
 class CapturePolicy(private val registry: TemplateRegistry = TemplateRegistry.DEFAULT) {
+    /** The backend's learned templates (GET /templates), tried when no bundled template matches. */
+    @Volatile var served: ServedTemplateSet = ServedTemplateSet.EMPTY
+
     private val money = Regex("""(?:rs\.?|inr|₹)\s*\d""", RegexOption.IGNORE_CASE)
     private val txnWord = Regex(
         """\b(debited|credited|spent|paid|sent|received|withdrawn|deposited|txn|transaction|purchase|refund(?:ed)?|transferred|charged|auto-?debit|mandate)\b""",
@@ -48,12 +52,13 @@ class CapturePolicy(private val registry: TemplateRegistry = TemplateRegistry.DE
         clientId: String,
     ): Captured? {
         if (!shouldCapture(source, sender, text)) return null
-        val parsed = registry.parse(source, sender, text, receivedAt)
+        val redacted = Redactor.redact(text)
+        val parsed = registry.parse(source, sender, text, receivedAt) ?: served.parse(sender, redacted)
         val event = CaptureEvent(
             clientId = clientId,
             source = source,
             sender = sender.trim(),
-            textRedacted = Redactor.redact(text),
+            textRedacted = redacted,
             receivedAt = receivedAt.format(DateTimeFormatter.ISO_OFFSET_DATE_TIME),
             placeId = null,
             parsed = parsed,

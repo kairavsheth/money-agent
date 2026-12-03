@@ -63,6 +63,7 @@ func Runner(e Env, sys, app *pgxpool.Pool, log *slog.Logger) *tick.Runner {
 	r := &tick.Runner{
 		Sys: sys, App: app, Store: storage.FromEnv(), Checker: books.Checker{Command: cmd},
 		SysDSN: e.DatabaseURL, Splitwise: tick.SplitwiseFromEnv(os.Getenv("SPLITWISE_BASE_URL")),
+		AMFIURL: amfiURL(),
 	}
 	if rt, err := router.FromEnv(os.Getenv, sys, log); err != nil {
 		log.Error("model router not configured", "err", err)
@@ -125,3 +126,9 @@ func Email(sys, app *pgxpool.Pool, store storage.Store, secretsKey []byte, log *
 
 // Docling reads DOCLING_URL (see statement.DoclingFromEnv).
 func Docling() *statement.Docling { return statement.DoclingFromEnv(os.Getenv) }
+
+// amfiURL is where fund NAVs come from each night. The job is off unless AMFI_NAV_URL names a URL
+// (AMFI's public file is invest.AMFIURL): a new network destination needs the owner's approval.
+func amfiURL() string {
+	return os.Getenv("AMFI_NAV_URL")
+}

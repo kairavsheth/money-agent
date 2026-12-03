@@ -35,6 +35,21 @@ debit within 5 seconds.
    batches are at most 200; a 400 is bisected so one bad event can't block the queue.
    `HeartbeatWorker` posts `/heartbeat` every 6 hours.
 
+Later stages on the phone:
+
+- **P2.** A result with `auto_posted` gets a silent "Filed as …" notification with only Change. The
+  backend's learned templates (`GET /templates`, refreshed daily and at registration) are tried after
+  the bundled ones, on the redacted text exactly as the server does. Without FCM, each sync pulls
+  `GET /proposals` and nudges silently, once, about questions this phone hasn't asked yet (an unparsed
+  alert the server read later), at most 5 per sync.
+- **P3.** `who_made` nudges carry one button per member (from `GET /members`, cached for a day; more
+  than three members puts the rest behind "Someone else"). The details form has a "For" row (me,
+  family, shared, or another member) sent as `spent_for`. The People tab shows balances, inbox items,
+  settle-ups with a Pay button, and contacts: a picked contact's number is hashed on the phone
+  (`+91` and 10 digits for Indian numbers) and only the hash is sent. Pay builds the same
+  `upi://pay` link as the backend's `upi.Link` and opens the system chooser; if the UPI app refuses
+  the amount, "Open without amount" copies it to the clipboard and opens the link without one.
+
 Quiet hours (default 22:30 to 07:00, set on the Setup tab) turn the heads-up into a silent notification.
 
 ## Templates
@@ -76,7 +91,8 @@ Backups and device transfer are disabled: the database key lives in this phone's
 `E2eTest` runs the phone's client against a real backend with a P-256 key signing exactly as the
 Keystore does: register, events (parsed, unparsed), resend of the same `client_id`s, the same payment
 from a notification (duplicate), proposals, categories, change and reject answers, a second answer
-(409), heartbeat, and a forged signature (401). It is skipped unless both variables are set:
+(409), heartbeat, served templates, members, balances, inbox, a contact round trip with its UPI
+link, a `spent_for: family` answer, and a forged signature (401). It is skipped unless both variables are set:
 
 ```
 MONEY_E2E_URL=http://localhost:8080 MONEY_E2E_INVITE=XXXX-XXXX-XXXX-XXXX ./gradlew :core:test --tests '*E2eTest*'
@@ -86,7 +102,7 @@ MONEY_E2E_URL=http://localhost:8080 MONEY_E2E_INVITE=XXXX-XXXX-XXXX-XXXX ./gradl
 
 - FCM (needs a Firebase project and the Firebase SDK; the phone pulls instead: sync on every capture,
   every 15 minutes, and the To answer tab).
-- Templates served by the backend (`GET /templates`, P2), and the `auto_posted` silent notification (P2).
-- Place clusters (`place_id` is always null until P4), dictation, people and UPI pay (P3/P4).
+- Place clusters (`place_id` is always null until P4), dictation (P4).
+- Recording a settle-up in Splitwise after the debit arrives.
 - Past-SMS scan to propose registry entries; the account-registry prompt on the phone.
 - Release signing with a private key: release builds are signed with the CI debug key for sideloading.
