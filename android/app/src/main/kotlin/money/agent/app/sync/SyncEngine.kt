@@ -1,0 +1,153 @@
+package money.agent.app.sync
+
+import android.util.Log
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import money.agent.app.data.AnswerDao
+import money.agent.app.data.AnswerRow
+import money.agent.app.data.CaptureDao
+import money.agent.app.data.CaptureRow
+import money.agent.app.data.Settings
+import money.agent.app.nudge.Nudger
+import money.agent.app.security.DeviceKey
+import money.agent.core.CaptureEvent
+import money.agent.core.Source
+import money.agent.core.api.Answer
+import money.agent.core.api.ApiClient
+import money.agent.core.api.ApiException
+import money.agent.core.api.ApiJson
+import money.agent.core.api.EventResult
+import money.agent.core.ParsedTxn
+import java.io.IOException
+import javax.inject.Inject
+import javax.inject.Singleton
+
+/**
+ * Moves the local queue to the backend: captured events to POST /events, then answers to
+ * POST /answers. One run at a time per process; both the capture path (for the 5-second nudge) and
+ * SyncWorker (for everything that missed it) call [sync].
+ */
+@Singleton
+class SyncEngine @Inject constructor(
+    private val settings: Settings,
+    private val captures: CaptureDao,
+    private val answers: AnswerDao,
+    private val nudger: Nudger,
+) {
+    enum class Outcome { DONE, RETRY, AUTH_FAILED, NOT_REGISTERED }
+
+    private val mutex = Mutex()
+
+    fun api(): ApiClient? {
+        val reg = settings.registration.value ?: return null
+        return ApiClient(reg.serverUrl).apply { credentials = ApiClient.Credentials(reg.deviceId, DeviceKey.signer) }
+    }
+
+    suspend fun sync(): Outcome = mutex.withLock {
+        val api = api() ?: return Outcome.NOT_REGISTERED
+        val outcome = try {
+            sendEvents(api)
+            sendAnswers(api)
+            settings.lastSyncError = null
+            Outcome.DONE
+        } catch (e: ApiException) {
+            settings.lastSyncError = e.message
+            if (e.unauthorized) { settings.authFailed = true; Outcome.AUTH_FAILED } else Outcome.RETRY
+        } catch (e: IOException) {
+            settings.lastSyncError = e.message ?: e.javaClass.simpleName
+            Outcome.RETRY
+        }
+        if (outcome == Outcome.DONE) settings.lastSyncMillis = System.currentTimeMillis()
+        outcome
+    }
+
+    private suspend fun sendEvents(api: ApiClient) {
+        while (true) {
+            val batch = captures.pending(ApiClient.MAX_BATCH)
+            if (batch.isEmpty()) return
+            postBatch(api, batch)
+        }
+    }
+
+    /**
+     * Sends a batch. A 400 refuses the whole batch without saying which event was bad, so the batch
+     * is split in halves until the bad event is alone; it is then marked refused (kept, shown on the
+     * home screen, never retried) so it can't block the queue.
+     */
+    private suspend fun postBatch(api: ApiClient, batch: List<CaptureRow>) {
+        val results = try {
+            api.postEvents(batch.map(::toEvent))
+        } catch (e: ApiException) {
+            if (e.retryable || e.unauthorized || e.status !in 400..499) {
+                captures.markAttempt(batch.map { it.id }, e.message ?: "HTTP ${e.status}")
+                throw e
+            }
+            if (batch.size == 1) {
+                captures.markRefused(batch[0].id, e.message ?: "HTTP ${e.status}")
+                return
+            }
+            val mid = batch.size / 2
+            postBatch(api, batch.subList(0, mid))
+            postBatch(api, batch.subList(mid, batch.size))
+            return
+        }
+        val byClient = results.results.associateBy { it.clientId }
+        for (row in batch) {
+            val r = byClient[row.clientId] ?: continue // not answered: stays pending, retried next run
+            captures.markSent(row.clientId, r.status, r.proposalId, r.nudgeId, r.suggested, r.message)
+            captures.byId(row.id)?.let { nudger.onSynced(it, r) }
+        }
+    }
+
+    private suspend fun sendAnswers(api: ApiClient) {
+        for (a in answers.pending()) {
+            val proposalId = a.proposalId ?: a.captureClientId?.let { resolveProposal(it) }
+            if (proposalId == null) {
+                // Still waiting for the event to reach the backend, or it never became a proposal.
+                val cap = a.captureClientId?.let { captures.byClientId(it) }
+                if (cap != null && cap.state != CaptureRow.STATE_PENDING) {
+                    answers.setState(a.id, AnswerRow.STATE_DROPPED, "no proposal (${cap.resultStatus ?: cap.state})")
+                }
+                continue
+            }
+            try {
+                api.answer(Answer(proposalId, a.action, a.category, a.note))
+                answers.setState(a.id, AnswerRow.STATE_SENT, null)
+            } catch (e: ApiException) {
+                when {
+                    e.conflict -> answers.setState(a.id, AnswerRow.STATE_DROPPED, "already answered")
+                    e.retryable || e.unauthorized -> throw e
+                    else -> answers.setState(a.id, AnswerRow.STATE_DROPPED, e.message)
+                }
+            }
+        }
+    }
+
+    /** The proposal a capture became; for a duplicate, the original payment's proposal. */
+    private suspend fun resolveProposal(clientId: String): Long? {
+        val c = captures.byClientId(clientId) ?: return null
+        return when (c.resultStatus) {
+            EventResult.NEW, EventResult.DUPLICATE -> c.proposalId
+            null -> c.duplicateOf?.let { resolveProposal(it) } // an earlier capture may have synced
+            else -> null
+        }
+    }
+
+    companion object {
+        private const val TAG = "SyncEngine"
+
+        fun toEvent(row: CaptureRow) = CaptureEvent(
+            clientId = row.clientId,
+            source = if (row.source == "sms") Source.SMS else Source.NOTIFICATION,
+            sender = row.sender,
+            textRedacted = row.textRedacted,
+            receivedAt = row.receivedAt,
+            placeId = null,
+            parsed = row.parsedJson?.let {
+                runCatching { ApiJson.decodeFromString(ParsedTxn.serializer(), it) }
+                    .onFailure { e -> Log.w(TAG, "bad parsed json for ${row.clientId}", e) }
+                    .getOrNull()
+            },
+        )
+    }
+}

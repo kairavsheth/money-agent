@@ -51,5 +51,102 @@ object BankTemplates {
         ),
     )
 
-    val all: List<SenderTemplate> get() = hdfc
+
+    /** Like [LAST4] but also accepts the 3-digit masks some banks print ("XX123"); then no last4 is kept. */
+    private const val ACC = """(?:[x*]+\s?)?(?<last4>\d{3,})"""
+
+    private val ICICI = setOf("ICICIB", "ICICIT")
+
+    val icici = listOf(
+        // ICICI Bank Acct XX1234 debited for Rs 250.00 on 02-Dec-26; BLUE TOKAI COFFEE credited. UPI:433512345678. Call 18002662 for dispute or SMS BLOCK 1234 to 9215676766.
+        SenderTemplate(
+            id = "icici.upi.debit.v1", source = SMS, senders = ICICI, direction = DEBIT, accountKind = BANK,
+            pattern = """acc?t\s+$ACC\s+debited\s+(?:for|with)\s+$AMT\s+on\s+$DATE;\s*(?<party>[^;\n]+?)\s+credited\.\s*upi:\s*(?<ref>\d{6,})""",
+        ),
+        // INR 1,499.00 spent using ICICI Bank Card XX4006 on 02-Dec-26 on FLIPKART INTERNET. Avl Limit: INR 98,501.00. If not you, call 18002662.
+        SenderTemplate(
+            id = "icici.card.debit.v1", source = SMS, senders = ICICI, direction = DEBIT, accountKind = CARD,
+            pattern = """$AMT\s+spent\s+using\s+icici\s+bank\s+card\s+$LAST4\s+on\s+$DATE\s+on\s+(?<party>[^\n]+?)\.(?:\s|$)""",
+        ),
+        // ICICI Bank Acct XX1234 is credited with Rs 5,000.00 on 02-Dec-26 from RAVI KUMAR. UPI:433512345678-ICICI Bank.
+        SenderTemplate(
+            id = "icici.credit.v1", source = SMS, senders = ICICI, direction = CREDIT, accountKind = BANK,
+            pattern = """acc?t\s+$ACC\s+(?:is\s+)?credited\s+with\s+$AMT\s+on\s+$DATE[;,]?\s+(?:from\s+)?(?<party>[^.\n]+?)\.\s*(?:upi|imps|neft)[:\s]\s*(?<ref>\d{6,})""",
+        ),
+    )
+
+    /** SBI prints some amounts bare ("debited by 120.0"); an optional Rs is accepted. */
+    private const val SBI_AMT = """(?:rs\.?\s?)?(?<amount>\d[\d,]*(?:\.\d{1,2})?)"""
+
+    private val SBI = setOf("SBIUPI", "SBIINB", "SBIPSG", "ATMSBI", "CBSSBI")
+
+    val sbi = listOf(
+        // Dear UPI user A/C X1234 debited by 120.0 on date 02Dec26 trf to SHOP NAME Refno 433512345678. If not u? call 1800111109. -SBI
+        SenderTemplate(
+            id = "sbi.upi.debit.v1", source = SMS, senders = SBI, direction = DEBIT, accountKind = BANK,
+            pattern = """a/c\s+$LAST4\s+debited\s+by\s+$SBI_AMT\s+on\s+date\s+$DATE\s+trf\s+to\s+(?<party>.+?)\s+ref\s?no\.?\s*(?<ref>\d{6,})""",
+        ),
+        // Dear UPI user A/C X1234 credited by Rs 500.0 on date 02Dec26 trf from RAVI KUMAR Refno 433512345678. -SBI
+        SenderTemplate(
+            id = "sbi.upi.credit.v1", source = SMS, senders = SBI, direction = CREDIT, accountKind = BANK,
+            pattern = """a/c\s+$LAST4\s+credited\s+by\s+$SBI_AMT\s+on\s+date\s+$DATE\s+trf\s+from\s+(?<party>.+?)\s+ref\s?no\.?\s*(?<ref>\d{6,})""",
+        ),
+        // Dear Customer, Rs 2000.00 withdrawn from A/c X1234 at ATM KORAMANGALA on 02Dec26 12:03:10. Avl Bal Rs 8,000.50. -SBI
+        SenderTemplate(
+            id = "sbi.atm.debit.v1", source = SMS, senders = SBI, direction = DEBIT, accountKind = BANK,
+            pattern = """$AMT\s+withdrawn\s+from\s+a/c\s+$LAST4\s+at\s+(?<party>.+?)\s+on\s+$DATE\s+$TIME""",
+        ),
+    )
+
+    private val AXIS = setOf("AXISBK", "AXISBN")
+
+    val axis = listOf(
+        // INR 300.00 debited
+        // A/c no. XX5678
+        // 02-12-26, 12:03:22
+        // UPI/P2M/433512345678/BLUE TOKAI
+        // Not you? SMS BLOCKUPI Cust ID to 919951860002
+        SenderTemplate(
+            id = "axis.upi.debit.v1", source = SMS, senders = AXIS, direction = DEBIT, accountKind = BANK,
+            pattern = """$AMT\s+debited\s+a/c\s+no\.?\s+$LAST4\s+$DATE,\s*$TIME\s+upi/p2[ma]/(?<ref>\d{6,})/(?<party>[^\n]+)""",
+        ),
+        // Spent
+        // Card no. XX4321
+        // INR 1,499.00
+        // 02-12-26 12:03:22
+        // AMAZON PAY INDIA
+        // Avl Lmt INR 90,000.00
+        SenderTemplate(
+            id = "axis.card.debit.v1", source = SMS, senders = AXIS, direction = DEBIT, accountKind = CARD,
+            pattern = """spent\s+card\s+no\.?\s+$LAST4\s+$AMT\s+$DATE\s+$TIME\s+(?<party>[^\n]+)""",
+        ),
+        // INR 5,000.00 credited
+        // A/c no. XX5678
+        // 02-12-26, 12:03:22
+        // UPI/P2A/433512345678/RAVI KUMAR
+        // Axis Bank
+        SenderTemplate(
+            id = "axis.upi.credit.v1", source = SMS, senders = AXIS, direction = CREDIT, accountKind = BANK,
+            pattern = """$AMT\s+credited\s+a/c\s+no\.?\s+$LAST4\s+$DATE,\s*$TIME\s+upi/p2[ma]/(?<ref>\d{6,})/(?<party>[^\n]+)""",
+        ),
+    )
+
+    private val KOTAK = setOf("KOTAKB", "KMBANK")
+
+    private const val VPA = """(?<vpa>[\w.\-]+@[\w.\-]+)"""
+
+    val kotak = listOf(
+        // Sent Rs.85.00 from Kotak Bank AC X9012 to merchant@ybl on 02-12-26.UPI Ref 433512345678. Not you, https://kotak.com/KBANKT/Fraud
+        SenderTemplate(
+            id = "kotak.upi.debit.v1", source = SMS, senders = KOTAK, direction = DEBIT, accountKind = BANK,
+            pattern = """sent\s+$AMT\s+from\s+kotak\s+bank\s+a/?c\s+$LAST4\s+to\s+$VPA\s+on\s+$DATE\.?\s*upi\s+ref\s+(?<ref>\d{6,})""",
+        ),
+        // Received Rs.200.00 in your Kotak Bank AC X9012 from ravi@okaxis on 02-12-26.UPI Ref 433512345678.
+        SenderTemplate(
+            id = "kotak.upi.credit.v1", source = SMS, senders = KOTAK, direction = CREDIT, accountKind = BANK,
+            pattern = """received\s+$AMT\s+in\s+your\s+kotak\s+bank\s+a/?c\s+$LAST4\s+from\s+$VPA\s+on\s+$DATE\.?\s*upi\s+ref\s+(?<ref>\d{6,})""",
+        ),
+    )
+
+    val all: List<SenderTemplate> get() = hdfc + icici + sbi + axis + kotak
 }

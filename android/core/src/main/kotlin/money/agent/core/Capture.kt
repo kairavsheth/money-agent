@@ -25,17 +25,20 @@ class CapturePolicy(private val registry: TemplateRegistry = TemplateRegistry.DE
         if (text.isBlank()) return false
         if (otpOnly.containsMatchIn(text)) return false // an OTP is not a transaction, and must not be stored
         return when (source) {
-            // Only apps we have templates for: a chat app's notification may mention money and is private.
-            Source.NOTIFICATION -> registry.knowsSender(source, sender)
+            // Only apps we have templates for (a chat app's notification may mention money and is
+            // private), and only what reads like a transaction: payment apps also push offers.
+            Source.NOTIFICATION -> registry.knowsSender(source, sender) && looksLikeTxn(text)
             Source.SMS -> when {
                 SenderIds.isPersonal(sender) -> false
                 registry.knowsSender(source, sender) -> true
                 // An unknown business header (a bank we have no template for yet) that reads like a
                 // transaction: captured unparsed so the backend's fallback can read it.
-                else -> money.containsMatchIn(text) && txnWord.containsMatchIn(text)
+                else -> looksLikeTxn(text)
             }
         }
     }
+
+    private fun looksLikeTxn(text: String) = money.containsMatchIn(text) && txnWord.containsMatchIn(text)
 
     fun capture(
         source: Source,
