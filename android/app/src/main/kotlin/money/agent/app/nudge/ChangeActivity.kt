@@ -29,14 +29,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.lifecycleScope
 import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import money.agent.app.data.CaptureDao
 import money.agent.app.data.CaptureRow
 import money.agent.app.data.Settings
+import money.agent.app.di.AppScope
 import money.agent.app.sync.SyncEngine
 import money.agent.core.Direction
 import money.agent.core.Money
@@ -52,6 +53,7 @@ class ChangeActivity : ComponentActivity() {
     @Inject lateinit var settings: Settings
     @Inject lateinit var engine: SyncEngine
     @Inject lateinit var answers: AnswerQueue
+    @Inject @AppScope lateinit var appScope: CoroutineScope
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -83,7 +85,8 @@ class ChangeActivity : ComponentActivity() {
 
     private fun save(row: CaptureRow, action: String, category: String?, note: String) {
         val app = applicationContext
-        lifecycleScope.launch(Dispatchers.IO) {
+        // The app scope, not the activity's: finish() below would cancel the activity's scope.
+        appScope.launch {
             answers.submit(app, row.id, row.proposalId, action, category, note)
         }
         finish()
