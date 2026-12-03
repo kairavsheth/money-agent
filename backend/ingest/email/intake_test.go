@@ -1,0 +1,331 @@
+package email
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/kairavsheth/money-agent/backend/db"
+	"github.com/kairavsheth/money-agent/backend/household"
+	"github.com/kairavsheth/money-agent/backend/ingest"
+	"github.com/kairavsheth/money-agent/backend/ingest/statement"
+	"github.com/kairavsheth/money-agent/backend/secrets"
+	"github.com/kairavsheth/money-agent/backend/storage"
+	"github.com/kairavsheth/money-agent/backend/testdb"
+)
+
+type world struct {
+	t           *testing.T
+	d           *testdb.DB
+	in          *Intake
+	store       storage.Local
+	hh, dad, me int64
+	bank, card  household.Account
+}
+
+func str(s string) *string { return &s }
+
+func farFuture() time.Time { return time.Now().Add(time.Hour) }
+
+func setup(t *testing.T, withSecrets bool) *world {
+	d := testdb.New(t)
+	ctx := context.Background()
+	w := &world{t: t, d: d, store: storage.Local{Dir: t.TempDir()}}
+	w.must(db.InTx(ctx, d.Sys, func(tx pgx.Tx) (err error) {
+		if w.hh, w.dad, err = household.Create(ctx, tx, "Sheth", "Dad"); err != nil {
+			return err
+		}
+		code, err := household.CreateInvite(ctx, tx, w.hh, &w.dad, household.InviteRequest{DisplayName: "Kairav"})
+		if err != nil {
+			return err
+		}
+		pub := make([]byte, 32)
+		rand.Read(pub)
+		dev, err := household.RegisterDevice(ctx, tx, code, pub, "phone", nil)
+		w.me = dev.MemberID
+		if err != nil {
+			return err
+		}
+		if err := AddRoute(ctx, tx, w.me, " Kairav@Mail.Example.in "); err != nil {
+			return err
+		}
+		return AddRoute(ctx, tx, w.dad, "dad@mail.example.in")
+	}))
+	w.in = &Intake{Sys: d.Sys, App: d.App, Store: w.store}
+	if withSecrets {
+		key := bytes.Repeat([]byte{7}, 32)
+		w.in.SecretsKey = key
+		w.must(secrets.Save(ctx, d.Sys, key, w.me, secrets.Identity{LegalName: "Kairav Test", DOB: "1999-01-01", PAN: "ZZZZZ9999Z"}))
+		w.must(secrets.Save(ctx, d.Sys, key, w.dad, secrets.Identity{LegalName: "Dad Test", DOB: "1990-01-01"}))
+	}
+	return w
+}
+
+func (w *world) must(err error) {
+	w.t.Helper()
+	if err != nil {
+		w.t.Fatal(err)
+	}
+}
+
+func (w *world) accounts(bank, card bool) {
+	ctx := context.Background()
+	w.must(db.AsMember(ctx, w.d.App, w.hh, w.me, func(tx pgx.Tx) (err error) {
+		if bank {
+			if w.bank, err = household.CreateAccount(ctx, tx, w.hh, w.me, household.Account{Kind: "bank", Institution: "Synthetic Bank", Last4: str("2210")}); err != nil {
+				return err
+			}
+		}
+		if card {
+			w.card, err = household.CreateAccount(ctx, tx, w.hh, w.me, household.Account{Kind: "card", Institution: "Synthetic Card", Last4: str("4417")})
+		}
+		return
+	}))
+}
+
+func (w *world) receive(to string, raw []byte) Result {
+	w.t.Helper()
+	res, err := w.in.Receive(context.Background(), Envelope{From: "kairav@gmail.example", To: to}, raw)
+	w.must(err)
+	return res
+}
+
+func (w *world) count(sql string, args ...any) int {
+	w.t.Helper()
+	var n int
+	w.must(w.d.Sys.QueryRow(context.Background(), sql, args...).Scan(&n))
+	return n
+}
+
+func bankMail(t *testing.T, subject string) []byte {
+	return buildMail("estatement@synthbank.example", subject,
+		textPart("Dear Customer,\r\nPlease find your account statement attached.\r\nThe attachment is password protected. The password is your\r\ndate of birth in DDMMYYYY format.\r\n"),
+		filePart("Statement.pdf", "application/pdf", fixture(t, "bank_nov_locked.pdf")))
+}
+
+func cardMail(t *testing.T) []byte {
+	return buildMail("cards@synthcard.example", "Credit card statement for card ending 4417",
+		htmlPartQP("<p>Your statement is attached. To open it, enter the first four letters of your name in small letters followed by your date of birth as DDMM.</p>"),
+		filePart("CardStatement.pdf", "application/pdf", fixture(t, "card_nov_locked.pdf")))
+}
+
+func TestStatementsImportFromEmail(t *testing.T) {
+	w := setup(t, true)
+	w.accounts(true, true)
+	ctx := context.Background()
+
+	// The bank statement opens with Dad's date of birth: every household member's details are tried.
+	res := w.receive("kairav@mail.example.in", bankMail(t, "Your account statement"))
+	if res.Kind != "statement" || res.Duplicate || len(res.Attachments) != 1 || res.Attachments[0].Status != "imported" {
+		t.Fatalf("bank: %+v", res)
+	}
+	if imp := res.Attachments[0].Import; imp == nil || imp.RowsNew != 6 {
+		t.Fatalf("bank import: %+v", imp)
+	}
+	if n := w.count(`SELECT count(*) FROM raw_event WHERE source = 'email' AND member_id = $1`, w.me); n != 1 {
+		t.Fatalf("email raw events: %d", n)
+	}
+	if _, _, err := w.store.Get(ctx, "mail/raw/"+hexSHA(bankMail(t, "Your account statement"))+".eml"); err != nil {
+		t.Fatalf("raw mail not archived: %v", err)
+	}
+
+	// The same email again (same Message-ID) changes nothing.
+	again := w.receive("kairav@mail.example.in", bankMail(t, "Your account statement"))
+	if !again.Duplicate || again.RawEventID != res.RawEventID || again.Attachments[0].Status != "imported" {
+		t.Fatalf("duplicate: %+v", again)
+	}
+	// The same PDF in a different email is recognised by the importer.
+	other := w.receive("kairav@mail.example.in", bankMail(t, "Reminder: your account statement"))
+	if other.Duplicate || other.Attachments[0].Status != "imported" || !other.Attachments[0].AlreadyImported ||
+		other.Attachments[0].Import.ImportID != res.Attachments[0].Import.ImportID {
+		t.Fatalf("same pdf, new mail: %+v %+v", other, other.Attachments[0].Import)
+	}
+
+	// The card statement opens with "kair" + DDMM, as its HTML-only email says.
+	card := w.receive("kairav@mail.example.in", cardMail(t))
+	if card.Attachments[0].Status != "imported" || card.Attachments[0].Import.RowsNew != 4 {
+		t.Fatalf("card: %+v", card.Attachments)
+	}
+	if n := w.count(`SELECT count(*) FROM inbox_item WHERE kind LIKE 'statement_%'`); n != 0 {
+		t.Fatalf("no inbox items expected, got %d", n)
+	}
+	// Dad cannot see Kairav's emails; Kairav sees his own.
+	for member, want := range map[int64]int{w.dad: 0, w.me: 6} {
+		var n int
+		w.must(db.AsMember(ctx, w.d.App, w.hh, member, func(tx pgx.Tx) error {
+			return tx.QueryRow(ctx, `SELECT (SELECT count(*) FROM email_message) + (SELECT count(*) FROM email_attachment)`).Scan(&n)
+		}))
+		if n != want {
+			t.Fatalf("member %d sees %d email rows, want %d", member, n, want)
+		}
+	}
+}
+
+func TestAlertEmail(t *testing.T) {
+	w := setup(t, false)
+	alert := buildMail("alerts@synthbank.example", "Debit alert for a/c 50100123452210",
+		htmlPartQP(`<p>Rs.1,250.00 debited from a/c 50100123452210 on 01-12-25 to VPA shop@upi.</p><p>Avl Bal Rs 12,345.00. OTP 123456 is not needed.</p>`))
+	res := w.receive("KAIRAV@mail.example.in", alert)
+	if res.Kind != "alert" || len(res.Attachments) != 0 {
+		t.Fatalf("alert: %+v", res)
+	}
+	var body, sender, subject string
+	w.must(w.d.Sys.QueryRow(context.Background(), `SELECT e.body_redacted, e.sender, m.subject FROM raw_event e
+		JOIN email_message m ON m.raw_event_id = e.id WHERE e.id = $1`, res.RawEventID).Scan(&body, &sender, &subject))
+	if sender != "alerts@synthbank.example" || strings.Contains(body, "50100123452210") || strings.Contains(subject, "50100123452210") ||
+		strings.Contains(body, "12,345") || strings.Contains(body, "123456") || !strings.Contains(body, "Rs.1,250.00 debited from a/c XX2210") {
+		t.Fatalf("redaction: %q / %q", subject, body)
+	}
+	if _, err := w.in.Receive(context.Background(), Envelope{To: "stranger@mail.example.in"}, alert); !errors.Is(err, ErrUnknownRecipient) {
+		t.Fatalf("unknown recipient: %v", err)
+	}
+}
+
+func TestLockedThenPassword(t *testing.T) {
+	w := setup(t, false) // no SECRETS_KEY: nothing to build passwords from
+	w.accounts(true, false)
+	res := w.receive("kairav@mail.example.in", bankMail(t, "Your account statement"))
+	a := res.Attachments[0]
+	if a.Status != "locked" {
+		t.Fatalf("locked: %+v", a)
+	}
+	var payload string
+	w.must(w.d.Sys.QueryRow(context.Background(), `SELECT payload::text FROM inbox_item WHERE kind = 'statement_locked' AND member_id = $1 AND status = 'open'`, w.me).Scan(&payload))
+	if !strings.Contains(payload, "DDMMYYYY") {
+		t.Fatalf("payload should carry the hint: %s", payload)
+	}
+	ctx := context.Background()
+	if _, err := w.in.Import(ctx, w.hh, w.dad, a.ID, Options{Password: "01011990"}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("another member may not import it: %v", err)
+	}
+	if r, err := w.in.Import(ctx, w.hh, w.me, a.ID, Options{Password: "wrong"}); err != nil || r.Status != "locked" {
+		t.Fatalf("wrong password: %v %+v", err, r)
+	}
+	r, err := w.in.Import(ctx, w.hh, w.me, a.ID, Options{Password: "01011990"})
+	if err != nil || r.Status != "imported" || r.Import.RowsNew != 6 {
+		t.Fatalf("with password: %v %+v", err, r)
+	}
+	if n := w.count(`SELECT count(*) FROM inbox_item WHERE kind = 'statement_locked' AND status = 'open'`); n != 0 {
+		t.Fatalf("locked item still open: %d", n)
+	}
+}
+
+func TestLockedRetriedWhenDetailsSaved(t *testing.T) {
+	w := setup(t, false)
+	w.accounts(true, false)
+	key := bytes.Repeat([]byte{7}, 32)
+	w.in.SecretsKey = key // configured, but nobody has saved details yet
+	ctx := context.Background()
+	if a := w.receive("kairav@mail.example.in", bankMail(t, "Statement")).Attachments[0]; a.Status != "locked" {
+		t.Fatalf("locked: %+v", a)
+	}
+	if n, err := w.in.ProcessPending(ctx, farFuture()); err != nil || n != 0 {
+		t.Fatalf("nothing to retry yet: %d %v", n, err)
+	}
+	w.must(secrets.Save(ctx, w.d.Sys, key, w.dad, secrets.Identity{DOB: "1990-01-01"}))
+	if n, err := w.in.ProcessPending(ctx, farFuture()); err != nil || n != 1 {
+		t.Fatalf("retry after details saved: %d %v", n, err)
+	}
+	if n := w.count(`SELECT count(*) FROM email_attachment WHERE status = 'imported'`); n != 1 {
+		t.Fatal("not imported after retry")
+	}
+}
+
+func TestUnmatchedThenChosen(t *testing.T) {
+	w := setup(t, true)
+	w.accounts(false, true) // only the card: nothing ends in 2210
+	res := w.receive("kairav@mail.example.in", bankMail(t, "Statement"))
+	a := res.Attachments[0]
+	if a.Status != "unmatched" || !strings.Contains(a.Reason, "2210") {
+		t.Fatalf("unmatched: %+v", a)
+	}
+	if n := w.count(`SELECT count(*) FROM inbox_item WHERE kind = 'statement_unmatched' AND payload->'candidates' @> '[{"last4":"4417"}]'`); n != 1 {
+		t.Fatal("inbox item should offer the visible accounts")
+	}
+	// Choosing an account whose number differs from the statement's is refused, and nothing changes.
+	if _, err := w.in.Import(context.Background(), w.hh, w.me, a.ID, Options{RegistryID: &w.card.ID}); !errors.Is(err, ingest.ErrBadStatement) {
+		t.Fatalf("wrong account chosen: %v", err)
+	}
+	w.accounts(true, false)
+	r, err := w.in.Import(context.Background(), w.hh, w.me, a.ID, Options{RegistryID: &w.bank.ID})
+	if err != nil || r.Status != "imported" {
+		t.Fatalf("chosen: %v %+v", err, r)
+	}
+	res = w.receive("kairav@mail.example.in", cardMail(t))
+	if res.Attachments[0].Status != "imported" {
+		t.Fatalf("card: %+v", res.Attachments[0])
+	}
+}
+
+func TestNonStatementAttachmentIgnored(t *testing.T) {
+	w := setup(t, true)
+	raw := buildMail("orders@shop.example", "Your invoice", textPart("Thanks for shopping"),
+		filePart("invoice.pdf", "application/pdf", []byte("%PDF-1.4\nnot really a pdf")))
+	res := w.receive("kairav@mail.example.in", raw)
+	if res.Kind != "statement" || res.Attachments[0].Status != "ignored" {
+		t.Fatalf("invoice: %+v", res)
+	}
+	if n := w.count(`SELECT count(*) FROM inbox_item`); n != 0 {
+		t.Fatal("an invoice should not ask anyone anything")
+	}
+	raw = buildMail("estatement@synthbank.example", "Your e-statement", textPart("attached"),
+		filePart("estatement.pdf", "application/pdf", []byte("%PDF-1.4\nbroken")))
+	if res := w.receive("kairav@mail.example.in", raw); res.Attachments[0].Status != "unreadable" {
+		t.Fatalf("broken statement: %+v", res)
+	}
+}
+
+func TestDrainPending(t *testing.T) {
+	w := setup(t, true)
+	w.accounts(false, true)
+	ctx := context.Background()
+	w.must(w.store.PutMeta(ctx, "mail/pending/1764720000-abc.eml", cardMail(t),
+		map[string]string{"envelope_from": "kairav@gmail.example", "envelope_to": "kairav@mail.example.in"}))
+	w.must(w.store.PutMeta(ctx, "mail/pending/1764720001-def.eml", cardMail(t),
+		map[string]string{"envelope_from": "x@gmail.example", "envelope_to": "nobody@mail.example.in"}))
+	n, err := w.in.DrainPending(ctx, farFuture())
+	if err != nil || n != 2 {
+		t.Fatalf("drain: %d %v", n, err)
+	}
+	if keys, _ := w.store.List(ctx, "mail/pending/"); len(keys) != 0 {
+		t.Fatalf("left behind: %v", keys)
+	}
+	if n := w.count(`SELECT count(*) FROM email_attachment WHERE status = 'imported'`); n != 1 {
+		t.Fatalf("parked card statement not imported: %d", n)
+	}
+}
+
+func TestDoclingDeferredToTick(t *testing.T) {
+	w := setup(t, true)
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		calls++
+		http.Error(rw, "busy", 500)
+	}))
+	defer srv.Close()
+	w.in.Docling = &statement.Docling{URL: srv.URL}
+	raw := buildMail("estatement@synthbank.example", "Your e-statement", textPart("attached"),
+		filePart("estatement.pdf", "application/pdf", []byte("%PDF-1.4\nbroken")))
+	res := w.receive("kairav@mail.example.in", raw)
+	if res.Attachments[0].Status != "pending" || calls != 0 {
+		t.Fatalf("docling must not run inside the Worker's request: %+v calls=%d", res.Attachments[0], calls)
+	}
+	n, err := w.in.ProcessPending(context.Background(), farFuture())
+	if err != nil || n != 1 {
+		t.Fatalf("tick: %d %v", n, err)
+	}
+	if n := w.count(`SELECT count(*) FROM email_attachment WHERE status = 'unreadable'`); n != 1 {
+		t.Fatal("should be unreadable after docling fails too")
+	}
+	if n := w.count(`SELECT count(*) FROM inbox_item WHERE kind = 'statement_unreadable'`); n != 1 {
+		t.Fatal("member should be told")
+	}
+}
