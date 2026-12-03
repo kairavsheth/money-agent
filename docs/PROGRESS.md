@@ -63,6 +63,42 @@ Exit check: one month of ledger matches the bank statement and Splitwise balance
 Pending: deploy, link Splitwise, import one month of real statements, then record here the
 statement closing balances against ledger balances and the Splitwise friend balances against the ledger.
 
+## P1 Capture and nudge (in progress)
+
+Exit check: 2 weeks with at least 95% of debits captured, no duplicates, redaction tests green.
+
+The owner asked on 2026-12-03 to keep building through P5 without waiting on each exit check, since
+they need real use; each stage records what is still unverified.
+
+### Built (backend)
+
+- Device keys: Android Keystore P-256 (`key_alg: p256`, SHA256withECDSA) as well as Ed25519, so the
+  phone's key never leaves its secure hardware and no crypto library is needed on the phone.
+- `POST /events`: redacted SMS and notification events stored once per device and `client_id`, redacted
+  again on the server. A parsed event becomes a proposal for the registry account it names (last four
+  digits or VPA, preferring an account whose sender IDs include the SMS header) and a `details` nudge
+  for the member. An unknown account opens a registry prompt. Unparsed events are kept for P2's LLM
+  fallback.
+- One payment, one proposal: the same reference, or the same account, amount and direction within 10
+  minutes, from any phone of the household is a duplicate.
+- `POST /answers`: confirm the suggestion, change the category (new categories are created) or reject.
+  Posting is plain code: the account against the category. Merchant memory counts confirmations and
+  resets on an override.
+- Statements and captures post each payment once: a statement line matching a posted capture (same
+  account and amount within three days, reference preferred) is linked (`raw_event_entry`) rather than
+  posted; a capture of a line a statement already posted attaches to that entry and its answer moves
+  it out of Uncategorized.
+- `GET /proposals`, `GET /categories`, `POST /heartbeat` (every 6 hours; capture switched off or 12 quiet
+  hours opens an item through the `heartbeat_watch` job), `POST /devices/fcm`.
+- API contract for the app: `docs/api.md`.
+
+### Not yet
+
+- The Android app (its own thread; integrated through its PR).
+- Cross-phone routing of nudges (P3: the account manager is asked "who made this?").
+- A capture and its statement line can fall on different dates; a running-balance assertion on the
+  earlier date then reports a gap until the next day's balance. Rare (card posting lag); watch for it.
+
 ## P2 Learning (in progress)
 
 Exit check: at least 60% auto-posted with under 2% edited.

@@ -15,6 +15,7 @@ import (
 
 	"github.com/kairavsheth/money-agent/backend/backup"
 	"github.com/kairavsheth/money-agent/backend/books"
+	"github.com/kairavsheth/money-agent/backend/capture"
 	"github.com/kairavsheth/money-agent/backend/db"
 	"github.com/kairavsheth/money-agent/backend/ingest/email"
 	"github.com/kairavsheth/money-agent/backend/ledger"
@@ -29,6 +30,7 @@ const (
 	KindBooks     = "books_check"
 	KindBackup    = "backup"
 	KindEmail     = "email_intake"
+	KindHeartbeat = "heartbeat_watch"
 	pollEvery     = 15 * time.Minute
 	lease         = 10 * time.Minute
 	defaultBudget = 4 * time.Minute
@@ -83,6 +85,10 @@ func (r *Runner) ensureJobs(ctx context.Context) error {
 	return db.InTx(ctx, r.Sys, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `INSERT INTO job (kind, household_id, scope)
 			SELECT $1, h.id, '' FROM household h ON CONFLICT DO NOTHING`, KindBooks); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO job (kind, household_id, scope)
+			SELECT $1, h.id, '' FROM household h ON CONFLICT DO NOTHING`, KindHeartbeat); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO job (kind, household_id, scope)
@@ -253,6 +259,14 @@ func (r *Runner) runOne(ctx context.Context, c *claimed) (any, error) {
 		}
 		done, err := r.Email.ProcessPending(ctx, time.Now().Add(budget/2))
 		return map[string]any{"parked_received": drained, "statements_retried": done}, err
+
+	case KindHeartbeat:
+		var n int
+		err := db.InTx(ctx, r.Sys, func(tx pgx.Tx) (err error) {
+			n, err = capture.CheckHeartbeats(ctx, tx, *c.hh, r.now())
+			return
+		})
+		return map[string]any{"quiet_phones": n}, err
 
 	case KindBackup:
 		if r.BackupKey == nil {

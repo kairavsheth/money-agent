@@ -5,7 +5,9 @@ package auth
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -54,6 +56,41 @@ func Sign(priv ed25519.PrivateKey, r *http.Request, body []byte, now time.Time) 
 
 var ErrUnauthorized = errors.New("unauthorized")
 
+// CheckKey validates a device public key: "ed25519" is the raw 32-byte key, "p256" the 65-byte
+// uncompressed point (what an Android Keystore EC key exports, minus its X.509 wrapper).
+func CheckKey(alg string, pub []byte) error {
+	switch alg {
+	case "ed25519":
+		if len(pub) != ed25519.PublicKeySize {
+			return errors.New("an ed25519 public key is 32 bytes")
+		}
+	case "p256":
+		if _, err := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), pub); err != nil {
+			return errors.New("a p256 public key is the 65-byte uncompressed point")
+		}
+	default:
+		return fmt.Errorf("unknown key_alg %q", alg)
+	}
+	return nil
+}
+
+// Verify checks a request signature: Ed25519 over the signing string, or ECDSA P-256 with SHA-256
+// (ASN.1 DER, as Android's SHA256withECDSA produces).
+func Verify(alg string, pub, msg, sig []byte) bool {
+	switch alg {
+	case "ed25519":
+		return len(pub) == ed25519.PublicKeySize && ed25519.Verify(pub, msg, sig)
+	case "p256":
+		k, err := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), pub)
+		if err != nil {
+			return false
+		}
+		h := sha256.Sum256(msg)
+		return ecdsa.VerifyASN1(k, h[:], sig)
+	}
+	return false
+}
+
 // Device verifies a phone request and returns its member. The body is read and replaced so
 // handlers can read it again.
 func Device(ctx context.Context, q db.Q, r *http.Request, now time.Time) (Caller, error) {
@@ -81,14 +118,14 @@ func Device(ctx context.Context, q db.Q, r *http.Request, now time.Time) (Caller
 	r.Body = io.NopCloser(bytes.NewReader(body))
 	var pub []byte
 	var revoked *time.Time
-	var role string
-	err = q.QueryRow(ctx, `SELECT d.public_key, d.member_id, d.household_id, d.revoked_at, m.role
+	var role, alg string
+	err = q.QueryRow(ctx, `SELECT d.public_key, d.key_alg, d.member_id, d.household_id, d.revoked_at, m.role
 		FROM member_device d JOIN member m ON m.id = d.member_id WHERE d.id = $1`, id).
-		Scan(&pub, &c.MemberID, &c.HouseholdID, &revoked, &role)
+		Scan(&pub, &alg, &c.MemberID, &c.HouseholdID, &revoked, &role)
 	if err != nil || revoked != nil {
 		return Caller{}, ErrUnauthorized
 	}
-	if !ed25519.Verify(pub, SigningString(r.Method, r.URL.RequestURI(), ts, body), sig) {
+	if !Verify(alg, pub, SigningString(r.Method, r.URL.RequestURI(), ts, body), sig) {
 		return Caller{}, ErrUnauthorized
 	}
 	c.DeviceID, c.IsAdmin = id, role == "admin"

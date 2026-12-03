@@ -67,6 +67,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /statements", s.importStatement)
 	mux.HandleFunc("GET /inbox", s.member(s.inbox))
 	mux.HandleFunc("GET /balances", s.member(s.balances))
+	mux.HandleFunc("POST /events", s.system(s.events))
+	mux.HandleFunc("POST /answers", s.system(s.answers))
+	mux.HandleFunc("GET /proposals", s.system(s.proposals))
+	mux.HandleFunc("GET /categories", s.system(s.categories))
+	mux.HandleFunc("POST /heartbeat", s.system(s.heartbeat))
+	mux.HandleFunc("POST /devices/fcm", s.system(s.fcmToken))
 	mux.HandleFunc("POST /tick", s.tick)
 	mux.HandleFunc("POST /ingest/email", s.ingestEmail)
 	mux.HandleFunc("POST /email/attachments/{id}/import", s.importAttachment)
@@ -161,7 +167,8 @@ func pathID(r *http.Request) (int64, error) {
 func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		InviteCode string  `json:"invite_code"`
-		PublicKey  string  `json:"public_key"` // base64 Ed25519
+		PublicKey  string  `json:"public_key"` // base64: Ed25519 raw key, or P-256 uncompressed point
+		KeyAlg     string  `json:"key_alg"`    // "ed25519" (default) or "p256"
 		Label      string  `json:"label"`
 		FCMToken   *string `json:"fcm_token"`
 	}
@@ -169,14 +176,20 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
+	if req.KeyAlg == "" {
+		req.KeyAlg = "ed25519"
+	}
 	pub, err := base64.StdEncoding.DecodeString(req.PublicKey)
-	if err != nil || len(pub) != 32 {
-		s.fail(w, bad("public_key must be a base64 Ed25519 public key"))
+	if err == nil {
+		err = auth.CheckKey(req.KeyAlg, pub)
+	}
+	if err != nil {
+		s.fail(w, bad("public_key: "+err.Error()))
 		return
 	}
 	var d household.Device
 	err = db.InTx(r.Context(), s.Sys, func(tx pgx.Tx) (err error) {
-		d, err = household.RegisterDevice(r.Context(), tx, req.InviteCode, pub, req.Label, req.FCMToken)
+		d, err = household.RegisterDeviceKey(r.Context(), tx, req.InviteCode, req.KeyAlg, pub, req.Label, req.FCMToken)
 		return
 	})
 	if err != nil {
