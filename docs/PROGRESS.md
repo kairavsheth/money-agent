@@ -339,3 +339,56 @@ Exit check: at least 60% auto-posted with under 2% edited.
   'confirmed'`); the borderline LLM step from the spec.
 - Learning UPI IDs from Splitwise friends (`learned_from = 'splitwise'`).
 - Matching for non-INR Splitwise items (still an `unsupported_currency` inbox item).
+
+## P4 Context (in progress)
+
+Exit check: one real trip tagged at least 90% correctly; no refund missed.
+
+### Obligations engine
+
+Built (`backend/oblig`, migration 007, tick job `obligations`, `GET/POST /obligations`,
+`POST /obligations/{id}/close|cancel`; see docs/api.md):
+
+- Matching (`oblig.Match`): the matcher JSON (`direction`, `registry_id`, `counterparty_words`,
+  `merchant_key`, `reference`, `amount_tolerance_pct`, `open_ended`, `window_days`, `recurrence`, `mode`,
+  `minimum_paise`) is scored with backend/match (amount, date window, text). A link needs the
+  obligation's clear best (`match.Pick`) to also be the entry's clear best among all open obligations;
+  ambiguity stays open for a person. Text evidence is required whenever the matcher has any; without it
+  only an exact amount on the named account counts. One entry settles at most one obligation (unique
+  index on `obligation_match.entry_id`). Refunds and reimbursements close on the matching credit (late
+  ones too); subscriptions record each charge and roll to the next period; settlements are left to
+  settle-ups.
+- Refunds from messages: `oblig.Detect` (keywords and patterns, table-tested on synthetic SMS) runs on
+  every captured SMS or notification, parsed or not. A failed or declined payment opens a refund only
+  when money left the account (or a refund is promised): due in 7 calendar days. "Refund initiated" /
+  "will be refunded": 7 working days (Mon-Fri, no holiday calendar). A second message about the same
+  refund (same reference, or same amount and merchant) extends the existing one; the same raw event
+  never opens two. "Has been credited/reversed" opens nothing (the credit closes the refund).
+- Card bills: the statement parser now reads Payment Due Date, Minimum Amount Due and Total Due (one
+  line or label row + value row; table-tested); the import stores them on `statement_import`. After a
+  statement import (API upload and email intake) and on each tick, `oblig.AfterStatement` settles open
+  bills with payments into the card (credit postings, household transfers included; partial payments
+  add up) and opens the new bill for the card's manager, superseding an older open bill of that card.
+  Inbox `card_bill_due` at 5 and 1 days before, "overdue" (escalated) after, and "paid only the minimum"
+  when payments reach the minimum but not the total.
+- Subscriptions: from the ledger (same merchant key, else narration words; ≥3 charges a month or a year
+  apart; each within 10% of the latest; still running) and from mandate / AutoPay / standing-instruction
+  messages. `subscription_alert` for a charge missing 5 days after its date (the obligation rolls on) and
+  for a price change over 2% (the new price is kept).
+- Escalation: refunds past due → escalated + `refund_overdue` with a drafted follow-up email (subject,
+  body naming merchant, amount, date, reference) and dispute steps (merchant, bank dispute/chargeback,
+  UPI complaint, grievance officer, RBI Ombudsman); reimbursements → `reimbursement_followup` every ISO
+  week once due.
+- Every inbox item and obligation carries a dedupe key; the tick job is idempotent (tests re-run it).
+
+Not yet:
+
+- Bookings / cancellation emails and return pickups opening refunds (the bookings thread); email
+  bodies are not run through `Detect`.
+- The borderline band (LLM proposes, member confirms): ambiguous matches simply stay open.
+- Trial-ending alerts; return-window reminders before expiry; partial refunds.
+- The redactor turns `dd-mm-yyyy` dates and 8+ digit references in message text into `XX1234`, so a
+  mandate's numeric next-debit date is lost (a date written `05 Dec 2026` survives) and a refund's
+  reference only comes through when the phone's template parsed it.
+- A merchant refund credited to a card counts toward that card's bill once no refund obligation claims
+  it (refunds are matched first).

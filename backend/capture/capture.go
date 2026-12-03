@@ -29,6 +29,7 @@ import (
 	"github.com/kairavsheth/money-agent/backend/gate"
 	"github.com/kairavsheth/money-agent/backend/inbox"
 	"github.com/kairavsheth/money-agent/backend/ingest"
+	"github.com/kairavsheth/money-agent/backend/oblig"
 )
 
 var IST = time.FixedZone("IST", 5*3600+1800)
@@ -135,6 +136,17 @@ func ingestOne(ctx context.Context, q db.Q, c Caller, ev Event) (Result, error) 
 	}
 	if err != nil {
 		return res, err
+	}
+	// A failed payment, an initiated refund or a mandate opens an obligation (parsed or not).
+	msg := oblig.Message{HouseholdID: c.HouseholdID, MemberID: c.MemberID, RawEventID: evID, Text: text, ReceivedAt: ev.ReceivedAt}
+	if p := ev.Parsed; p != nil {
+		msg.AmountPaise, msg.Counterparty, msg.VPA, msg.Reference = p.AmountPaise, p.Counterparty, p.VPA, p.Reference
+		if msg.RegistryID, _, err = findRegistry(ctx, q, c.HouseholdID, ev.Sender, *p); err != nil {
+			return res, err
+		}
+	}
+	if _, _, err := oblig.FromMessage(ctx, q, msg); err != nil {
+		return res, fmt.Errorf("obligation: %w", err)
 	}
 	if ev.Parsed == nil {
 		// Kept for the server's templates and then the LLM fallback (parsers.Fallback).

@@ -32,6 +32,7 @@ type Statement struct {
 	Headers         []string
 	Transactions    []Transaction // date order
 	Balances        Balances
+	Dues            Dues // a card statement's due date, minimum and total due
 	SkippedLeading  int
 	SkippedTrailing int
 	Warnings        []string
@@ -208,6 +209,7 @@ func Parse(data []byte) (*Statement, error) {
 	slices.SortStableFunc(tx, func(a, b Transaction) int { return a.Date.Compare(b.Date) })
 
 	st.Balances = extractBalances(lines, lay.delim)
+	st.Dues = extractDues(lines, lay.delim)
 	return st, nil
 }
 
