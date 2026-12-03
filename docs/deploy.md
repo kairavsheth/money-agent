@@ -38,23 +38,24 @@ account ID, access key ID and secret.
 PROJECT=<gcp-project>; REGION=asia-south1
 gcloud services enable run.googleapis.com cloudscheduler.googleapis.com secretmanager.googleapis.com artifactregistry.googleapis.com
 
-# One secret per value. BACKUP_KEY: openssl rand -base64 32  (keep a copy offline: backups can't be read without it)
-for s in DATABASE_URL APP_DATABASE_URL R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY BACKUP_KEY SPLITWISE_TOKEN_KAIRAV; do
+# One secret per value. BACKUP_KEY and SECRETS_KEY: openssl rand -base64 32 each (keep copies offline:
+# backups can't be read without BACKUP_KEY, nor members' statement-password details without SECRETS_KEY)
+for s in DATABASE_URL APP_DATABASE_URL R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY BACKUP_KEY SECRETS_KEY SPLITWISE_TOKEN_KAIRAV; do
   printf '%s' "<value>" | gcloud secrets create $s --data-file=-
 done
 
 gcloud iam service-accounts create money-run
 gcloud iam service-accounts create money-scheduler
 # let the service read its secrets
-for s in DATABASE_URL APP_DATABASE_URL R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY BACKUP_KEY SPLITWISE_TOKEN_KAIRAV; do
+for s in DATABASE_URL APP_DATABASE_URL R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY BACKUP_KEY SECRETS_KEY SPLITWISE_TOKEN_KAIRAV; do
   gcloud secrets add-iam-policy-binding $s --member serviceAccount:money-run@$PROJECT.iam.gserviceaccount.com --role roles/secretmanager.secretAccessor
 done
 
 gcloud run deploy money-agent --source . --region $REGION \
   --service-account money-run@$PROJECT.iam.gserviceaccount.com \
   --min-instances 0 --max-instances 2 --memory 512Mi --timeout 900 --allow-unauthenticated \
-  --set-secrets DATABASE_URL=DATABASE_URL:latest,APP_DATABASE_URL=APP_DATABASE_URL:latest,R2_ACCESS_KEY_ID=R2_ACCESS_KEY_ID:latest,R2_SECRET_ACCESS_KEY=R2_SECRET_ACCESS_KEY:latest,BACKUP_KEY=BACKUP_KEY:latest,SPLITWISE_TOKEN_KAIRAV=SPLITWISE_TOKEN_KAIRAV:latest \
-  --set-env-vars R2_ACCOUNT_ID=<id>,R2_BUCKET=money-agent,SCHEDULER_SA_EMAIL=money-scheduler@$PROJECT.iam.gserviceaccount.com,TICK_AUDIENCE=https://<service-url>/tick
+  --set-secrets DATABASE_URL=DATABASE_URL:latest,APP_DATABASE_URL=APP_DATABASE_URL:latest,R2_ACCESS_KEY_ID=R2_ACCESS_KEY_ID:latest,R2_SECRET_ACCESS_KEY=R2_SECRET_ACCESS_KEY:latest,BACKUP_KEY=BACKUP_KEY:latest,SECRETS_KEY=SECRETS_KEY:latest,SPLITWISE_TOKEN_KAIRAV=SPLITWISE_TOKEN_KAIRAV:latest \
+  --set-env-vars R2_ACCOUNT_ID=<id>,R2_BUCKET=money-agent,SCHEDULER_SA_EMAIL=money-scheduler@$PROJECT.iam.gserviceaccount.com,TICK_AUDIENCE=https://<service-url>/tick,DOCLING_URL=https://<docling-url>
 ```
 
 `--allow-unauthenticated` is deliberate: Cloud Run's IAM can't check phone signatures, so the service
@@ -82,8 +83,32 @@ moneyctl link-splitwise -member 1 -token-env SPLITWISE_TOKEN_KAIRAV
 ```
 
 Until the Android app lands (P1), the API can be driven with any client that signs requests (see
-`backend/auth`), or with `moneyctl import-statement -member ID -account ID FILE` for statements (any text export: CSV,
-`~|~`-delimited or fixed-width, or an .xlsx/.xls workbook).
+`backend/auth`), or with `moneyctl import-statement -member ID -account ID [-hint TEXT] FILE` for
+statements: a PDF (a locked one is opened with passwords built from `-hint`, the email's description
+of the password, and the household's stored details), or a CSV / `~|~` / fixed-width export or
+.xlsx/.xls workbook. Store each member's details once:
+
+```sh
+moneyctl set-member-secrets -member 1 -name "LEGAL NAME" -dob YYYY-MM-DD -pan ABCDE1234F -mobile 98XXXXXXXX
+```
+
+They are sealed with `SECRETS_KEY` in `member_secret`, which only the owner role can read.
+
+## Docling (PDF fallback)
+
+A separate Cloud Run service built from `docling/`, used only when a PDF's text layer doesn't parse
+or doesn't add up. The image carries every model, so it never downloads anything at runtime. It
+needs memory for the models and isn't public: only the backend's service account may call it.
+
+```sh
+gcloud run deploy docling --source docling --region $REGION \
+  --no-allow-unauthenticated --min-instances 0 --max-instances 1 \
+  --memory 4Gi --cpu 2 --timeout 600 --concurrency 2
+gcloud run services add-iam-policy-binding docling --region $REGION \
+  --member serviceAccount:money-run@$PROJECT.iam.gserviceaccount.com --role roles/run.invoker
+```
+
+Set the backend's `DOCLING_URL` to the docling service URL (requests carry an ID token for it).
 
 The Splitwise key: register an app at https://secure.splitwise.com/apps and copy its API key. It
 reads everything your Splitwise account can see; P0 never writes to Splitwise.
