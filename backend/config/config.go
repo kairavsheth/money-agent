@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/kairavsheth/money-agent/backend/db"
 	"github.com/kairavsheth/money-agent/backend/ingest/email"
 	"github.com/kairavsheth/money-agent/backend/ingest/statement"
+	"github.com/kairavsheth/money-agent/backend/router"
 	"github.com/kairavsheth/money-agent/backend/secrets"
 	"github.com/kairavsheth/money-agent/backend/storage"
 	"github.com/kairavsheth/money-agent/backend/tick"
@@ -62,6 +64,14 @@ func Runner(e Env, sys, app *pgxpool.Pool, log *slog.Logger) *tick.Runner {
 		Sys: sys, App: app, Store: storage.FromEnv(), Checker: books.Checker{Command: cmd},
 		SysDSN: e.DatabaseURL, Splitwise: tick.SplitwiseFromEnv(os.Getenv("SPLITWISE_BASE_URL")),
 	}
+	if rt, err := router.FromEnv(os.Getenv, sys, log); err != nil {
+		log.Error("model router not configured", "err", err)
+	} else if len(rt.Providers) > 0 {
+		r.Shadows = func(ctx context.Context, deadline time.Time) (any, error) {
+			return rt.RunShadows(ctx, 50, deadline)
+		}
+		r.LLM = &router.SMSParser{R: rt} // unparsed messages: sms_parse (Qwen3, then Haiku)
+	}
 	if EmailSecret() != nil {
 		skey, err := SecretsKey()
 		if err != nil {
@@ -88,6 +98,11 @@ func SecretsKey() ([]byte, error) {
 		return nil, nil
 	}
 	return secrets.ParseKey(k)
+}
+
+// Router builds the model router from the environment (see router.FromEnv).
+func Router(sys *pgxpool.Pool, log *slog.Logger) (*router.Router, error) {
+	return router.FromEnv(os.Getenv, sys, log)
 }
 
 // EmailSecret reads EMAIL_INGEST_SECRET, which the Cloudflare Email Worker signs requests with.

@@ -14,9 +14,10 @@ import (
 )
 
 // LLM reads one redacted message. It returns nil when the text is not a transaction. The model
-// router provides it; the parser never sees a model name or key.
+// router provides it (router.SMSParser); the parser never sees a model name or key. The household
+// and raw event id key the router's call log, so a member's later confirmation can score the reading.
 type LLM interface {
-	ParseTxn(ctx context.Context, sender, text string) (*capture.Parsed, float64, error)
+	ParseTxn(ctx context.Context, householdID, rawEventID int64, sender, text string) (*capture.Parsed, float64, error)
 }
 
 const (
@@ -125,7 +126,7 @@ func one(ctx context.Context, q db.Q, hh int64, ts []Template, llm LLM, now time
 		return false, err
 	}
 
-	p, conf, err := llm.ParseTxn(ctx, a.sender, a.text)
+	p, conf, err := llm.ParseTxn(ctx, hh, a.evID, a.sender, a.text)
 	if err != nil {
 		state := "pending"
 		if a.attempts+1 >= maxAttempts {

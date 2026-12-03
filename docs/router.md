@@ -1,0 +1,92 @@
+# Model router
+
+Every model call goes through `backend/router`. Nothing else calls a provider. The rules are in
+AGENTS.md (Model routing); this page is how to use it.
+
+## Calling a model
+
+```go
+res, err := rt.Run(ctx, router.Call{
+	HouseholdID: hh,
+	Task:        "sms_parse",            // an id from backend/router/tasks.yaml
+	Subject:     "raw_event:42",         // what the call is about; required for money tasks
+	System:      "Extract the transaction from this bank SMS.",
+	Input:       redactedText,           // redacted text only
+	Schema:      smsSchema,              // JSON schema of the answer, with x-literal marks
+})
+switch {
+case errors.Is(err, router.ErrNeedsOwner): // money task: every candidate failed; an inbox item asks the owner
+case errors.Is(err, router.ErrNoAnswer):   // context/text task: every candidate failed
+case err != nil:                           // a programming or database error
+}
+```
+
+`res.Output` is a validated JSON object, `res.Model` the model that produced it, `res.CallID` its
+`model_call` row. Never fall back to a default when the router fails.
+
+### Schemas
+
+Write schemas in the subset structured-output APIs accept: `type` (a list may include `"null"`),
+`properties`, `required`, `additionalProperties: false` on every object (Claude requires it),
+`items`, `enum`, `const`, `minimum`/`maximum`, `minLength`/`maxLength`, `pattern`,
+`minItems`/`maxItems`, `anyOf`. Other keywords are rejected rather than ignored.
+
+Mark every extracted value with `"x-literal"`; the router strips the mark before sending the schema:
+
+| Mark | The value must |
+| --- | --- |
+| `"amount"` | equal a number written in the input (`"1,250.00"` supports `1250`; `"250"` is not supported by `"1,250"`) |
+| `"date"` | appear literally, or be the same day as a date written with a year (day-first: `03-12-26`, `03-Dec-2026`, `Dec 3, 2026`) |
+| `"text"` | be a substring of the input, ignoring case and spacing (references, merchants, last-4 digits) |
+
+Ask for amounts as strings, as written. Converting to paise is the caller's code, never the model's.
+If the task has `min_confidence`, include a `confidence` number in [0, 1].
+
+## Confirmed answers
+
+When a person confirms or edits a model's answer, record it:
+
+```go
+rt.Record(ctx, router.Label{HouseholdID: hh, Task: "sms_parse", Subject: "raw_event:42",
+	Input: redactedText, Answer: confirmedJSON, Source: "confirmed", MemberID: &member})
+```
+
+This scores every call (live, step-up, shadow) made about that subject against the answer, refreshes
+each model's rolling accuracy in `model_eval`, and promotes or demotes. A later edit of the same
+subject replaces the answer and rescores.
+
+## Selection, step-up and learning
+
+- Candidates come from `tasks.yaml`, plus any model promoted on the task. Models are dropped when they
+  lack a capability, can't fit the input, are over quota (requests per minute/day), were rate limited
+  in the last minute, failed 3 times in a row in the last 5 minutes (circuit breaker), or their
+  provider reached its monthly cap.
+- Promoted models go first, cheapest first; then the task's candidates in the listed order. A `fixed`
+  task (tax-rule extraction and checking, template drafting, Tally mapping) always runs its listed
+  model and never re-ranks.
+- An output that fails the schema, a literal check, or the confidence threshold steps up to the next
+  model. Each attempt is a `model_call` row.
+- 5% of live calls (`shadow_rate`) queue a cheaper model in `model_shadow`. `/tick` runs them (job
+  `model_shadow`, up to a minute per tick); their answers are scored, never used. A new model in
+  `models.yaml` with status `candidate` only runs in shadow until promoted.
+- Promotion: 200 scored examples at or above the floor. Automatic for context and text tasks; for
+  money tasks the owner gets a `model_promotion` inbox item and approves with `ApprovePromotion`.
+- Demotion: rolling accuracy (last 500 scored calls) below the floor after at least 50 examples.
+  Demoted models keep shadowing and are promoted again when they recover.
+
+## Budgets
+
+`models.yaml` sets a monthly cap per provider (USD, calendar month in IST). Costs are list prices in
+nano-USD, computed with integers. Past 80% of a cap, text tasks take the cheapest candidates first and
+no shadow calls run on that provider; at the cap the provider is skipped. A money task that has no
+model left asks the owner. `Totals` gives the weekly digest's per-model calls, failures, step-ups,
+tokens and cost.
+
+## Configuration
+
+| Variable | Enables |
+| --- | --- |
+| `ANTHROPIC_API_KEY` | Claude Haiku 5.5 and Sonnet 5.5 |
+| `WORKERS_AI_ACCOUNT_ID`, `WORKERS_AI_TOKEN` | Workers AI: Qwen3-30B-A3B, Qwen3 embeddings, Whisper large-v3-turbo, gpt-oss-120b |
+
+A provider without credentials is skipped like an unavailable model.
