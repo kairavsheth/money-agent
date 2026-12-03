@@ -79,6 +79,19 @@ class ApiClient(
     fun templates(): money.agent.core.templates.ServedTemplates =
         call("GET", "/templates", null, null, money.agent.core.templates.ServedTemplates.serializer())
 
+    fun members(): Members = call("GET", "/members", null, null, Members.serializer())
+
+    fun balances(): Balances = call("GET", "/settle/balances", null, null, Balances.serializer())
+
+    fun inbox(): Inbox = call("GET", "/inbox", null, null, Inbox.serializer())
+
+    fun contacts(): Contacts = call("GET", "/contacts", null, null, Contacts.serializer())
+
+    fun postContacts(c: List<ContactIn>): Contacts {
+        require(c.size in 1..500) { "${c.size} contacts" }
+        return call("POST", "/contacts", ContactsRequest(c), ContactsRequest.serializer(), Contacts.serializer())
+    }
+
     fun categories(): Categories = call("GET", "/categories", null, null, Categories.serializer())
 
     fun answer(a: Answer): AnswerResponse =

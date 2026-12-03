@@ -9,6 +9,8 @@ import androidx.room.OnConflictStrategy
 import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
 /**
@@ -37,6 +39,8 @@ data class CaptureRow(
     val suggested: String? = null,
     val nudgeShown: Boolean = false,
     val answered: Boolean = false,
+    /** P3: details | auto_posted | who_made, from the backend's result. */
+    val nudgeKind: String? = null,
 ) {
     companion object {
         const val STATE_PENDING = "pending"
@@ -60,6 +64,11 @@ data class AnswerRow(
     val createdAtMillis: Long,
     val state: String = STATE_PENDING,
     val lastError: String? = null,
+    /** P3: member | family | shared; null keeps the backend's default (the spender). */
+    val spentFor: String? = null,
+    val spentForMemberId: Long? = null,
+    /** P3: the answer to "who made this?" (action "who"). */
+    val spentByMemberId: Long? = null,
 ) {
     companion object {
         const val STATE_PENDING = "pending"
@@ -91,18 +100,15 @@ interface CaptureDao {
 
     @Query(
         "UPDATE capture SET state = 'sent', resultStatus = :status, proposalId = :proposalId, nudgeId = :nudgeId, " +
-            "suggested = :suggested, lastError = :message WHERE clientId = :clientId",
+            "suggested = :suggested, lastError = :message, nudgeKind = :nudgeKind WHERE clientId = :clientId",
     )
-    suspend fun markSent(clientId: String, status: String, proposalId: Long?, nudgeId: Long?, suggested: String?, message: String?)
+    suspend fun markSent(clientId: String, status: String, proposalId: Long?, nudgeId: Long?, suggested: String?, message: String?, nudgeKind: String?)
 
     @Query("UPDATE capture SET state = 'refused', lastError = :error WHERE id = :id")
     suspend fun markRefused(id: Long, error: String)
 
     @Query("UPDATE capture SET attempts = attempts + 1, lastError = :error WHERE id IN (:ids)")
     suspend fun markAttempt(ids: List<Long>, error: String)
-
-    @Query("SELECT COUNT(*) FROM capture WHERE proposalId = :proposalId")
-    suspend fun countWithProposal(proposalId: Long): Int
 
     @Query("UPDATE capture SET nudgeShown = 1 WHERE id = :id")
     suspend fun markNudged(id: Long)
@@ -125,21 +131,40 @@ interface AnswerDao {
     @Query("SELECT * FROM answer WHERE state = 'pending' ORDER BY id")
     suspend fun pending(): List<AnswerRow>
 
+    @Query("UPDATE answer SET proposalId = :proposalId WHERE id = :id")
+    suspend fun setProposal(id: Long, proposalId: Long)
+
     @Query("UPDATE answer SET state = :state, lastError = :error WHERE id = :id")
     suspend fun setState(id: Long, state: String, error: String?)
 
     @Query("SELECT COUNT(*) FROM answer WHERE state = 'pending'")
     fun pendingCount(): Flow<Int>
 
-    @Query("SELECT COUNT(*) FROM answer WHERE proposalId = :proposalId AND state != 'dropped'")
-    suspend fun countForProposal(proposalId: Long): Int
+    /** Answers already given to this proposal: "who made it?" ones, or the rest. */
+    @Query(
+        "SELECT COUNT(*) FROM answer WHERE proposalId = :proposalId AND state != 'dropped' " +
+            "AND ((:who AND action = 'who') OR (NOT :who AND action != 'who'))",
+    )
+    suspend fun countForProposal(proposalId: Long, who: Boolean): Int
 
     @Query("SELECT lastError FROM answer WHERE state = 'pending' AND lastError IS NOT NULL ORDER BY id DESC LIMIT 1")
     fun lastError(): Flow<String?>
 }
 
-@Database(entities = [CaptureRow::class, AnswerRow::class], version = 1, exportSchema = true)
+@Database(entities = [CaptureRow::class, AnswerRow::class], version = 2, exportSchema = true)
 abstract class AppDb : RoomDatabase() {
     abstract fun captures(): CaptureDao
     abstract fun answers(): AnswerDao
+
+    companion object {
+        /** P3: nudge kinds and attribution answers. */
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE capture ADD COLUMN nudgeKind TEXT")
+                db.execSQL("ALTER TABLE answer ADD COLUMN spentFor TEXT")
+                db.execSQL("ALTER TABLE answer ADD COLUMN spentForMemberId INTEGER")
+                db.execSQL("ALTER TABLE answer ADD COLUMN spentByMemberId INTEGER")
+            }
+        }
+    }
 }

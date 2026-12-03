@@ -22,6 +22,7 @@ import money.agent.core.NudgeStyle
 import money.agent.core.ParsedTxn
 import money.agent.core.api.ApiJson
 import money.agent.core.api.EventResult
+import money.agent.core.api.NudgeKind
 import money.agent.core.api.Proposal
 import java.time.LocalTime
 import javax.inject.Inject
@@ -78,6 +79,7 @@ class Nudger @Inject constructor(
         val autoPosted: Boolean,
         val rowId: Long?,
         val proposalId: Long?,
+        val nudgeKind: String? = null,
     )
 
     /** First nudge, from what the phone parsed. Returns true if one was posted. */
@@ -92,17 +94,22 @@ class Nudger @Inject constructor(
 
     /** The backend answered for this capture. */
     suspend fun onSynced(row: CaptureRow, r: EventResult) {
-        if (row.answered) return
+        if (row.answered) {
+            // Answered from the local nudge before the backend knew it: don't ask again later.
+            r.proposalId?.let { settings.markProposalNudged(it, r.nudgeKind) }
+            return
+        }
         val parsed = parsed(row)
         when {
             r.status == EventResult.NEW && row.duplicateOf == null && parsed != null && r.proposalId != null -> {
-                val style = NudgePolicy.style(parsed, duplicate = false, quiet = quietNow(), autoPosted = r.autoPosted)
+                val autoPosted = r.autoPosted || r.nudgeKind == NudgeKind.AUTO_POSTED
+                val style = NudgePolicy.style(parsed, duplicate = false, quiet = quietNow(), autoPosted = autoPosted)
                 if (style == NudgeStyle.NONE) return
                 // An update of a nudge already on screen stays silent (setOnlyAlertOnce).
                 val shown = if (row.nudgeShown) NudgeStyle.SILENT else style
-                post(notificationId(row.id), content(row, parsed, r.proposalId, r.suggested, r.autoPosted), shown)
+                post(notificationId(row.id), content(row, parsed, r.proposalId, r.suggested, autoPosted).copy(nudgeKind = r.nudgeKind), shown)
                 captures.markNudged(row.id)
-                r.proposalId?.let(settings::markProposalNudged)
+                r.proposalId?.let { settings.markProposalNudged(it, r.nudgeKind) }
             }
             // Seen already (another phone, or the SMS for an app notification): never ask twice.
             row.nudgeShown -> nm.cancel(notificationId(row.id))
@@ -114,14 +121,17 @@ class Nudger @Inject constructor(
      * came from another source. Posted once, silently; it is also on the "To answer" tab.
      */
     fun showProposal(p: Proposal) {
-        if (settings.wasProposalNudged(p.id)) return
+        if (settings.wasProposalNudged(p.id, p.nudgeKind)) return
         val dir = if (p.direction == "credit") Direction.CREDIT else Direction.DEBIT
         post(
             proposalNotificationId(p.id),
-            Content(p.amountPaise, dir, p.counterparty ?: "unknown", p.account?.let { " · $it" } ?: "", p.suggested, false, null, p.id),
+            Content(
+                p.amountPaise, dir, p.counterparty ?: "unknown", p.account?.let { " · $it" } ?: "", p.suggested,
+                p.nudgeKind == NudgeKind.AUTO_POSTED, null, p.id, p.nudgeKind,
+            ),
             NudgeStyle.SILENT,
         )
-        settings.markProposalNudged(p.id)
+        settings.markProposalNudged(p.id, p.nudgeKind)
     }
 
     fun cancel(rowId: Long) = nm.cancel(notificationId(rowId))
@@ -146,6 +156,7 @@ class Nudger @Inject constructor(
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
         val title = if (c.direction == Direction.CREDIT) "${Money.display(c.amountPaise)} from ${c.who}" else "${Money.display(c.amountPaise)} to ${c.who}"
         val text = when {
+            c.nudgeKind == NudgeKind.WHO_MADE -> "Who made this payment?${c.accountText}"
             c.autoPosted && c.suggested != null -> "Filed as ${shortCategory(c.suggested)}${c.accountText}"
             c.suggested != null -> "Looks like ${shortCategory(c.suggested)}${c.accountText}. Right?"
             else -> "What was this?${c.accountText}"
@@ -162,7 +173,16 @@ class Nudger @Inject constructor(
             .setContentIntent(change)
         if (style == NudgeStyle.SILENT) b.setSilent(true)
 
-        if (c.autoPosted) {
+        if (c.nudgeKind == NudgeKind.WHO_MADE) {
+            // The account's manager is asked who paid: one button per member (3 fit; else 2 and "Someone else").
+            val members = settings.members?.members.orEmpty()
+            val shown = if (members.size <= 3) members else members.take(2)
+            shown.forEachIndexed { i, m ->
+                val label = if (m.id == settings.members?.me) "Me" else m.displayName
+                b.addAction(0, label, action(NudgeActionReceiver.WHO, c, id, slot = 4 + i, memberId = m.id))
+            }
+            if (members.size > 3 || members.isEmpty()) b.addAction(0, if (members.isEmpty()) "Answer" else "Someone else", change)
+        } else if (c.autoPosted) {
             // Already posted: the only question is whether it was right.
             b.addAction(0, "Change", change)
         } else {
@@ -173,15 +193,16 @@ class Nudger @Inject constructor(
         nm.notify(id, b.build())
     }
 
-    private fun action(kind: String, c: Content, notifId: Int): PendingIntent {
+    private fun action(kind: String, c: Content, notifId: Int, slot: Int? = null, memberId: Long? = null): PendingIntent {
         val i = Intent(context, NudgeActionReceiver::class.java).apply {
             action = kind
+            memberId?.let { putExtra(NudgeActionReceiver.EXTRA_MEMBER, it) }
             c.rowId?.let { putExtra(NudgeActionReceiver.EXTRA_ROW, it) }
             c.proposalId?.let { putExtra(NudgeActionReceiver.EXTRA_PROPOSAL, it) }
             putExtra(NudgeActionReceiver.EXTRA_NOTIFICATION, notifId)
         }
         return PendingIntent.getBroadcast(
-            context, notifId * 4 + (if (kind == NudgeActionReceiver.CONFIRM) 1 else 2), i,
+            context, notifId * 8 + (slot ?: if (kind == NudgeActionReceiver.CONFIRM) 1 else 2), i,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
     }

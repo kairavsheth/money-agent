@@ -21,6 +21,13 @@ import money.agent.app.sync.SyncEngine
 import money.agent.app.sync.SyncScheduler
 import money.agent.core.QuietHours
 import money.agent.core.api.Answer
+import money.agent.core.api.Balances
+import money.agent.core.api.Contact
+import money.agent.core.api.ContactIn
+import money.agent.core.api.InboxItem
+import money.agent.core.api.Members
+import money.agent.core.people.Phones
+import money.agent.core.people.Upi
 import money.agent.core.api.ApiClient
 import money.agent.core.api.ApiException
 import money.agent.core.api.Proposal
@@ -88,6 +95,51 @@ class MainViewModel @Inject constructor(
             if (!e.conflict) throw e
         }
         refreshProposalsInner()
+        null
+    }
+
+    // ---- People: balances, settle-ups, contacts (P3) ----
+
+    data class People(
+        val members: Members? = null,
+        val balances: Balances? = null,
+        val inbox: List<InboxItem> = emptyList(),
+        val contacts: List<Contact> = emptyList(),
+    ) {
+        fun name(id: Long): String = when (id) {
+            0L -> "Family pool"
+            members?.me -> "You"
+            else -> members?.members?.firstOrNull { it.id == id }?.displayName ?: "Member $id"
+        }
+    }
+
+    private val _people = MutableStateFlow(People(members = settings.members))
+    val people: StateFlow<People> = _people
+
+    fun refreshPeople() = work {
+        val api = engine.api() ?: return@work "Register this phone first"
+        val members = api.members().also { settings.members = it }
+        _people.value = People(members, api.balances(), api.inbox().items, api.contacts().contacts)
+        null
+    }
+
+    /** Links a contact the member picked: only the hash of the number leaves the phone. */
+    fun addContact(name: String, number: String, vpa: String) = work {
+        val api = engine.api() ?: return@work "Register this phone first"
+        val hash = Phones.sha256(number) ?: return@work "That doesn't look like a phone number"
+        val v = Upi.normalizeVpa(vpa)
+        if (v.isNotEmpty() && !Upi.validVpa(v)) return@work "That isn't a UPI ID (like name@okhdfc)"
+        api.postContacts(listOf(ContactIn(name.trim(), hash, listOfNotNull(v.takeIf { it.isNotEmpty() }))))
+        _people.value = _people.value.copy(contacts = api.contacts().contacts)
+        "Saved ${name.trim()}"
+    }
+
+    /** Accepts a UPI ID the server learned from a payment, so it can be paid to. */
+    fun confirmVpa(c: Contact, vpa: String) = work {
+        val api = engine.api() ?: return@work "Register this phone first"
+        val hash = c.phoneSha256 ?: return@work "This contact has no phone; add it again from your contacts"
+        api.postContacts(listOf(ContactIn(c.name, hash, listOf(vpa), c.splitwiseUserId)))
+        _people.value = _people.value.copy(contacts = api.contacts().contacts)
         null
     }
 

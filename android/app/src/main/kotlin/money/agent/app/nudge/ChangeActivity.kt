@@ -16,7 +16,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -42,6 +47,9 @@ import money.agent.core.Direction
 import money.agent.core.Money
 import money.agent.core.ParsedTxn
 import money.agent.core.api.Answer
+import money.agent.core.api.Members
+import money.agent.core.api.NudgeKind
+import money.agent.core.api.SpentFor
 import money.agent.core.api.ApiJson
 import javax.inject.Inject
 
@@ -61,6 +69,7 @@ class ChangeActivity : ComponentActivity() {
         val title: String,
         val direction: Direction?,
         val suggested: String?,
+        val nudgeKind: String? = null,
     )
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -81,13 +90,24 @@ class ChangeActivity : ComponentActivity() {
                         }
                     }
                     val sub = subject
-                    if (sub == null) Text("Loading…", Modifier.padding(24.dp)) else ChangeForm(
-                        subject = sub,
-                        options = categories?.let { c -> if (sub.direction == Direction.CREDIT) c.income else c.expense }.orEmpty(),
-                        onSave = { cat, note -> save(sub, Answer.CHANGE, cat, note) },
-                        onReject = { note -> save(sub, Answer.REJECT, null, note) },
-                        onCancel = { finish() },
-                    )
+                    val members = remember { settings.members }
+                    when {
+                        sub == null -> Text("Loading…", Modifier.padding(24.dp))
+                        sub.nudgeKind == NudgeKind.WHO_MADE -> WhoForm(
+                            subject = sub,
+                            members = members,
+                            onPick = { id -> save(sub, AnswerInput(Answer.WHO, spentByMemberId = id)) },
+                            onReject = { save(sub, AnswerInput(Answer.REJECT, note = "not a payment")) },
+                            onCancel = { finish() },
+                        )
+                        else -> ChangeForm(
+                            subject = sub,
+                            options = categories?.let { c -> if (sub.direction == Direction.CREDIT) c.income else c.expense }.orEmpty(),
+                            members = members,
+                            onAnswer = { save(sub, it) },
+                            onCancel = { finish() },
+                        )
+                    }
                 }
             }
         }
@@ -103,6 +123,7 @@ class ChangeActivity : ComponentActivity() {
                 title = p?.let { "${Money.display(it.amountPaise)} · ${it.counterparty ?: it.vpa ?: row.sender}" } ?: row.textRedacted,
                 direction = p?.direction,
                 suggested = row.suggested,
+                nudgeKind = intent.getStringExtra(EXTRA_KIND) ?: row.nudgeKind,
             )
         }
         return Subject(
@@ -111,14 +132,15 @@ class ChangeActivity : ComponentActivity() {
             title = intent.getStringExtra(EXTRA_TITLE) ?: "Transaction",
             direction = if (intent.getStringExtra(EXTRA_DIRECTION) == "credit") Direction.CREDIT else Direction.DEBIT,
             suggested = intent.getStringExtra(EXTRA_SUGGESTED),
+            nudgeKind = intent.getStringExtra(EXTRA_KIND),
         )
     }
 
-    private fun save(s: Subject, action: String, category: String?, note: String) {
+    private fun save(s: Subject, a: AnswerInput) {
         val app = applicationContext
         // The app scope, not the activity's: finish() below would cancel the activity's scope.
         appScope.launch {
-            answers.submit(app, s.rowId, s.proposalId, action, category, note)
+            answers.submit(app, s.rowId, s.proposalId, a)
         }
         finish()
     }
@@ -129,20 +151,30 @@ class ChangeActivity : ComponentActivity() {
         private const val EXTRA_TITLE = "title"
         private const val EXTRA_DIRECTION = "direction"
         private const val EXTRA_SUGGESTED = "suggested"
+        private const val EXTRA_KIND = "kind"
 
-        fun intent(context: Context, rowId: Long?, proposalId: Long?, title: String? = null, direction: Direction? = null, suggested: String? = null): Intent =
+        fun intent(
+            context: Context,
+            rowId: Long?,
+            proposalId: Long?,
+            title: String? = null,
+            direction: Direction? = null,
+            suggested: String? = null,
+            nudgeKind: String? = null,
+        ): Intent =
             Intent(context, ChangeActivity::class.java).apply {
                 rowId?.let { putExtra(EXTRA_ROW, it) }
                 proposalId?.let { putExtra(EXTRA_PROPOSAL, it) }
                 title?.let { putExtra(EXTRA_TITLE, it) }
                 direction?.let { putExtra(EXTRA_DIRECTION, if (it == Direction.CREDIT) "credit" else "debit") }
                 suggested?.let { putExtra(EXTRA_SUGGESTED, it) }
+                nudgeKind?.let { putExtra(EXTRA_KIND, it) }
             }
 
         fun pendingIntent(context: Context, c: Nudger.Content, notifId: Int): PendingIntent {
-            val i = intent(context, c.rowId, c.proposalId, "${Money.display(c.amountPaise)} · ${c.who}", c.direction, c.suggested)
+            val i = intent(context, c.rowId, c.proposalId, "${Money.display(c.amountPaise)} · ${c.who}", c.direction, c.suggested, c.nudgeKind)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
-            return PendingIntent.getActivity(context, notifId * 4 + 3, i, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+            return PendingIntent.getActivity(context, notifId * 8 + 3, i, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         }
 
         /** A category the backend accepts: a Beancount name under Expenses: (debits) or Income: (credits). */
@@ -161,38 +193,86 @@ class ChangeActivity : ComponentActivity() {
     }
 }
 
+/** Who the payment was for: the spender (the default), the family, shared, or another member. */
+private data class ForChoice(val label: String, val spentFor: String?, val memberId: Long? = null)
+
 @Composable
 private fun ChangeForm(
     subject: ChangeActivity.Subject,
     options: List<String>,
-    onSave: (String, String) -> Unit,
-    onReject: (String) -> Unit,
+    members: Members?,
+    onAnswer: (AnswerInput) -> Unit,
     onCancel: () -> Unit,
 ) {
     var query by remember { mutableStateOf("") }
     var note by remember { mutableStateOf("") }
+    val choices = remember(members) {
+        listOf(ForChoice("Me", null), ForChoice("Family", SpentFor.FAMILY), ForChoice("Shared", SpentFor.SHARED)) +
+            members?.members.orEmpty().filter { it.id != members?.me }.map { ForChoice(it.displayName, SpentFor.MEMBER, it.id) }
+    }
+    var forChoice by remember { mutableStateOf(choices.first()) }
     val direction = subject.direction
     val filtered = options.filter { query.isBlank() || it.contains(query.trim(), ignoreCase = true) }
     val typed = ChangeActivity.normalise(query, direction)
+    fun change(c: String) = onAnswer(AnswerInput(Answer.CHANGE, c, note, forChoice.spentFor, forChoice.memberId))
+
     Column(Modifier.padding(20.dp).fillMaxWidth()) {
         Text(subject.title, style = MaterialTheme.typography.titleMedium)
-        subject.suggested?.let { Text("Suggested: ${Nudger.shortCategory(it)}", style = MaterialTheme.typography.bodySmall) }
-        Spacer(Modifier.padding(6.dp))
+        if (direction != Direction.CREDIT) {
+            Text("For", style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 8.dp))
+            Row(Modifier.horizontalScroll(rememberScrollState())) {
+                choices.forEach { c ->
+                    FilterChip(selected = c == forChoice, onClick = { forChoice = c }, label = { Text(c.label) }, modifier = Modifier.padding(end = 6.dp))
+                }
+            }
+        }
+        subject.suggested?.let { sug ->
+            Button(
+                onClick = { onAnswer(AnswerInput(Answer.CONFIRM, note = note, spentFor = forChoice.spentFor, spentForMemberId = forChoice.memberId)) },
+                modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+            ) { Text("Keep ${Nudger.shortCategory(sug)}") }
+        }
         OutlinedTextField(query, { query = it }, label = { Text("Category") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-        LazyColumn(Modifier.heightIn(max = 260.dp)) {
+        LazyColumn(Modifier.heightIn(max = 220.dp)) {
             if (typed != null && typed !in options) item {
-                Text("New: $typed", Modifier.fillMaxWidth().clickable { onSave(typed, note) }.padding(vertical = 10.dp))
+                Text("New: $typed", Modifier.fillMaxWidth().clickable { change(typed) }.padding(vertical = 10.dp))
             }
             items(filtered) { c ->
-                Text(Nudger.shortCategory(c), Modifier.fillMaxWidth().clickable { onSave(c, note) }.padding(vertical = 10.dp))
+                Text(Nudger.shortCategory(c), Modifier.fillMaxWidth().clickable { change(c) }.padding(vertical = 10.dp))
             }
         }
         OutlinedTextField(note, { note = it }, label = { Text("Note (optional)") }, modifier = Modifier.fillMaxWidth())
         Row(Modifier.fillMaxWidth().padding(top = 8.dp)) {
-            TextButton(onClick = { onReject(note) }) { Text("Not a payment") }
+            TextButton(onClick = { onAnswer(AnswerInput(Answer.REJECT, note = note.ifBlank { "not a payment" })) }) { Text("Not a payment") }
             Spacer(Modifier.weight(1f))
             TextButton(onClick = onCancel) { Text("Cancel") }
             Spacer(Modifier.width(4.dp))
+        }
+    }
+}
+
+@Composable
+private fun WhoForm(
+    subject: ChangeActivity.Subject,
+    members: Members?,
+    onPick: (Long) -> Unit,
+    onReject: () -> Unit,
+    onCancel: () -> Unit,
+) {
+    Column(Modifier.padding(20.dp).fillMaxWidth()) {
+        Text(subject.title, style = MaterialTheme.typography.titleMedium)
+        Text("Who made this payment?", modifier = Modifier.padding(vertical = 8.dp))
+        val list = members?.members.orEmpty()
+        if (list.isEmpty()) Text("Members haven't loaded yet. Sync, then try again.", style = MaterialTheme.typography.bodySmall)
+        list.forEach { m ->
+            OutlinedButton(onClick = { onPick(m.id) }, modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
+                Text(if (m.id == members?.me) "Me (${m.displayName})" else m.displayName)
+            }
+        }
+        Row(Modifier.fillMaxWidth().padding(top = 8.dp)) {
+            TextButton(onClick = onReject) { Text("Not a payment") }
+            Spacer(Modifier.weight(1f))
+            TextButton(onClick = onCancel) { Text("Cancel") }
         }
     }
 }
