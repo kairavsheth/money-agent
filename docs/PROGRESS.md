@@ -19,7 +19,9 @@ Exit check: one month of ledger matches the bank statement and Splitwise balance
   one-time codes stored as hashes. `/tick` accepts only the scheduler's OIDC token.
 - Statement import without per-bank templates (`backend/ingest/statement`, ported on 2026-12-03 from
   the owner's tally-integration parser, as the owner asked): any text export, comma or multi-character
-  delimiters (`~|~`, `|||`) or fixed-width multipage text; metadata, footers and repeated page headers
+  delimiters (`~|~`, `|||`) or fixed-width multipage text, plus .xlsx and legacy .xls workbooks
+  (fullest sheet flattened to tab-separated text, dates rebuilt from the cell's serial) and HTML tables
+  saved as .xls (spreadsheet libraries approved by the owner on 2026-12-03); metadata, footers and repeated page headers
   skipped; columns found by header synonyms or data shape; Cr/Dr indicators; account number, period
   and summary balances read from the header and summary. A statement printed for another account
   (last four digits) is refused. Opening balance from the first running balance, else the summary's
@@ -39,8 +41,8 @@ Exit check: one month of ledger matches the bank statement and Splitwise balance
 ### Not yet / deferred
 
 - CAS import: moved to P5 by the owner on 2026-12-03, where lots and capital gains are built.
-- PDF statements, and XLS/XLSX workbooks (tally-integration flattens the largest sheet to tab-separated
-  text before the same parser; needs a spreadsheet library, so it waits for a go-ahead on the dependency).
+- PDF statements. Formula cells in legacy .xls files are not read (the reader skips them; bank
+  exports carry values, not formulas).
 - Realised capital gains cross-check in the books check (no lots or disposals exist before P5).
 - Member-to-member balances in `GET /balances` (attribution lands in P3).
 

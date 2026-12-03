@@ -30,7 +30,7 @@ const usage = `moneyctl <command> [flags]
   invite -household ID (-name NAME [-role member|admin] | -member ID)
                                              one-time code for a new member or another phone
   link-splitwise -member ID -token-env VAR   link a member's Splitwise (API key read from $VAR)
-  import-statement -member ID -account ID [-closing PAISE] FILE      any text export (csv, ~|~, fixed-width)
+  import-statement -member ID -account ID [-closing PAISE] FILE      any export (csv, ~|~, fixed-width, xlsx, xls)
   check-assertions -household ID             open "missing transaction" items for balance gaps
   tick                                       run due jobs now (as /tick does)
   decrypt-backup -in FILE -out FILE          decrypt a nightly backup with $BACKUP_KEY

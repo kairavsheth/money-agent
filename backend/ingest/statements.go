@@ -28,9 +28,10 @@ type Row struct {
 	Balance     *int64 // statement's running balance as printed (positive = in credit / amount owed on a card)
 }
 
-// ParseStatement reads any text statement export (see package statement) into rows in date order.
+// ParseStatement reads a statement export (any text layout, .xlsx, .xls or an HTML table; see package
+// statement) into rows in date order.
 func ParseStatement(data []byte) (*statement.Statement, []Row, error) {
-	st, err := statement.Parse(data)
+	st, err := statement.ParseFile(data)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -118,7 +119,7 @@ const cardRounding = 99
 // (categorising is P2) and records the statement's balances as assertions. q must be a member
 // transaction so row-level security decides which accounts may be imported into.
 //
-// Any text export works (see package statement). The account number printed on the statement must
+// Any text export, workbook or HTML table works (see package statement). The account number printed on the statement must
 // end in the registry's last four digits when both are known.
 //
 // Idempotent: a re-uploaded file is recognised by its hash, and each line becomes a raw_event keyed

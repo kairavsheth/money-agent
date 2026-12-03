@@ -83,7 +83,7 @@ moneyctl link-splitwise -member 1 -token-env SPLITWISE_TOKEN_KAIRAV
 
 Until the Android app lands (P1), the API can be driven with any client that signs requests (see
 `backend/auth`), or with `moneyctl import-statement -member ID -account ID FILE` for statements (any text export: CSV,
-`~|~`-delimited or fixed-width).
+`~|~`-delimited or fixed-width, or an .xlsx/.xls workbook).
 
 The Splitwise key: register an app at https://secure.splitwise.com/apps and copy its API key. It
 reads everything your Splitwise account can see; P0 never writes to Splitwise.
