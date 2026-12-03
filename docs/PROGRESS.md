@@ -92,9 +92,25 @@ they need real use; each stage records what is still unverified.
   hours opens an item through the `heartbeat_watch` job), `POST /devices/fcm`.
 - API contract for the app: `docs/api.md`.
 
+### Built (Android, `android/`, see docs/android.md)
+
+- Kotlin + Compose app with a pure JVM `core` module for everything testable: redactor (the backend's
+  cases plus a stricter OTP rule), 23 sender templates written from scratch (HDFC, ICICI, SBI, Axis,
+  Kotak SMS; Google Pay, PhonePe, Paytm notifications) with 82 synthetic fixtures, capture policy,
+  SMS-vs-notification dedupe, quiet hours, request signing, API client.
+- Android Keystore P-256 device key and invite registration; Room + SQLCipher queue (key wrapped by
+  the Keystore); WorkManager sync to `/events` and `/answers`; heads-up nudge within 5 seconds with
+  Confirm, Change and "Not a payment"; quiet hours; heartbeat every 6 hours; a foreground service to
+  survive aggressive battery managers.
+- CI job `android`: core tests, lint, debug and release APKs uploaded as an artifact.
+- `E2eTest` drove the phone client against this backend (local Postgres 16) on 2026-12-03: register
+  with P-256, new and unparsed events, idempotent resend, cross-source duplicate, change and reject
+  answers, 409 on a second answer, heartbeat, forged signature refused. All passed.
+
 ### Not yet
 
-- The Android app (its own thread; integrated through its PR).
+- Running the app on a real phone for the exit check (2 weeks of real alerts). The templates are
+  synthetic; expect to add or adjust some from the first days of unparsed events.
 - Cross-phone routing of nudges (P3: the account manager is asked "who made this?").
 - A capture and its statement line can fall on different dates; a running-balance assertion on the
   earlier date then reports a gap until the next day's balance. Rare (card posting lag); watch for it.

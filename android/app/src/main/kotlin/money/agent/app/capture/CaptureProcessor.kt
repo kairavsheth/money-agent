@@ -1,0 +1,85 @@
+package money.agent.app.capture
+
+import android.content.Context
+import android.util.Log
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.withTimeoutOrNull
+import money.agent.app.data.CaptureDao
+import money.agent.app.data.CaptureRow
+import money.agent.app.nudge.Nudger
+import money.agent.app.sync.SyncEngine
+import money.agent.app.sync.SyncScheduler
+import money.agent.core.CapturePolicy
+import money.agent.core.Dedupe
+import money.agent.core.ParsedTxn
+import money.agent.core.Source
+import money.agent.core.api.ApiJson
+import java.time.Instant
+import java.time.OffsetDateTime
+import java.time.ZoneId
+import javax.inject.Inject
+import javax.inject.Singleton
+
+/**
+ * One path for every alert, from the SMS receiver and the notification listener:
+ * filter, parse and redact, store encrypted, then nudge within 5 seconds.
+ *
+ * The nudge comes from the backend's answer when the network gives one in [SYNC_BUDGET_MS] (it
+ * carries the proposal and a suggested category); otherwise from the phone's own parse, and the
+ * backend's suggestion replaces it in place once the queue drains.
+ */
+@Singleton
+class CaptureProcessor @Inject constructor(
+    @ApplicationContext private val context: Context,
+    private val policy: CapturePolicy,
+    private val captures: CaptureDao,
+    private val engine: SyncEngine,
+    private val nudger: Nudger,
+) {
+    suspend fun process(source: Source, sender: String, text: String, receivedAtMillis: Long) {
+        val receivedAt = OffsetDateTime.ofInstant(Instant.ofEpochMilli(receivedAtMillis), ZoneId.systemDefault())
+        val clientId = CapturePolicy.clientId(source, sender, text, receivedAtMillis)
+        val captured = policy.capture(source, sender, text, receivedAt, clientId) ?: return
+        val e = captured.event
+        val rowId = captures.insert(
+            CaptureRow(
+                clientId = clientId,
+                source = if (source == Source.SMS) "sms" else "notification",
+                sender = e.sender,
+                rawText = captured.rawText,
+                textRedacted = e.textRedacted,
+                receivedAt = e.receivedAt,
+                receivedAtMillis = receivedAtMillis,
+                parsedJson = e.parsed?.let { ApiJson.encodeToString(ParsedTxn.serializer(), it) },
+            ),
+        )
+        if (rowId <= 0) return // the same alert again (a listener re-post); already handled
+
+        e.parsed?.let { parsed ->
+            val since = receivedAtMillis - Dedupe.WINDOW.toMillis()
+            val recent = captures.parsedSince(since, rowId).mapNotNull { r ->
+                val p = r.parsedJson?.let { runCatching { ApiJson.decodeFromString(ParsedTxn.serializer(), it) }.getOrNull() }
+                    ?: return@mapNotNull null
+                Dedupe.Seen(
+                    r.clientId, if (r.source == "sms") Source.SMS else Source.NOTIFICATION, p,
+                    OffsetDateTime.ofInstant(Instant.ofEpochMilli(r.receivedAtMillis), ZoneId.systemDefault()),
+                )
+            }
+            Dedupe.findDuplicate(parsed, source, receivedAt, recent)?.let { captures.markDuplicate(rowId, it.clientId) }
+        }
+
+        val synced = withTimeoutOrNull(SYNC_BUDGET_MS) { engine.sync() } == SyncEngine.Outcome.DONE
+        val row = captures.byId(rowId) ?: return
+        if (!synced || row.state == CaptureRow.STATE_PENDING) {
+            if (!row.nudgeShown) nudger.showLocal(row)
+            SyncScheduler.syncSoon(context)
+        }
+        Log.d(TAG, "captured ${row.clientId} parsed=${row.parsedJson != null} synced=$synced")
+    }
+
+    companion object {
+        private const val TAG = "Capture"
+        /** Leaves time to post the nudge inside the 5-second promise. */
+        const val SYNC_BUDGET_MS = 3_500L
+    }
+}
