@@ -258,6 +258,11 @@ func ImportCAS(ctx context.Context, q db.Q, req CASRequest) (*CASResult, error) 
 				req.HouseholdID, pool.ID, instID, asOf, QtyText(new(big.Rat).SetFrac64(s.Closing, 10000)), fileEvent); err != nil {
 				return nil, err
 			}
+			if s.CloseNAV > 0 && s.ISIN != "" {
+				if err := RecordPrice(ctx, q, instID, asOf, "cas", NAVPaise(s.CloseNAV)); err != nil {
+					return nil, err
+				}
+			}
 			touched[k] = true
 		}
 	}
