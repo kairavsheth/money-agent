@@ -48,7 +48,7 @@ const (
 	RiskText    = "text"
 )
 
-// Price is nano-USD per million units: tokens, or for speech models, per minute (per_minute: true).
+// Price is nano-USD per million tokens, or for speech models (per_minute: true) nano-USD per minute.
 // Parsed exactly from a decimal string, so no float ever touches a cost.
 type Price int64
 
@@ -68,7 +68,15 @@ func parseNanoUSD(s string) (int64, error) {
 	if whole == "" {
 		whole = "0"
 	}
-	if len(frac) > 9 || strings.HasPrefix(s, "-") {
+	digits := func(x string) bool {
+		for _, r := range x {
+			if r < '0' || r > '9' {
+				return false
+			}
+		}
+		return true
+	}
+	if len(frac) > 9 || !digits(whole) || !digits(frac) {
 		return 0, fmt.Errorf("price %q: want a non-negative decimal with at most 9 places", s)
 	}
 	w, err := strconv.ParseInt(whole, 10, 64)
@@ -118,7 +126,7 @@ func (m Model) Has(c string) bool { return slices.Contains(m.Capabilities, c) }
 // Cost is the list price of a call in nano-USD, rounded up.
 func (m Model) Cost(r Response) int64 {
 	if m.PerMinute {
-		return ceilDiv(int64(m.PriceIn)*r.AudioMS, 60_000*1_000_000)
+		return ceilDiv(int64(m.PriceIn)*r.AudioMS, 60_000) // PriceIn is nano-USD per minute
 	}
 	return ceilDiv(int64(m.PriceIn)*int64(r.TokensIn)+int64(m.PriceOut)*int64(r.TokensOut), 1_000_000)
 }

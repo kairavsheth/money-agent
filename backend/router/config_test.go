@@ -188,7 +188,6 @@ func TestParseNanoUSD(t *testing.T) {
 }
 
 func TestParseNanoUSDSignedFraction(t *testing.T) {
-	t.Skip("BUG: config.go parseNanoUSD accepts a signed fraction: \"1.-5\" parses (ParseInt takes the sign) as 500000000 instead of being rejected")
 	if got, err := parseNanoUSD("1.-5"); err == nil {
 		t.Errorf("got %d, want an error", got)
 	}
@@ -235,7 +234,6 @@ func TestModelCost(t *testing.T) {
 }
 
 func TestModelCostPerMinuteScale(t *testing.T) {
-	t.Skip("BUG: config.go Model.Cost divides per-minute cost by 60000*1e6, but a per-minute PriceIn is already nano-USD per minute (0.00051 -> 510000), so the extra 1e6 makes speech calls cost 1e6 times too little (1 minute of whisper = 1 nano-USD, want 510000)")
 	whisper := Model{PriceIn: 510_000, PerMinute: true}
 	cases := []struct {
 		name string
@@ -254,9 +252,9 @@ func TestModelCostPerMinuteScale(t *testing.T) {
 
 func TestModelCostPerMinuteCurrent(t *testing.T) {
 	whisper := Model{PriceIn: 510_000, PerMinute: true}
-	// guards the rounding-up and zero behaviour that holds whatever the scale
-	if got := whisper.Cost(Response{AudioMS: 1}); got != 1 {
-		t.Errorf("1ms = %d, want 1 (rounded up)", got)
+	// 1ms of a $0.00051/min model is 8.5 nano-USD, rounded up
+	if got := whisper.Cost(Response{AudioMS: 1}); got != 9 {
+		t.Errorf("1ms = %d, want 9 (rounded up)", got)
 	}
 	if got := whisper.Cost(Response{}); got != 0 {
 		t.Errorf("no audio = %d, want 0", got)

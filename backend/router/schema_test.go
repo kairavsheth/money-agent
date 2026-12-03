@@ -188,7 +188,6 @@ func TestSchemaValidate(t *testing.T) {
 }
 
 func TestSchemaIntegerAcceptsWholeFloat(t *testing.T) {
-	t.Skip("BUG: schema.go isType: an integer-typed field rejects 2.0 and 1e2 because json.Number.Int64 fails on them; JSON Schema treats whole-valued numbers as integers")
 	if _, err := uValidate(t, uCompile(t, `{"type":"integer"}`), `2.0`); err != nil {
 		t.Error(err)
 	}
@@ -354,7 +353,6 @@ func TestDecodeJSON(t *testing.T) {
 }
 
 func TestDecodeJSONTrailingCloser(t *testing.T) {
-	t.Skip("BUG: schema.go decodeJSON uses dec.More(), which is false when the next byte is '}' or ']', so `{\"a\":1}}` is accepted despite trailing data")
 	for _, b := range []string{`{"a":1}}`, `{"a":1}]`} {
 		if _, err := decodeJSON([]byte(b)); err == nil {
 			t.Errorf("%q: want error", b)

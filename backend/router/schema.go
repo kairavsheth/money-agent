@@ -3,6 +3,7 @@ package router
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"math"
 	"regexp"
 	"slices"
@@ -348,8 +349,8 @@ func isType(v any, t string) bool {
 		if !ok {
 			return false
 		}
-		_, err := n.Int64()
-		return err == nil
+		f, err := n.Float64()
+		return err == nil && f == math.Trunc(f) // 2.0 and 1e2 are integers too
 	case "boolean":
 		_, ok := v.(bool)
 		return ok
@@ -377,18 +378,35 @@ func typeName(v any) string {
 	return fmt.Sprintf("%T", v)
 }
 
-// jsonEqual compares two decoded JSON values; numbers compare by value.
+// jsonEqual compares two decoded JSON values; numbers compare by value at any depth.
 func jsonEqual(a, b any) bool {
-	an, aok := a.(json.Number)
-	bn, bok := b.(json.Number)
-	if aok && bok {
-		af, _ := an.Float64()
-		bf, _ := bn.Float64()
-		return af == bf
-	}
-	ab, _ := json.Marshal(a)
-	bb, _ := json.Marshal(b)
+	ab, _ := json.Marshal(numbersByValue(a))
+	bb, _ := json.Marshal(numbersByValue(b))
 	return string(ab) == string(bb)
+}
+
+// numbersByValue replaces every json.Number with its float64 value, so 1, 1.0 and 1e0 marshal alike.
+func numbersByValue(v any) any {
+	switch x := v.(type) {
+	case json.Number:
+		if f, err := x.Float64(); err == nil {
+			return f
+		}
+		return x.String()
+	case map[string]any:
+		out := make(map[string]any, len(x))
+		for k, c := range x {
+			out[k] = numbersByValue(c)
+		}
+		return out
+	case []any:
+		out := make([]any, len(x))
+		for i, c := range x {
+			out[i] = numbersByValue(c)
+		}
+		return out
+	}
+	return v
 }
 
 // stripLiteral returns the schema without x-literal keys, for sending to a provider.
@@ -439,7 +457,7 @@ func decodeJSON(b []byte) (any, error) {
 	if err := dec.Decode(&v); err != nil {
 		return nil, err
 	}
-	if dec.More() {
+	if _, err := dec.Token(); err != io.EOF {
 		return nil, fmt.Errorf("trailing data after JSON value")
 	}
 	return v, nil

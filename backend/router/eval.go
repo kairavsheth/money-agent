@@ -244,7 +244,12 @@ func canonAmount(s string) (string, bool) {
 		low = strings.TrimSpace(strings.TrimPrefix(low, p))
 	}
 	neg := strings.HasPrefix(low, "-")
-	n, ok := canonNumber(strings.TrimLeft(low, "+-"))
+	low = strings.TrimLeft(low, "+-")
+	// "0123" is an identifier (last four digits, a reference), not an amount: compare it as text.
+	if len(low) > 1 && low[0] == '0' && low[1] >= '0' && low[1] <= '9' {
+		return "", false
+	}
+	n, ok := canonNumber(low)
 	if neg && ok {
 		n = "-" + n
 	}
