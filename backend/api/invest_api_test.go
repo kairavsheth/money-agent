@@ -129,4 +129,28 @@ func TestInvestAPI(t *testing.T) {
 	if st != 201 || out["id"] == nil {
 		t.Fatalf("tax run: %d %v", st, out)
 	}
+
+	// Planning: a price, the harvesting plan (blocked until rules are approved), advance tax (no
+	// approved schedule: 409), and the filing pack as JSON and CSV.
+	if st, out := asha.json("POST", "/invest/prices", map[string]any{"isin": "INE700A01033", "as_of": "2026-03-01", "price_paise": "45000"}); st != 201 {
+		t.Fatalf("price: %d %v", st, out)
+	}
+	if st, out := asha.json("POST", "/invest/prices", map[string]any{"isin": "INE000000000", "as_of": "2026-03-01", "price_paise": "1"}); st != 400 {
+		t.Fatalf("unknown ISIN: %d %v", st, out)
+	}
+	// No rule is approved, so the plan is blocked rather than guessing the exemption.
+	if st, out := asha.do("GET", "/tax/harvest", "", nil); st != 200 || out["complete"] != false {
+		t.Fatalf("harvest: %d %v", st, out)
+	}
+	if st, out := asha.do("GET", "/tax/advance-tax", "", nil); st != 409 {
+		t.Fatalf("advance tax without a schedule: %d %v", st, out)
+	}
+	st, out = asha.do("POST", "/tax/filing-pack?fy=2025-26", "", nil)
+	if st != 201 || out["tax_run_id"] == nil || out["owner"] != "Asha" {
+		t.Fatalf("filing pack: %d %v", st, out)
+	}
+	st, raw = asha.raw("POST", "/tax/filing-pack?fy=2025-26&format=csv")
+	if st != 201 || !bytes.HasPrefix(raw, []byte("isin,instrument,qty")) {
+		t.Fatalf("filing pack CSV: %d %s", st, raw)
+	}
 }

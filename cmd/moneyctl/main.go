@@ -9,6 +9,7 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"os"
 	"strconv"
 	"time"
@@ -32,6 +33,7 @@ import (
 	"github.com/kairavsheth/money-agent/backend/secrets"
 	"github.com/kairavsheth/money-agent/backend/splitwise"
 	"github.com/kairavsheth/money-agent/backend/tax"
+	"github.com/kairavsheth/money-agent/backend/taxplan"
 )
 
 const usage = `moneyctl <command> [flags]
@@ -60,6 +62,13 @@ const usage = `moneyctl <command> [flags]
   rules-golden [-draft ID ...]               run the golden tests (with drafts laid over the approved rules)
   rules-activate -version ID -approver NAME  approve a cited draft
   tax-capital-gains -member ID -fy 2025-26   compute and store a capital-gains run
+  set-price -isin ISIN -date YYYY-MM-DD -paise P
+                                             a unit price for planning (decimals allowed)
+  fetch-amfi [-url URL]                      record today's fund NAVs from AMFI (the nightly job does this)
+  harvest-plan -member ID [-date D]          gains that can be taken tax-free, and losses that cut tax
+  advance-tax -member ID [-date D]           next instalment and the tax on gains realised so far
+  filing-pack -member ID -fy 2025-26 [-csv FILE]
+                                             the year-end pack (stored as a tax run)
   add-email-route -member ID -address ADDR   mail sent to ADDR (via the Email Worker) belongs to this member
   check-assertions -household ID             open "missing transaction" items for balance gaps
   tick                                       run due jobs now (as /tick does)
@@ -416,6 +425,95 @@ func run(ctx context.Context, cmd string, fs *flag.FlagSet, args []string) error
 			return err
 		})
 
+	case "set-price":
+		isin := fs.String("isin", "", "")
+		asOf := fs.String("date", "", "YYYY-MM-DD")
+		price := fs.String("paise", "", "price per unit in paise, decimals allowed")
+		fs.Parse(args)
+		on, err := time.Parse("2006-01-02", *asOf)
+		if err != nil {
+			return fmt.Errorf("-date must be YYYY-MM-DD")
+		}
+		if err := db.InTx(ctx, sys, func(tx pgx.Tx) error { return invest.SetPrice(ctx, tx, *isin, on, *price) }); err != nil {
+			return err
+		}
+		out(map[string]any{"isin": *isin, "as_of": *asOf, "price_paise": *price})
+		return nil
+
+	case "fetch-amfi":
+		url := fs.String("url", invest.AMFIURL, "")
+		fs.Parse(args)
+		data, err := invest.FetchAMFI(ctx, &http.Client{Timeout: time.Minute}, *url)
+		if err != nil {
+			return err
+		}
+		return db.InTx(ctx, sys, func(tx pgx.Tx) error {
+			n, err := invest.RecordAMFI(ctx, tx, data)
+			out(map[string]any{"prices": n})
+			return err
+		})
+
+	case "harvest-plan":
+		member := fs.Int64("member", 0, "")
+		on := fs.String("date", "", "YYYY-MM-DD (default today, IST)")
+		fs.Parse(args)
+		hh, day, err := memberDay(ctx, sys, *member, *on)
+		if err != nil {
+			return err
+		}
+		return db.InTx(ctx, sys, func(tx pgx.Tx) error {
+			p, err := taxplan.Plan(ctx, tx, hh, *member, day)
+			out(p)
+			return err
+		})
+
+	case "advance-tax":
+		member := fs.Int64("member", 0, "")
+		on := fs.String("date", "", "YYYY-MM-DD (default today, IST)")
+		fs.Parse(args)
+		hh, day, err := memberDay(ctx, sys, *member, *on)
+		if err != nil {
+			return err
+		}
+		from, _, _ := tax.ParseFY(tax.FYLabel(day))
+		return db.InTx(ctx, sys, func(tx pgx.Tx) error {
+			ds, err := tax.LoadDisposals(ctx, tx, hh, *member, from, day)
+			if err != nil {
+				return err
+			}
+			st, err := tax.AdvanceTax(ctx, tax.DBRules{Q: tx}, day, ds)
+			out(st)
+			return err
+		})
+
+	case "filing-pack":
+		member := fs.Int64("member", 0, "")
+		fy := fs.String("fy", "", "financial year, e.g. 2025-26")
+		csvPath := fs.String("csv", "", "also write the capital-gains schedule as CSV here")
+		fs.Parse(args)
+		hh, _, err := memberDay(ctx, sys, *member, "")
+		if err != nil {
+			return err
+		}
+		return db.InTx(ctx, sys, func(tx pgx.Tx) error {
+			p, err := taxplan.FilingPack(ctx, tx, hh, *member, *fy)
+			if err != nil {
+				return err
+			}
+			if *csvPath != "" {
+				f, err := os.Create(*csvPath)
+				if err != nil {
+					return err
+				}
+				defer f.Close()
+				if err := p.WriteScheduleCSV(f); err != nil {
+					return err
+				}
+			}
+			out(p)
+			return nil
+		})
+
 	case "add-email-route":
 		member := fs.Int64("member", 0, "")
 		address := fs.String("address", "", "recipient address on the owner's domain")
@@ -497,4 +595,21 @@ func (s *int64Slice) Set(v string) error {
 		*s = append(*s, n)
 	}
 	return err
+}
+
+// memberDay finds a member's household and a day (YYYY-MM-DD, or today in IST).
+func memberDay(ctx context.Context, sys *pgxpool.Pool, member int64, on string) (int64, time.Time, error) {
+	var hh int64
+	if err := sys.QueryRow(ctx, `SELECT household_id FROM member WHERE id = $1`, member).Scan(&hh); err != nil {
+		return 0, time.Time{}, fmt.Errorf("member %d: %w", member, err)
+	}
+	if on == "" {
+		y, m, d := time.Now().In(taxplan.IST).Date()
+		return hh, time.Date(y, m, d, 0, 0, 0, 0, time.UTC), nil
+	}
+	day, err := time.Parse("2006-01-02", on)
+	if err != nil {
+		return 0, time.Time{}, fmt.Errorf("-date must be YYYY-MM-DD")
+	}
+	return hh, day, nil
 }

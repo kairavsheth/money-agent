@@ -17,6 +17,7 @@ import (
 	"github.com/kairavsheth/money-agent/backend/db"
 	"github.com/kairavsheth/money-agent/backend/ingest/email"
 	"github.com/kairavsheth/money-agent/backend/ingest/statement"
+	"github.com/kairavsheth/money-agent/backend/invest"
 	"github.com/kairavsheth/money-agent/backend/router"
 	"github.com/kairavsheth/money-agent/backend/secrets"
 	"github.com/kairavsheth/money-agent/backend/storage"
@@ -63,6 +64,7 @@ func Runner(e Env, sys, app *pgxpool.Pool, log *slog.Logger) *tick.Runner {
 	r := &tick.Runner{
 		Sys: sys, App: app, Store: storage.FromEnv(), Checker: books.Checker{Command: cmd},
 		SysDSN: e.DatabaseURL, Splitwise: tick.SplitwiseFromEnv(os.Getenv("SPLITWISE_BASE_URL")),
+		AMFIURL: amfiURL(),
 	}
 	if rt, err := router.FromEnv(os.Getenv, sys, log); err != nil {
 		log.Error("model router not configured", "err", err)
@@ -125,3 +127,16 @@ func Email(sys, app *pgxpool.Pool, store storage.Store, secretsKey []byte, log *
 
 // Docling reads DOCLING_URL (see statement.DoclingFromEnv).
 func Docling() *statement.Docling { return statement.DoclingFromEnv(os.Getenv) }
+
+// amfiURL is where fund NAVs come from each night: AMFI_NAV_URL, else AMFI's public file. "off"
+// turns the job off.
+func amfiURL() string {
+	switch u := os.Getenv("AMFI_NAV_URL"); u {
+	case "":
+		return invest.AMFIURL
+	case "off":
+		return ""
+	default:
+		return u
+	}
+}

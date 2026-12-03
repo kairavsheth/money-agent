@@ -156,6 +156,28 @@ household's stored details, the investor's first).
   tax figure is given) while any sale is blocked, with each reason under `result.blocked`: an
   instrument whose facts are only a guess, no approved rule, or a missing 2018 fair market value.
 
+Planning (computed for the caller, today in IST):
+
+- `GET /tax/harvest`: `200 {"fy", "complete", "blocked", "exemption_limit_paise", "exemption_used_paise",
+  "exemption_left_paise", "tax_so_far_paise", "gains": [...], "losses": [...], "skipped"}`. Each gain
+  candidate is the most units of one holding (pool and instrument) that can be sold FIFO today without
+  raising the year's tax; each loss candidate is selling a whole holding at a loss, with
+  `extra_tax_paise` negative. Candidates are worked out one at a time: the exemption left is shared.
+  Holdings without a price from the last 10 days are listed under `skipped`.
+- `GET /tax/advance-tax`: `200 {"fy", "instalments": [{"due", "cumulative_pct"}], "next",
+  "capital_gains", "trace"}`. No instalment amount is given (it depends on total income). `409` when no
+  advance-tax schedule is approved.
+- `POST /tax/filing-pack?fy=2025-26` (`&format=csv` for the capital-gains schedule as CSV): the
+  year-end pack, stored as a tax run. `201 {"tax_run_id", "owner", "complete", "capital_gains",
+  "schedule", "speculative", "dividends" (by advance-tax period), "dividend_total_paise", "tds_paise",
+  "stt_paise", "open_issues", "warnings"}`.
+- `POST /invest/prices` `{"isin", "as_of": "2026-03-01", "price_paise": "150000"}`: a unit price for
+  planning. Fund NAVs also come from each CAS and from AMFI's daily file.
+
+The daily job opens inbox items of kind `tax_harvest` (15 Feb, 1, 15 and 24 March, when there is
+something to take or the plan is blocked) and `advance_tax` (the week before an instalment, when tax on
+realised gains is owed or can't be worked out).
+
 Problems needing a person open inbox items: `missing_acquisition` (a sale with no purchase on record,
 or a CAS opening balance bought before any statement here), `holdings_mismatch` (a statement's closing
 units differ from the replayed lots), `cas_unhandled` (a CAS line the importer does not understand).

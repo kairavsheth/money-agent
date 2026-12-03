@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"time"
 
@@ -19,10 +20,12 @@ import (
 	"github.com/kairavsheth/money-agent/backend/db"
 	"github.com/kairavsheth/money-agent/backend/gate"
 	"github.com/kairavsheth/money-agent/backend/ingest/email"
+	"github.com/kairavsheth/money-agent/backend/invest"
 	"github.com/kairavsheth/money-agent/backend/ledger"
 	"github.com/kairavsheth/money-agent/backend/parsers"
 	"github.com/kairavsheth/money-agent/backend/splitwise"
 	"github.com/kairavsheth/money-agent/backend/storage"
+	"github.com/kairavsheth/money-agent/backend/taxplan"
 )
 
 var IST = time.FixedZone("IST", 5*3600+1800)
@@ -37,6 +40,10 @@ const (
 	KindDigest    = "evening_digest"
 	KindLadder    = "autonomy_ladder"
 	KindParse     = "parse_fallback"
+	KindTax       = "tax_reminders"
+	KindPrices    = "amfi_prices"
+	taxAtIST      = "09:30"
+	pricesAtIST   = "23:30"
 	digestAtIST   = "21:00"
 	ladderAtIST   = "02:00"
 	pollEvery     = 15 * time.Minute
@@ -63,6 +70,9 @@ type Runner struct {
 	// Shadows runs the model router's queued shadow calls until the deadline (router.RunShadows).
 	// Nil: no shadow job is scheduled.
 	Shadows func(ctx context.Context, deadline time.Time) (any, error)
+	// AMFIURL is where fund NAVs are fetched from each night (invest.AMFIURL); empty: no price job.
+	AMFIURL    string
+	HTTPClient *http.Client
 }
 
 // JobResult is one job's outcome in the /tick response.
@@ -109,7 +119,7 @@ func (r *Runner) ensureJobs(ctx context.Context) error {
 			SELECT $1, h.id, '' FROM household h ON CONFLICT DO NOTHING`, KindParse); err != nil {
 			return err
 		}
-		for _, k := range []string{KindDigest, KindLadder} {
+		for _, k := range []string{KindDigest, KindLadder, KindTax} {
 			if _, err := tx.Exec(ctx, `INSERT INTO job (kind, household_id, scope, next_run_at)
 				SELECT $1, h.id, '', $2 FROM household h ON CONFLICT DO NOTHING`, k, r.next(k, r.now())); err != nil {
 				return err
@@ -119,8 +129,8 @@ func (r *Runner) ensureJobs(ctx context.Context) error {
 			SELECT $1, c.household_id, 'member:' || c.member_id FROM splitwise_connection c ON CONFLICT DO NOTHING`, KindSplitwise); err != nil {
 			return err
 		}
-		for _, kind := range []string{KindBackup, KindEmail, KindShadow} {
-			if (kind == KindEmail && r.Email == nil) || (kind == KindShadow && r.Shadows == nil) {
+		for _, kind := range []string{KindBackup, KindEmail, KindShadow, KindPrices} {
+			if (kind == KindEmail && r.Email == nil) || (kind == KindShadow && r.Shadows == nil) || (kind == KindPrices && r.AMFIURL == "") {
 				continue
 			}
 			if _, err := tx.Exec(ctx, `INSERT INTO job (kind, household_id, scope) SELECT $1, NULL, ''
@@ -160,6 +170,10 @@ func (r *Runner) next(kind string, t time.Time) time.Time {
 		return nextDaily(t, digestAtIST)
 	case KindLadder:
 		return nextDaily(t, ladderAtIST)
+	case KindTax:
+		return nextDaily(t, taxAtIST)
+	case KindPrices:
+		return nextDaily(t, pricesAtIST)
 	default:
 		return t.Add(pollEvery)
 	}
@@ -321,6 +335,30 @@ func (r *Runner) runOne(ctx context.Context, c *claimed) (any, error) {
 			return
 		})
 		return map[string]any{"ladder": did}, err
+
+	case KindTax:
+		var res *taxplan.RemindResult
+		err := db.InTx(ctx, r.Sys, func(tx pgx.Tx) (err error) {
+			res, err = taxplan.Remind(ctx, tx, *c.hh, r.now())
+			return
+		})
+		return res, err
+
+	case KindPrices:
+		client := r.HTTPClient
+		if client == nil {
+			client = &http.Client{Timeout: time.Minute}
+		}
+		data, err := invest.FetchAMFI(ctx, client, r.AMFIURL)
+		if err != nil {
+			return nil, err
+		}
+		var n int
+		err = db.InTx(ctx, r.Sys, func(tx pgx.Tx) (err error) {
+			n, err = invest.RecordAMFI(ctx, tx, data)
+			return
+		})
+		return map[string]any{"prices": n}, err
 
 	case KindBackup:
 		if r.BackupKey == nil {
