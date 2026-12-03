@@ -128,3 +128,31 @@ Exit check: at least 60% auto-posted with under 2% edited.
 - Not yet tried on real bank mail. Password hints from real banks may use wording the hint reader
   doesn't know; every pattern is still tried, so this costs attempts, not imports.
 - The app has no screen yet for the statement inbox items. They are answered with the API.
+
+### Gate and templates (built)
+
+- Confidence gate (`backend/gate`): a proposal auto-posts only when the parse confidence, the
+  merchant's confirmations (no override since), the cap and a known merchant all pass. Policies by
+  merchant, then document kind, then global; a disabled specific policy excludes a merchant.
+- Auto-posts land in the remembered category, are stamped, and get a silent `auto_posted` nudge.
+  Confirming one counts as a confirmation; changing it moves the money and counts against the gate.
+- Autonomy ladder (`autonomy_ladder` job, 02:00 IST): switches auto-posting off (and tells the owner)
+  when over 2% of at least 20 auto-posts in 14 days were edited; after 30 days with under 1% edited
+  over at least 50 auto-posts it doubles the cap, never past ₹25,000 on its own. Every change is
+  logged in `gate_policy_event`.
+- Evening digest (`evening_digest` job, 21:00 IST): unanswered detail nudges older than an hour fold
+  into one inbox item per member.
+- Template learning (`backend/parsers`): unparsed phone events and alert emails queue in
+  `parse_attempt`; the
+  `parse_fallback` job reads them with active templates, then the LLM (through the model router's
+  `parsers.LLM`). A model read is refused unless its amount is printed in the text, is capped at 0.9
+  confidence (it always asks), and drafts a candidate template mechanically (the text with the read
+  values as named groups, every other number and month name generalised; checked to read the text
+  back). Answers promote a candidate after 5 confirmations with no failure and retire any template
+  after 2 rejections. `GET /templates` serves active ones to phones, which report the id they used.
+
+### Gate and templates: not yet
+
+- The LLM itself: wired once the model router lands (until then unparsed events wait for templates).
+- Phone side of templates and auto-post notifications (Android thread).
+- Statement-side template failures (a captured amount a statement contradicts) don't count yet.
