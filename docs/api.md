@@ -147,6 +147,13 @@ Balances come from who paid (the account's owner, or the pool for a family accou
 it was for, and the settlement policy for (account, member). Money moved between two household
 accounts is paired automatically: it is neither spending nor income, and it settles balances.
 
+A balance of ₹100 or more shows in `GET /inbox` for the debtor (the admin for the pool) as kind
+`settle_up`, titled like "Pay Kairav ₹400 to settle up", with `payload` `{debtor_member_id,
+creditor_member_id, amount_paise, creditor_name, vpa, upi_link}`. `upi_link` is empty when the
+creditor has no UPI ID on an account they own. The amount follows the balance, and the item resolves
+on its own once the balance is gone. An unanswered details question becomes a `details_overdue` item
+for the account's managers after three days.
+
 ## Device housekeeping
 
 - `POST /heartbeat` `{"app_version": "0.1.0", "sms_permission": true, "listener_enabled": true}` every 6
@@ -193,3 +200,47 @@ household's stored details, the investor's first).
 Problems needing a person open inbox items: `missing_acquisition` (a sale with no purchase on record,
 or a CAS opening balance bought before any statement here), `holdings_mismatch` (a statement's closing
 units differ from the replayed lots), `cas_unhandled` (a CAS line the importer does not understand).
+
+## Contacts
+
+Phones link only the contacts the member picks, and never send a phone number: `phone_sha256` is the
+lowercase hex SHA-256 of the number (64 characters; anything else is `400`). Contacts are per member;
+nobody else in the household sees them.
+
+`POST /contacts`, 1 to 500 contacts:
+
+```json
+{"contacts": [{"name": "Priya Shah", "phone_sha256": "3f1c...e9", "vpas": ["priya.s@okhdfc"], "splitwise_user_id": 200}]}
+```
+
+Keyed by `phone_sha256`: sending a contact again renames it, sets the Splitwise user if given and adds
+UPI IDs (nothing is removed). UPI IDs sent here are confirmed. One the server learned from a payment
+(below) keeps its `learned_from` and becomes confirmed when the phone sends it. Answer
+`200 {"contacts": [...]}` with the contacts as stored, in the order sent.
+
+`GET /contacts`: the member's contacts by name, confirmed UPI IDs first:
+
+```json
+{"contacts": [{"id": 4, "name": "Priya Shah", "phone_sha256": "3f1c...e9", "splitwise_user_id": 200,
+  "vpas": [{"vpa": "priya.s@okhdfc", "learned_from": "manual", "confirmed": true},
+           {"vpa": "9800000001@ybl", "learned_from": "sms", "confirmed": false}]}]}
+```
+
+`learned_from` is `manual` (sent by the phone), `sms` or `notification` (learned from a confirmed UPI
+debit to someone with the same name as exactly one of the member's contacts; unconfirmed until the
+member sends it back), or `splitwise`. The app shows unconfirmed IDs for the member to accept before
+paying to them.
+
+Pay and settle links are built on the phone as
+`upi://pay?pa=<vpa>&pn=<name>&am=<rupees.paise>&cu=INR&tn=<note>` (values percent-encoded, spaces as
+`%20`; no `am` when the payer should type the amount). The backend's `upi.Link` builds the same string
+for links it sends.
+
+## Splitwise matching (inbox)
+
+Splitwise items the member paid, and settle-ups they paid or received, are matched to the bank or card
+entry that moved the money. One no entry explains three days after its date shows in `GET /inbox` as
+kind `splitwise_unmatched`, titled like "₹3,400 Dinner on Splitwise has no matching payment", with
+`payload` `{splitwise_link_id, splitwise_expense_id, amount_paise, date, description, payment,
+candidates: [{entry_id, date, amount_paise, narration, score}]}` (up to five near misses). It resolves
+on its own when a match is found later; dismissing it is how the member says it is explained.

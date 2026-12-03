@@ -40,6 +40,7 @@ const (
 	KindLadder    = "autonomy_ladder"
 	KindParse     = "parse_fallback"
 	KindPeople    = "people"
+	KindSWMatch   = "splitwise_match"
 	digestAtIST   = "21:00"
 	ladderAtIST   = "02:00"
 	pollEvery     = 15 * time.Minute
@@ -124,6 +125,10 @@ func (r *Runner) ensureJobs(ctx context.Context) error {
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO job (kind, household_id, scope)
 			SELECT $1, c.household_id, 'member:' || c.member_id FROM splitwise_connection c ON CONFLICT DO NOTHING`, KindSplitwise); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO job (kind, household_id, scope)
+			SELECT DISTINCT $1, c.household_id, '' FROM splitwise_connection c ON CONFLICT DO NOTHING`, KindSWMatch); err != nil {
 			return err
 		}
 		for _, kind := range []string{KindBackup, KindEmail, KindShadow} {
@@ -245,6 +250,14 @@ func (r *Runner) runOne(ctx context.Context, c *claimed) (any, error) {
 		})
 		return map[string]any{"sync": res, "mismatches": len(mm)}, err
 
+	case KindSWMatch:
+		var res splitwise.MatchResult
+		err := db.InTx(ctx, r.Sys, func(tx pgx.Tx) (err error) {
+			res, err = splitwise.Match(ctx, tx, *c.hh, r.now())
+			return
+		})
+		return res, err
+
 	case KindBooks:
 		hh := *c.hh
 		var gaps []ledger.Gap
@@ -320,15 +333,18 @@ func (r *Runner) runOne(ctx context.Context, c *claimed) (any, error) {
 
 	case KindPeople:
 		// Transfers first, so a transfer is never attributed as spending.
-		var paired, attributed int
+		var paired, attributed, suggested int
 		err := db.InTx(ctx, r.Sys, func(tx pgx.Tx) (err error) {
 			if paired, err = settle.PairTransfers(ctx, tx, *c.hh, r.now()); err != nil {
 				return
 			}
-			attributed, err = attrib.Backfill(ctx, tx, *c.hh)
+			if attributed, err = attrib.Backfill(ctx, tx, *c.hh); err != nil {
+				return
+			}
+			suggested, err = settle.Suggest(ctx, tx, *c.hh)
 			return
 		})
-		return map[string]any{"transfers_paired": paired, "entries_attributed": attributed}, err
+		return map[string]any{"transfers_paired": paired, "entries_attributed": attributed, "settle_ups": suggested}, err
 
 	case KindParse:
 		return parsers.Fallback(ctx, r.Sys, *c.hh, r.LLM, r.now(), parseBatch)

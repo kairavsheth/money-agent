@@ -519,3 +519,51 @@ func TestReportForLiteral(t *testing.T) {
 		t.Fatal("For must return empty slices, not nil")
 	}
 }
+
+func TestSuggestSettleUps(t *testing.T) {
+	e := setup(t)
+	e.userOf(e.kReg, e.priya)
+	e.exec(`UPDATE account_registry SET vpa = 'kairav.synthetic@okaxis' WHERE id = $1`, e.kReg.ID)
+	e.spend(e.kReg, 40000, e.priya, "member", &e.priya)
+	e.spend(e.kReg, 5000, e.priya, "family", nil) // pool owes kairav ₹50: under the minimum
+
+	suggest := func() (n int) {
+		e.sys(func(tx pgx.Tx) (err error) { n, err = settle.Suggest(e.ctx, tx, e.hh); return })
+		return
+	}
+	if n := suggest(); n != 1 {
+		t.Fatalf("suggestions: %d", n)
+	}
+	var member int64
+	var title, link string
+	e.sys(func(tx pgx.Tx) error {
+		return tx.QueryRow(e.ctx, `SELECT member_id, title, payload->>'upi_link' FROM inbox_item
+			WHERE household_id = $1 AND kind = 'settle_up' AND status = 'open'`, e.hh).Scan(&member, &title, &link)
+	})
+	if member != e.priya || title != "Pay Kairav ₹400 to settle up" ||
+		link != "upi://pay?pa=kairav.synthetic@okaxis&pn=Kairav&am=400.00&cu=INR&tn=Settle%20up" {
+		t.Fatalf("item: %d %q %q", member, title, link)
+	}
+
+	// Re-running doesn't duplicate; a bigger balance refreshes the amount.
+	e.spend(e.kReg, 10000, e.priya, "member", &e.priya)
+	suggest()
+	if n := e.count(`SELECT count(*) FROM inbox_item WHERE household_id = $1 AND kind = 'settle_up'`, e.hh); n != 1 {
+		t.Fatalf("items: %d", n)
+	}
+	e.sys(func(tx pgx.Tx) error {
+		return tx.QueryRow(e.ctx, `SELECT title FROM inbox_item WHERE household_id = $1 AND kind = 'settle_up'`, e.hh).Scan(&title)
+	})
+	if title != "Pay Kairav ₹500 to settle up" {
+		t.Fatalf("title: %q", title)
+	}
+
+	// Once the debt is gone (here: the policy becomes an allowance) the item resolves.
+	e.policy(e.kReg, e.priya, "allowance")
+	if n := suggest(); n != 0 {
+		t.Fatalf("suggestions after allowance: %d", n)
+	}
+	if n := e.count(`SELECT count(*) FROM inbox_item WHERE household_id = $1 AND kind = 'settle_up' AND status = 'resolved'`, e.hh); n != 1 {
+		t.Fatalf("resolved: %d", n)
+	}
+}

@@ -156,6 +156,14 @@ func applyExpense(ctx context.Context, tx pgx.Tx, c Connection, e Expense, now t
 
 	day := e.Date.In(ist)
 	day = time.Date(day.Year(), day.Month(), day.Day(), 0, 0, 0, 0, time.UTC)
+	cur := e.CurrencyCode
+	if found {
+		// The bank entry matched to the previous version doesn't necessarily explain this one: undo
+		// its reclass and let the matcher pair the new version afresh.
+		if err := unmatch(ctx, tx, c.HouseholdID, linkID, deleted); err != nil {
+			return false, err
+		}
+	}
 	if prevEntry != nil {
 		if _, err := ledger.Reverse(ctx, tx, c.HouseholdID, *prevEntry, day,
 			fmt.Sprintf("Splitwise %d changed: reverse previous version", e.ID), "system"); err != nil {
@@ -164,9 +172,14 @@ func applyExpense(ctx context.Context, tx pgx.Tx, c Connection, e Expense, now t
 		res.Reversed++
 	}
 
+	var paid *int64
+	if p, _, err := memberShares(e, c.SplitwiseUserID); err == nil {
+		paid = &p
+	} else if !deleted && cur == "INR" {
+		return false, err
+	}
 	var newEntry *int64
 	var total, share int64
-	cur := e.CurrencyCode
 	if !deleted {
 		if cur != "INR" {
 			_, err := inbox.Open(ctx, tx, inbox.Item{HouseholdID: c.HouseholdID, MemberID: &c.MemberID, Kind: "unsupported_currency",
@@ -189,18 +202,50 @@ func applyExpense(ctx context.Context, tx pgx.Tx, c Connection, e Expense, now t
 	}
 	if found {
 		_, err = tx.Exec(ctx, `UPDATE splitwise_link SET entry_id = $2, group_id = $3, total_paise = $4, my_share_paise = $5,
-			remote_updated_at = $6, remote_deleted = $7, last_synced_at = now(), raw_event_id = $8, currency = $9 WHERE id = $1`,
-			linkID, newEntry, e.GroupID, total, share, e.UpdatedAt, deleted, evID, cur)
+			remote_updated_at = $6, remote_deleted = $7, last_synced_at = now(), raw_event_id = $8, currency = $9,
+			paid_share_paise = $10, is_payment = $11, description = $12, expense_date = $13 WHERE id = $1`,
+			linkID, newEntry, e.GroupID, total, share, e.UpdatedAt, deleted, evID, cur, paid, e.Payment, desc, day)
 	} else {
 		_, err = tx.Exec(ctx, `INSERT INTO splitwise_link (household_id, member_id, entry_id, splitwise_expense_id, group_id,
-			total_paise, my_share_paise, remote_updated_at, remote_deleted, raw_event_id, currency)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
-			c.HouseholdID, c.MemberID, newEntry, e.ID, e.GroupID, total, share, e.UpdatedAt, deleted, evID, cur)
+			total_paise, my_share_paise, remote_updated_at, remote_deleted, raw_event_id, currency,
+			paid_share_paise, is_payment, description, expense_date)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`,
+			c.HouseholdID, c.MemberID, newEntry, e.ID, e.GroupID, total, share, e.UpdatedAt, deleted, evID, cur,
+			paid, e.Payment, desc, day)
 	}
 	return true, err
 }
 
 var ist = time.FixedZone("IST", 5*3600+1800)
+
+// memberShares is what the member paid and what their share was on an expense (on a settle-up:
+// what they paid and what they received).
+func memberShares(e Expense, uid int64) (paid, owed int64, err error) {
+	for _, u := range e.Users {
+		id := u.UserID
+		if id == 0 {
+			id = u.User.ID
+		}
+		if id != uid {
+			continue
+		}
+		if paid, err = money.ParsePaise(orZero(u.PaidShare)); err != nil {
+			return 0, 0, err
+		}
+		if owed, err = money.ParsePaise(orZero(u.OwedShare)); err != nil {
+			return 0, 0, err
+		}
+		return paid, owed, nil
+	}
+	return 0, 0, nil
+}
+
+func orZero(s string) string {
+	if s == "" {
+		return "0"
+	}
+	return s
+}
 
 // postExpense writes the member's side of one INR expense. It returns a nil entry when the member
 // owes and is owed nothing on it.

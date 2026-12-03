@@ -12,8 +12,10 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/kairavsheth/money-agent/backend/attrib"
+	"github.com/kairavsheth/money-agent/backend/contacts"
 	"github.com/kairavsheth/money-agent/backend/db"
 	"github.com/kairavsheth/money-agent/backend/ledger"
+	"github.com/kairavsheth/money-agent/backend/splitwise"
 )
 
 type Answer struct {
@@ -106,7 +108,13 @@ func Apply(ctx context.Context, q db.Q, c Caller, a Answer, now time.Time) (Answ
 		if newStatus == "rejected" {
 			return nil
 		}
-		return recordAttribution(ctx, q, a.ProposalID, true)
+		if err := recordAttribution(ctx, q, a.ProposalID, true); err != nil {
+			return err
+		}
+		// A confirmed UPI payment to someone named like one of the member's contacts teaches that
+		// contact's UPI ID (unconfirmed until the phone sends it back).
+		_, err := contacts.Learn(ctx, q, a.ProposalID)
+		return err
 	}
 
 	switch a.Action {
@@ -160,6 +168,10 @@ func Apply(ctx context.Context, q db.Q, c Caller, a Answer, now time.Time) (Answ
 		}
 	}
 	if res.EntryID, err = Place(ctx, q, pr, catID, "user", a.Note); err != nil {
+		return res, err
+	}
+	// A Splitwise item matched to this entry took part of its money out of the old category.
+	if err := splitwise.Recategorized(ctx, q, c.HouseholdID, *res.EntryID); err != nil {
 		return res, err
 	}
 	if err := Remember(ctx, q, c.HouseholdID, pr.merchant, catID, newStatus == "confirmed", now); err != nil {
