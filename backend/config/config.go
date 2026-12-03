@@ -14,6 +14,8 @@ import (
 	"github.com/kairavsheth/money-agent/backend/backup"
 	"github.com/kairavsheth/money-agent/backend/books"
 	"github.com/kairavsheth/money-agent/backend/db"
+	"github.com/kairavsheth/money-agent/backend/ingest/statement"
+	"github.com/kairavsheth/money-agent/backend/secrets"
 	"github.com/kairavsheth/money-agent/backend/storage"
 	"github.com/kairavsheth/money-agent/backend/tick"
 )
@@ -69,3 +71,16 @@ func Runner(e Env, sys, app *pgxpool.Pool, log *slog.Logger) *tick.Runner {
 	}
 	return r
 }
+
+// SecretsKey reads SECRETS_KEY, which seals members' statement-password details. Unset is allowed
+// (nil): locked PDFs then open only with a password sent alongside them.
+func SecretsKey() ([]byte, error) {
+	k := os.Getenv("SECRETS_KEY")
+	if k == "" {
+		return nil, nil
+	}
+	return secrets.ParseKey(k)
+}
+
+// Docling reads DOCLING_URL (see statement.DoclingFromEnv).
+func Docling() *statement.Docling { return statement.DoclingFromEnv(os.Getenv) }

@@ -15,8 +15,7 @@ import (
 )
 
 // Text turns a statement file into text for Parse. A workbook (.xlsx, or legacy .xls) becomes one
-// tab-separated line per row of its fullest sheet, the way tally-integration flattens workbooks before
-// the same parser. Banks that export an HTML table under an .xls name are flattened the same way.
+// tab-separated line per row of its fullest sheet, then goes through the same parser. Banks that export an HTML table under an .xls name are flattened the same way.
 // Anything else is returned as it is. Dates become yyyy-mm-dd, so a workbook's display format (often
 // US month-first) never decides the day.
 func Text(data []byte) ([]byte, error) {

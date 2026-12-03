@@ -28,6 +28,7 @@ type Statement struct {
 	PeriodFrom      *time.Time
 	PeriodTo        *time.Time
 	Layout          string // the delimiter, or "fixed-width"
+	Source          string // "pdf-text" or "docling" for a PDF; empty otherwise
 	Headers         []string
 	Transactions    []Transaction // date order
 	Balances        Balances
@@ -42,6 +43,8 @@ var ErrNotAStatement = errors.New("not a statement")
 // Lines splits text into lines, dropping a UTF-8 BOM, carriage returns and invalid UTF-8.
 func Lines(data []byte) []string {
 	s := strings.ToValidUTF8(strings.TrimPrefix(string(data), "\uFEFF"), "�")
+	// pdftotext separates pages with a form feed at the start of the next page's first line.
+	s = strings.ReplaceAll(s, "\f", "\n")
 	lines := strings.Split(s, "\n")
 	for i, l := range lines {
 		lines[i] = strings.TrimSuffix(l, "\r")

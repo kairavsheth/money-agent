@@ -22,6 +22,8 @@ import (
 	"github.com/kairavsheth/money-agent/backend/db"
 	"github.com/kairavsheth/money-agent/backend/household"
 	"github.com/kairavsheth/money-agent/backend/ingest"
+	"github.com/kairavsheth/money-agent/backend/ingest/statement"
+	"github.com/kairavsheth/money-agent/backend/secrets"
 	"github.com/kairavsheth/money-agent/backend/tick"
 )
 
@@ -32,8 +34,12 @@ type Server struct {
 		Verify(ctx context.Context, r *http.Request) error
 	}
 	Tick *tick.Runner
-	Now  func() time.Time
-	Log  *slog.Logger
+	// SecretsKey opens member_secret, for statement passwords; nil leaves only a password sent with
+	// the upload.
+	SecretsKey []byte
+	Docling    *statement.Docling // nil: no fallback for PDFs whose text layer misreads
+	Now        func() time.Time
+	Log        *slog.Logger
 }
 
 func (s *Server) now() time.Time {
@@ -53,7 +59,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /accounts", s.member(s.createAccount))
 	mux.HandleFunc("POST /accounts/{id}/access", s.member(s.setAccess))
 	mux.HandleFunc("PUT /accounts/{id}/policies", s.member(s.setPolicy))
-	mux.HandleFunc("POST /statements", s.member(s.importStatement))
+	mux.HandleFunc("POST /statements", s.importStatement)
 	mux.HandleFunc("GET /inbox", s.member(s.inbox))
 	mux.HandleFunc("GET /balances", s.member(s.balances))
 	mux.HandleFunc("POST /tick", s.tick)
@@ -236,35 +242,79 @@ func (s *Server) setPolicy(ctx context.Context, tx pgx.Tx, c auth.Caller, r *htt
 }
 
 // importStatement takes multipart form fields account_id, optional closing_balance_paise, and the
-// statement export (any text layout) as "file". The upload is the signed body.
-func (s *Server) importStatement(ctx context.Context, tx pgx.Tx, c auth.Caller, r *http.Request) (int, any, error) {
+// statement as "file": a PDF (locked or not), a workbook, an HTML table or any text export. For a
+// locked PDF, password_hint carries the email's description of the password (passwords are then
+// built from the household's stored details, the caller's first) and password, when given, is
+// tried first. The upload is the signed body.
+//
+// The file is read (pdftotext, maybe docling) before the member transaction opens.
+func (s *Server) importStatement(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	c, err := auth.Device(ctx, s.Sys, r, s.now())
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	req, opt, err := s.statementRequest(ctx, c, r)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	if req.Statement, err = ingest.ReadStatement(ctx, req.Data, opt); err != nil {
+		s.fail(w, err)
+		return
+	}
+	var res ingest.ImportResult
+	err = db.AsMember(ctx, s.App, c.HouseholdID, c.MemberID, func(tx pgx.Tx) (err error) {
+		res, err = ingest.ImportStatement(ctx, tx, req)
+		return
+	})
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, 201, res)
+}
+
+func (s *Server) statementRequest(ctx context.Context, c auth.Caller, r *http.Request) (ingest.ImportRequest, statement.ReadOptions, error) {
+	var req ingest.ImportRequest
+	opt := statement.ReadOptions{Docling: s.Docling}
 	if err := r.ParseMultipartForm(auth.MaxBody); err != nil {
-		return 0, nil, bad("expected multipart form: " + err.Error())
+		return req, opt, bad("expected multipart form: " + err.Error())
 	}
 	reg, err := strconv.ParseInt(r.FormValue("account_id"), 10, 64)
 	if err != nil {
-		return 0, nil, bad("account_id is required")
+		return req, opt, bad("account_id is required")
 	}
 	f, fh, err := r.FormFile("file")
 	if err != nil {
-		return 0, nil, bad("file is required")
+		return req, opt, bad("file is required")
 	}
 	defer f.Close()
 	data, err := io.ReadAll(f)
 	if err != nil {
-		return 0, nil, err
+		return req, opt, err
 	}
-	req := ingest.ImportRequest{HouseholdID: c.HouseholdID, MemberID: c.MemberID, RegistryID: reg,
+	req = ingest.ImportRequest{HouseholdID: c.HouseholdID, MemberID: c.MemberID, RegistryID: reg,
 		FileName: fh.Filename, Data: data}
 	if cb := r.FormValue("closing_balance_paise"); cb != "" {
 		v, err := strconv.ParseInt(cb, 10, 64)
 		if err != nil {
-			return 0, nil, bad("closing_balance_paise must be an integer")
+			return req, opt, bad("closing_balance_paise must be an integer")
 		}
 		req.ClosingBalance = &v
 	}
-	res, err := ingest.ImportStatement(ctx, tx, req)
-	return 201, res, err
+	if pw := r.FormValue("password"); pw != "" {
+		opt.Passwords = append(opt.Passwords, pw)
+	}
+	if statement.IsPDF(data) && s.SecretsKey != nil {
+		ids, err := secrets.Household(ctx, s.Sys, s.SecretsKey, c.HouseholdID, c.MemberID)
+		if err != nil {
+			return req, opt, err
+		}
+		opt.Passwords = append(opt.Passwords, secrets.Passwords(r.FormValue("password_hint"), ids...)...)
+	}
+	return req, opt, nil
 }
 
 func (s *Server) inbox(ctx context.Context, tx pgx.Tx, c auth.Caller, r *http.Request) (int, any, error) {

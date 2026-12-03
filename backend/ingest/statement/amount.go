@@ -1,8 +1,7 @@
 // Package statement parses bank and card statement exports without per-bank templates.
 //
-// It is a Go port of the signal-based parser in github.com/kairavsheth/tally-integration
-// (src-tauri/src/csv_import): any text export (unknown bank, unknown and possibly multi-character
-// delimiter, or column-aligned fixed-width text; metadata above the table, footers below, repeated
+// Any text export (unknown bank, unknown and possibly multi-character delimiter, or column-aligned
+// fixed-width text such as a PDF's text layer; metadata above the table, footers below, repeated
 // page headers in between) is reduced to dated, signed transactions plus the statement's declared
 // balances, account number and period.
 //

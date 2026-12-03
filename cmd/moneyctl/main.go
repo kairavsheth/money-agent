@@ -18,8 +18,10 @@ import (
 	"github.com/kairavsheth/money-agent/backend/db"
 	"github.com/kairavsheth/money-agent/backend/household"
 	"github.com/kairavsheth/money-agent/backend/ingest"
+	"github.com/kairavsheth/money-agent/backend/ingest/statement"
 	"github.com/kairavsheth/money-agent/backend/ledger"
 	"github.com/kairavsheth/money-agent/backend/migrate"
+	"github.com/kairavsheth/money-agent/backend/secrets"
 	"github.com/kairavsheth/money-agent/backend/splitwise"
 )
 
@@ -30,7 +32,11 @@ const usage = `moneyctl <command> [flags]
   invite -household ID (-name NAME [-role member|admin] | -member ID)
                                              one-time code for a new member or another phone
   link-splitwise -member ID -token-env VAR   link a member's Splitwise (API key read from $VAR)
-  import-statement -member ID -account ID [-closing PAISE] FILE      any export (csv, ~|~, fixed-width, xlsx, xls)
+  set-member-secrets -member ID [-name NAME] [-dob YYYY-MM-DD] [-pan PAN] [-mobile N]
+                                             details that open the member's locked statements (needs $SECRETS_KEY)
+  import-statement -member ID -account ID [-closing PAISE] [-hint TEXT] [-password PW] FILE
+                                             a PDF (locked: tries -password, then passwords from -hint and the
+                                             household's details), xlsx, xls or any text export
   check-assertions -household ID             open "missing transaction" items for balance gaps
   tick                                       run due jobs now (as /tick does)
   decrypt-backup -in FILE -out FILE          decrypt a nightly backup with $BACKUP_KEY
@@ -147,10 +153,33 @@ func run(ctx context.Context, cmd string, fs *flag.FlagSet, args []string) error
 			return splitwise.Link(ctx, tx, hh, *member, u.ID, *tokenEnv)
 		})
 
+	case "set-member-secrets":
+		member := fs.Int64("member", 0, "")
+		var id secrets.Identity
+		fs.StringVar(&id.LegalName, "name", "", "legal name as the bank has it")
+		fs.StringVar(&id.DOB, "dob", "", "date of birth, YYYY-MM-DD")
+		fs.StringVar(&id.PAN, "pan", "", "")
+		fs.StringVar(&id.Mobile, "mobile", "", "registered mobile number")
+		fs.Parse(args)
+		key, err := config.SecretsKey()
+		if err != nil {
+			return err
+		}
+		if key == nil {
+			return fmt.Errorf("SECRETS_KEY is not set")
+		}
+		if err := secrets.Save(ctx, sys, key, *member, id); err != nil {
+			return err
+		}
+		out(map[string]any{"member": *member, "saved": true})
+		return nil
+
 	case "import-statement":
 		member := fs.Int64("member", 0, "")
 		account := fs.Int64("account", 0, "account registry id")
 		closing := fs.Int64("closing", 0, "closing balance in paise, when the statement prints none")
+		hint := fs.String("hint", "", "the email's description of the PDF password")
+		password := fs.String("password", "", "the PDF password, when known")
 		fs.Parse(args)
 		if fs.NArg() != 1 || app == nil {
 			return fmt.Errorf("give one statement file; APP_DATABASE_URL must be set (imports run as the member)")
@@ -165,6 +194,22 @@ func run(ctx context.Context, cmd string, fs *flag.FlagSet, args []string) error
 		}
 		req := ingest.ImportRequest{HouseholdID: hh, MemberID: *member, RegistryID: *account,
 			FileName: fs.Arg(0), Data: data}
+		opt := statement.ReadOptions{Docling: config.Docling()}
+		if *password != "" {
+			opt.Passwords = append(opt.Passwords, *password)
+		}
+		if key, err := config.SecretsKey(); err != nil {
+			return err
+		} else if key != nil && statement.IsPDF(data) {
+			ids, err := secrets.Household(ctx, sys, key, hh, *member)
+			if err != nil {
+				return err
+			}
+			opt.Passwords = append(opt.Passwords, secrets.Passwords(*hint, ids...)...)
+		}
+		if req.Statement, err = ingest.ReadStatement(ctx, data, opt); err != nil {
+			return err
+		}
 		if *closing != 0 {
 			req.ClosingBalance = closing
 		}

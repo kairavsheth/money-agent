@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -29,12 +30,30 @@ type Row struct {
 }
 
 // ParseStatement reads a statement export (any text layout, .xlsx, .xls or an HTML table; see package
-// statement) into rows in date order.
+// statement) into rows in date order. A PDF needs ReadStatement.
 func ParseStatement(data []byte) (*statement.Statement, []Row, error) {
+	if statement.IsPDF(data) {
+		return nil, nil, errors.New("a PDF statement must be read with ReadStatement first")
+	}
 	st, err := statement.ParseFile(data)
 	if err != nil {
 		return nil, nil, err
 	}
+	return st, statementRows(st), nil
+}
+
+// ReadStatement reads any statement file, including a password-protected PDF (see statement.Read).
+// It runs external tools and may call docling, so call it before opening the import's transaction
+// and pass the result as ImportRequest.Statement. Failures wrap ErrBadStatement.
+func ReadStatement(ctx context.Context, data []byte, opt statement.ReadOptions) (*statement.Statement, error) {
+	st, err := statement.Read(ctx, data, opt)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrBadStatement, err)
+	}
+	return st, nil
+}
+
+func statementRows(st *statement.Statement) []Row {
 	rows := make([]Row, 0, len(st.Transactions))
 	for i, t := range st.Transactions {
 		if t.Paise == 0 {
@@ -43,13 +62,12 @@ func ParseStatement(data []byte) (*statement.Statement, []Row, error) {
 		rows = append(rows, Row{Line: i + 1, Date: t.Date, Description: t.Particulars, Ref: t.Reference,
 			Paise: t.Paise, Balance: t.Balance})
 	}
-	return st, rows, nil
+	return rows
 }
 
 // lineKey identifies a statement line across overlapping exports of the same account: a usable
 // reference plus the signed amount (a charge or reversal often repeats its parent's reference),
 // else date, whitespace-free narration and amount plus the line's occurrence among identical ones.
-// Same scheme as tally-integration's ingest::dedupe.
 func lineKey(r Row, seen map[string]int) string {
 	if ref := usableRef(r.Ref); ref != "" {
 		return fmt.Sprintf("R|%s|%d", ref, r.Paise)
@@ -86,6 +104,8 @@ type ImportRequest struct {
 	RegistryID  int64
 	FileName    string
 	Data        []byte
+	// Statement is Data already read by ReadStatement; required for a PDF, optional otherwise.
+	Statement *statement.Statement
 	// ClosingBalance is the statement's closing balance as printed. Optional: it overrides the one
 	// read from the statement's summary, for exports that print none.
 	ClosingBalance *int64
@@ -95,6 +115,7 @@ type ImportResult struct {
 	ImportID     int64      `json:"import_id"`
 	Account      string     `json:"account"`
 	Layout       string     `json:"layout,omitempty"` // the delimiter found, or "fixed-width"
+	Source       string     `json:"source,omitempty"` // for a PDF: "pdf-text" or "docling"
 	RowsTotal    int        `json:"rows_total"`
 	RowsNew      int        `json:"rows_new"`
 	PeriodFrom   *time.Time `json:"period_from,omitempty"`
@@ -119,7 +140,8 @@ const cardRounding = 99
 // (categorising is P2) and records the statement's balances as assertions. q must be a member
 // transaction so row-level security decides which accounts may be imported into.
 //
-// Any text export, workbook or HTML table works (see package statement). The account number printed on the statement must
+// Any PDF (read first with ReadStatement), text export, workbook or HTML table works (see package
+// statement). The account number printed on the statement must
 // end in the registry's last four digits when both are known.
 //
 // Idempotent: a re-uploaded file is recognised by its hash, and each line becomes a raw_event keyed
@@ -156,14 +178,17 @@ func ImportStatement(ctx context.Context, q db.Q, req ImportRequest) (ImportResu
 		return res, err
 	}
 
-	st, rows, err := ParseStatement(req.Data)
-	if err != nil {
-		return res, fmt.Errorf("%w: %v", ErrBadStatement, err)
+	st := req.Statement
+	if st == nil {
+		if st, _, err = ParseStatement(req.Data); err != nil {
+			return res, fmt.Errorf("%w: %v", ErrBadStatement, err)
+		}
 	}
+	rows := statementRows(st)
 	if got := statement.Last4(st.Entity); last4 != nil && got != "" && got != *last4 {
 		return res, fmt.Errorf("%w: the statement is for an account ending %s, not %s", ErrBadStatement, got, *last4)
 	}
-	res.Layout, res.Warnings = st.Layout, st.Warnings
+	res.Layout, res.Source, res.Warnings = st.Layout, st.Source, slices.Clone(st.Warnings)
 	res.RowsTotal = len(rows)
 	if len(rows) == 0 {
 		return res, fmt.Errorf("%w: the statement has no transactions", ErrBadStatement)

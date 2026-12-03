@@ -1,9 +1,11 @@
 package ingest_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"strings"
 	"testing"
 
@@ -12,7 +14,9 @@ import (
 	"github.com/kairavsheth/money-agent/backend/db"
 	"github.com/kairavsheth/money-agent/backend/household"
 	"github.com/kairavsheth/money-agent/backend/ingest"
+	"github.com/kairavsheth/money-agent/backend/ingest/statement"
 	"github.com/kairavsheth/money-agent/backend/ledger"
+	"github.com/kairavsheth/money-agent/backend/secrets"
 	"github.com/kairavsheth/money-agent/backend/testdb"
 )
 
@@ -183,4 +187,64 @@ func make32() []byte {
 		b[i] = byte(i + 1)
 	}
 	return b
+}
+
+// A locked PDF is read before the transaction, with passwords built from the email's hint and the
+// member's stored details, then imported like any export.
+func TestImportLockedPDF(t *testing.T) {
+	for _, c := range []string{"pdftotext", "pdftocairo"} {
+		if _, err := exec.LookPath(c); err != nil {
+			t.Skipf("%s not installed", c)
+		}
+	}
+	d := testdb.New(t)
+	ctx := context.Background()
+	key := bytes.Repeat([]byte{9}, 32)
+	var hh, dad int64
+	if err := db.InTx(ctx, d.Sys, func(tx pgx.Tx) (err error) {
+		if hh, dad, err = household.Create(ctx, tx, "Sheth", "Dad"); err != nil {
+			return err
+		}
+		return secrets.Save(ctx, tx, key, dad, secrets.Identity{LegalName: "Dad Test", DOB: "1990-01-01", PAN: "ABCDE1234F"})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var bank household.Account
+	if err := db.AsMember(ctx, d.App, hh, dad, func(tx pgx.Tx) (err error) {
+		bank, err = household.CreateAccount(ctx, tx, hh, dad, household.Account{Kind: "bank", Institution: "Synthetic Bank", Last4: str("2210")})
+		return
+	}); err != nil {
+		t.Fatal(err)
+	}
+	data := read(t, "bank_nov_locked.pdf")
+	if _, err := ingest.ReadStatement(ctx, data, statement.ReadOptions{}); !errors.Is(err, ingest.ErrBadStatement) || !errors.Is(err, statement.ErrLocked) {
+		t.Fatalf("no passwords: %v", err)
+	}
+	ids, err := secrets.Household(ctx, d.Sys, key, hh, dad)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pws := secrets.Passwords("The password is your date of birth (DDMMYYYY).", ids...)
+	st, err := ingest.ReadStatement(ctx, data, statement.ReadOptions{Passwords: pws})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var res ingest.ImportResult
+	if err := db.AsMember(ctx, d.App, hh, dad, func(tx pgx.Tx) (err error) {
+		res, err = ingest.ImportStatement(ctx, tx, ingest.ImportRequest{HouseholdID: hh, MemberID: dad,
+			RegistryID: bank.ID, FileName: "bank_nov_locked.pdf", Data: data, Statement: st})
+		return
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if res.RowsNew != 6 || res.Source != "pdf-text" || *res.OpeningPaise != 5000000 || len(res.Warnings) != 0 {
+		t.Fatalf("pdf import: %+v", res)
+	}
+	var gaps []ledger.Gap
+	if err := db.InTx(ctx, d.Sys, func(tx pgx.Tx) (err error) {
+		gaps, err = ledger.CheckAssertions(ctx, tx, hh)
+		return
+	}); err != nil || len(gaps) != 0 {
+		t.Fatalf("gaps: %v %+v", err, gaps)
+	}
 }

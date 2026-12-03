@@ -6,8 +6,7 @@ import (
 	"time"
 )
 
-// Fixtures are synthetic and follow the shapes of real exports; they mirror the tests of the
-// tally-integration parser this package was ported from.
+// Fixtures are synthetic and follow the shapes of real exports.
 
 func day(y int, m time.Month, d int) time.Time { return time.Date(y, m, d, 0, 0, 0, 0, time.UTC) }
 

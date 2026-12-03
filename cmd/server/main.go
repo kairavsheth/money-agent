@@ -38,7 +38,16 @@ func main() {
 		}
 		log.Info("migrations applied", "files", applied)
 	}
+	skey, err := config.SecretsKey()
+	if err != nil {
+		log.Error("secrets", "err", err)
+		os.Exit(1)
+	}
+	if skey == nil {
+		log.Warn("SECRETS_KEY is not set: locked PDF statements open only with a password sent with them")
+	}
 	s := &api.Server{
+		SecretsKey: skey, Docling: config.Docling(),
 		Sys: sys, App: app, Log: log,
 		Scheduler: auth.SchedulerVerifier{Audience: os.Getenv("TICK_AUDIENCE"), ServiceAccount: os.Getenv("SCHEDULER_SA_EMAIL")},
 		Tick:      config.Runner(env, sys, app, log),

@@ -17,18 +17,29 @@ Exit check: one month of ledger matches the bank statement and Splitwise balance
   another member's private account, entries, raw events, assertions or inbox items.
 - Phone auth: Ed25519 request signatures (`X-Device-Id`, `X-Timestamp`, `X-Signature`); invites are
   one-time codes stored as hashes. `/tick` accepts only the scheduler's OIDC token.
-- Statement import without per-bank templates (`backend/ingest/statement`, ported on 2026-12-03 from
-  the owner's tally-integration parser, as the owner asked): any text export, comma or multi-character
-  delimiters (`~|~`, `|||`) or fixed-width multipage text, plus .xlsx and legacy .xls workbooks
-  (fullest sheet flattened to tab-separated text, dates rebuilt from the cell's serial) and HTML tables
-  saved as .xls (spreadsheet libraries approved by the owner on 2026-12-03); metadata, footers and repeated page headers
-  skipped; columns found by header synonyms or data shape; Cr/Dr indicators; account number, period
-  and summary balances read from the header and summary. A statement printed for another account
-  (last four digits) is refused. Opening balance from the first running balance, else the summary's
-  opening, else the closing balance; one assertion per statement day plus the summary's closing
-  (card rounding under a rupee tolerated); idempotent across overlapping statements (reference and
-  amount, else date, narration, amount and occurrence); descriptions redacted. Lines post against `Expenses:Uncategorized` /
-  `Income:Uncategorized` until P2 categorises them.
+- Statement import without per-bank templates (`backend/ingest/statement`). PDF first, since banks
+  email statements as PDFs (owner's direction, 2026-12-03): poppler's `pdftotext -layout` reads the
+  text layer; a locked PDF is opened by trying passwords built from the email's hint ("date of birth
+  in DDMMYYYY", "first four letters of your name and DDMM", "PAN in capitals", "last five digits of
+  your mobile and DDMMYY") and the household's stored details, the importing member's first
+  (`backend/secrets`). When the text layer doesn't parse, or its running balances or summary don't add
+  up, the PDF is unlocked (`pdftocairo`) and sent to docling (its own Cloud Run service, `DOCLING_URL`,
+  ID-token auth) for Markdown tables, and the reading that adds up wins. CSV/Excel stay as a fallback:
+  any text export, comma or multi-character delimiters (`~|~`, `|||`) or fixed-width multipage text,
+  .xlsx and legacy .xls workbooks (fullest sheet flattened, dates rebuilt from the cell's serial) and
+  HTML tables saved as .xls (spreadsheet libraries approved by the owner on 2026-12-03). Metadata,
+  footers and repeated page headers skipped; columns found by header synonyms or data shape; Cr/Dr
+  indicators; account number, period and summary balances read from the header and summary. A
+  statement printed for another account (last four digits) is refused. Opening balance from the first
+  running balance, else the summary's opening, else the closing balance; one assertion per statement
+  day plus the summary's closing (card rounding under a rupee tolerated); idempotent across
+  overlapping statements (reference and amount, else date, narration, amount and occurrence);
+  descriptions redacted. Lines post against `Expenses:Uncategorized` / `Income:Uncategorized` until P2
+  categorises them.
+- Statement-password details (legal name, date of birth, PAN, mobile) live in `member_secret`
+  (migration 002), sealed with AES-256-GCM under `SECRETS_KEY` from Secret Manager and bound to the
+  member id; only the owner role can read the table (no grant to `money_app`, RLS on with no policy).
+  Set with `moneyctl set-member-secrets` until the app has a screen for it.
 - Balance assertions: any gap opens a "missing transaction" inbox item for the account's owner.
 - Splitwise read sync per member: incremental from a cursor, edits reverse and repost, deletions reverse,
   non-INR expenses open an item. Settle-ups post to a clearing account until P3 pairs them with the bank
@@ -41,8 +52,10 @@ Exit check: one month of ledger matches the bank statement and Splitwise balance
 ### Not yet / deferred
 
 - CAS import: moved to P5 by the owner on 2026-12-03, where lots and capital gains are built.
-- PDF statements. Formula cells in legacy .xls files are not read (the reader skips them; bank
-  exports carry values, not formulas).
+- Reading statements straight from email (P1's Gmail ingestion will call the same import with the
+  email's hint). Scanned PDFs with no text layer go to docling, which runs OCR; untested on real ones.
+- Formula cells in legacy .xls files are not read (the reader skips them; bank exports carry values,
+  not formulas).
 - Realised capital gains cross-check in the books check (no lots or disposals exist before P5).
 - Member-to-member balances in `GET /balances` (attribution lands in P3).
 
