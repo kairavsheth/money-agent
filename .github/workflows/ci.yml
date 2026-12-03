@@ -43,4 +43,4 @@ jobs:
           node-version: "22"
       - name: test
         working-directory: email-worker
-        run: node --test test/
+        run: node --test
