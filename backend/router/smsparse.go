@@ -144,3 +144,8 @@ func SMSLabel(householdID, rawEventID int64, sender, text string, p capture.Pars
 	return Label{HouseholdID: householdID, Task: "sms_parse", Subject: smsSubject(rawEventID),
 		Input: SMSInput(sender, text), Answer: ans, Source: src, MemberID: memberID}
 }
+
+// Label records a member's confirmation of a model's reading (parsers.Labeler).
+func (p *SMSParser) Label(ctx context.Context, householdID, rawEventID int64, sender, text string, parsed capture.Parsed, memberID *int64) error {
+	return p.R.Record(ctx, SMSLabel(householdID, rawEventID, sender, text, parsed, false, memberID))
+}

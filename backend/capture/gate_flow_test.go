@@ -219,7 +219,7 @@ func TestDigestRollsUpOldNudges(t *testing.T) {
 			[]int64{*old1.NudgeID, *old2.NudgeID, *pOld.NudgeID})
 		return err
 	})
-	now := e.base.Add(3 * time.Hour)
+	now := e.base.Add(13 * time.Hour)
 	digest := func() (n int) {
 		e.sys(func(tx pgx.Tx) (err error) {
 			n, err = capture.Digest(e.ctx, tx, e.hh, now)
@@ -227,8 +227,9 @@ func TestDigestRollsUpOldNudges(t *testing.T) {
 		})
 		return
 	}
-	// The fresh nudge was sent at time.Now (after `now`), so it's younger than an hour.
-	if n := digest(); n != 2 {
+	// The fresh nudge was sent at time.Now (after `now`), so it's younger than 12 hours. Priya's
+	// report is of Kairav's card, which only Kairav uses, so its question went to Kairav: one digest.
+	if n := digest(); n != 1 {
 		t.Fatalf("digests: %d", n)
 	}
 	for _, id := range []int64{*old1.NudgeID, *old2.NudgeID, *pOld.NudgeID} {
@@ -242,14 +243,14 @@ func TestDigestRollsUpOldNudges(t *testing.T) {
 	if n := e.count(`SELECT count(*) FROM inbox_item WHERE household_id = $1 AND kind = 'digest' AND member_id = $2`, e.hh, e.kairav); n != 1 {
 		t.Fatalf("kairav digests: %d", n)
 	}
-	if n := e.count(`SELECT count(*) FROM inbox_item WHERE household_id = $1 AND kind = 'digest' AND member_id = $2`, e.hh, e.priya); n != 1 {
+	if n := e.count(`SELECT count(*) FROM inbox_item WHERE household_id = $1 AND kind = 'digest' AND member_id = $2`, e.hh, e.priya); n != 0 {
 		t.Fatalf("priya digests: %d", n)
 	}
 	// Same day again: nothing left to roll up, nothing duplicated.
 	if n := digest(); n != 0 {
 		t.Fatalf("second run: %d", n)
 	}
-	if n := e.count(`SELECT count(*) FROM inbox_item WHERE kind = 'digest'`); n != 2 {
+	if n := e.count(`SELECT count(*) FROM inbox_item WHERE kind = 'digest'`); n != 1 {
 		t.Fatalf("digest items: %d", n)
 	}
 	// A new old nudge on the same day joins the existing item rather than opening a second one.
@@ -259,7 +260,7 @@ func TestDigestRollsUpOldNudges(t *testing.T) {
 		return err
 	})
 	digest()
-	if n := e.count(`SELECT count(*) FROM inbox_item WHERE kind = 'digest'`); n != 2 {
+	if n := e.count(`SELECT count(*) FROM inbox_item WHERE kind = 'digest'`); n != 1 {
 		t.Fatalf("digest items after late nudge: %d", n)
 	}
 }

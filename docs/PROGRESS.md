@@ -200,3 +200,122 @@ Exit check: at least 60% auto-posted with under 2% edited.
   Qwen3 and gpt-oss, and Claude structured outputs, are tested only against canned responses.
 - Tool-use (multi-turn) calls for the agent loop; `Run` is single-shot structured output.
 - Jev: no provider client yet; add it to `models.yaml` as a candidate when one exists.
+
+## P5 Investments and capital-gains tax (built, not yet on real documents)
+
+### Built
+
+- Migration 030: holding pools (FIFO per demat account and per mutual-fund folio), `trade` as the
+  immutable input from any source, `lot` and `disposal` derived by replaying a pool's trades (so a
+  contract note imported late re-orders FIFO), `sale_booking` (the gain entry each sale stands on),
+  `contract_note` and its charges, `cas_import`, `holding_assertion` (statement units to check), four
+  inbox kinds, `instrument.facts_source` (guess / statement / owner), RLS by legal owner, `v_holdings`
+  per pool.
+- `backend/invest/contractnote`: contract-note parsing ported from tally-integration (Zerodha XML,
+  workbooks, CSV, PDF via the text layer and docling Markdown, locked PDFs), with its reconciliation:
+  qty x rate, trades vs obligation, obligation less charges vs net. Charges split across trades.
+- `backend/invest/cas`: CAMS / KFintech mutual-fund CAS reader (locked PDFs via `secrets.Passwords`),
+  with a per-scheme check that opening + transactions = closing units.
+- `backend/invest`: imports post to the ledger at cost (buys at value + deductible charges, sells at
+  value less them, STT to an expense, the net to the broker's or fund house's clearing account). The
+  realised gain is a separate entry from FIFO, reversed and posted again when a late trade changes the
+  cost. Intraday square-offs are marked speculative and kept out of capital gains. Sales without a
+  purchase on record open `missing_acquisition` and book no gain.
+- `backend/tax`: the capital-gains engine. Every rule is read from approved `rule_version`s (JSONLogic
+  classify, deemed short-term, holding period in calendar months, rates for listed and unlisted, the
+  112A exemption, cess); a missing rule blocks the sale, never a default. Grandfathering for pre-2018
+  equity. Losses set off short against short then long, long only against long; the exemption and
+  set-off go to the highest rate first. Every figure has a trace; runs are stored in `tax_run` with
+  the inputs hash and rule ids.
+- `backend/rules`: store official source text, cite a literal passage on a draft, run golden tests
+  (also with drafts laid over the approved rules), approve through `activate_rule_version()`.
+- Migration 031: draft rules for equity-oriented fund units (unlisted regime too), the classifier and
+  deemed short-term predicates. All seed rules are drafts until the owner cites and approves them.
+- API: `/invest/contract-notes`, `/invest/cas`, `/invest/holdings`, `/tax/capital-gains`. moneyctl:
+  `import-contract-note`, `import-cas`, `confirm-instrument`, `rules-*`, `tax-capital-gains`.
+
+### Not yet / unverified
+
+- No tax figure appears until the owner approves the rules (`rules-add-source`, `rules-cite`,
+  `rules-golden -draft …`, `rules-activate`).
+- Surcharge and losses carried forward from earlier years are not computed (the run says so).
+- The CAS layout follows CAMS / KFintech as remembered, not yet checked on a real statement. NSDL /
+  CDSL demat CAS is not read.
+- Equity fund units come in as a guess about their tax type and block the run until confirmed
+  (`confirm-instrument`). No inbox item asks for it yet.
+- Not built: tax-loss harvesting nudges, advance tax, the filing pack, and a books-check cross-check of
+  realised gains.
+
+## P3 People and pay (built, not yet on real data)
+
+### Attribution, routing and balances
+
+- Every debit gets the three facts (paid from, spent by, spent for) without a model
+  (`backend/attrib`): the account's sole user, a payment app's notification on a user's phone, past
+  answers for the account and merchant (at least 3, 80% agreeing), the account's family default, else
+  the spender's own. A pending proposal carries them; once posted, `txn_attribution` holds them.
+- An unknown spender sends "Who made this?" (`who_made`) to the account's managers (the owner when
+  none) with the household's members; a known one gets the usual details question. Anyone with a
+  question on the proposal may answer (`action: "who"`, `spent_for`). Unanswered questions reach the
+  evening digest after 12 hours and, after 3 days, a `details_overdue` inbox item for the managers.
+- Statement-only debits are attributed from the account alone (job `people`); unknown ones count as
+  unattributed in balances.
+- Money moved between two household accounts is paired (`settle.PairTransfers`, unique mutual
+  sides) and moved to `Assets:Clearing:Household-Transfers`: neither spending nor income.
+- `GET /settle/balances`: who owes whom, from the facts, the settlement policies (reimburse,
+  allowance, family) and household transfers; the family pool is party 0.
+- `settle.Suggest` (job `people`) keeps one `settle_up` inbox item per balance of ₹100 or more, for
+  the debtor (the admin for the pool), with a `upi://pay` link to the creditor's own account's UPI ID
+  (a family account's for the pool); it resolves when the balance goes.
+- Also from the Android thread's testing: two reference-less payments from one phone are no longer
+  merged, OTPs are redacted even with an amount in between, and new households get starter
+  categories.
+
+
+### Splitwise matching
+
+- `backend/match`: one deterministic scorer for Splitwise now and refunds later. Score = 0.6 amount
+  (exact 1; within the fee tolerance of 2%, at least ₹5, 0.7 to 0.3) + 0.3 date (same day 1, then
+  0.85 / 0.7 / 0.5 up to ±3 days) + 0.1 description overlap (shared meaningful words over the smaller
+  set). Auto-link needs ≥ 0.85 and a 0.15 lead over the runner-up, so an exact amount within a day
+  links alone, a fee difference never does, and two look-alike debits never do.
+- Sync now keeps each item's paid share, settle-up flag, description and date on `splitwise_link`
+  (`005_people.sql`). Links synced earlier have no paid share and are skipped until Splitwise sends
+  a newer version.
+- `splitwise.Match` (job `splitwise_match`, every 15 minutes per household with a Splitwise
+  connection) looks at unmatched INR items from the last 120 days that moved the member's money: an
+  expense they paid (bank amount = their paid share) or a settle-up they paid or received.
+  Candidates are plain two-posting entries on one registry account the member owns, manages or uses,
+  ±3 days, not reversed, not already matched, not a paired household transfer.
+- On a link it posts a reclass from wherever the bank entry's money sits (the captured payment's
+  category, else the statement line's Uncategorized side): paid − own share to
+  `Expenses:Splitwise:Uncategorized` for an expense, the full amount to
+  `Assets:Clearing:Splitwise-Settlements` for a settle-up. The category ends at the member's own
+  share; both Splitwise accounts net to zero per matched item. The match records the bank entry,
+  reclass entry, score and the account it took from.
+- Nothing clear three days after the item's date opens a `splitwise_unmatched` inbox item (one per
+  link; refreshed, resolved when a match is found later, left alone once dismissed).
+- An edited Splitwise item reverses its reclass and forgets the match inside Sync; the next run
+  re-matches the new version. A deleted item also resolves its unmatched item.
+- `splitwise.Recategorized` redoes the reclass when the entry's category changes; `capture.Apply`
+  calls it after `Place`, which moves the full amount.
+
+### Contacts and UPI
+
+- `POST /contacts` and `GET /contacts` (phone-signed, per member): contacts keyed by the phone
+  number's SHA-256, never the number; UPI IDs sent by the phone are confirmed.
+- `contacts.Learn(ctx, q, proposalID)` saves an unconfirmed UPI ID from a confirmed SMS or
+  notification debit when the payee's name matches exactly one of the member's contacts
+  (case, word order and honorifics ignored) and no contact of theirs has the ID yet. Called after
+  every confirmed or changed answer.
+- `upi.Link` builds `upi://pay?pa=&pn=&am=&cu=INR&tn=` with percent-encoding (spaces as `%20`),
+  two-decimal amounts, no amount for the type-it-yourself fallback, notes cut to 50 characters, and
+  `""` for anything that isn't a UPI ID.
+
+### Not yet
+
+- Statement-only debits with an unknown spender count as unattributed but don't ask "Who made this?".
+- A screen or endpoint to confirm or reject a suggested Splitwise match by hand (`method =
+  'confirmed'`); the borderline LLM step from the spec.
+- Learning UPI IDs from Splitwise friends (`learned_from = 'splitwise'`).
+- Matching for non-INR Splitwise items (still an `unsupported_currency` inbox item).

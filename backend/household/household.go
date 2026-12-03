@@ -37,7 +37,10 @@ func Create(ctx context.Context, tx pgx.Tx, name, adminName string) (householdID
 		householdID, adminName).Scan(&adminID); err != nil {
 		return
 	}
-	_, err = ledger.SystemAccount(ctx, tx, householdID, ledger.KeyFamilyPool)
+	if _, err = ledger.SystemAccount(ctx, tx, householdID, ledger.KeyFamilyPool); err != nil {
+		return
+	}
+	err = ledger.EnsureStarterCategories(ctx, tx, householdID)
 	return
 }
 
