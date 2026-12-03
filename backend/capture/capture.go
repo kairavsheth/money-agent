@@ -18,12 +18,14 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/kairavsheth/money-agent/backend/db"
+	"github.com/kairavsheth/money-agent/backend/gate"
 	"github.com/kairavsheth/money-agent/backend/inbox"
 	"github.com/kairavsheth/money-agent/backend/ingest"
 )
@@ -60,7 +62,9 @@ type Result struct {
 	NudgeID    *int64 `json:"nudge_id,omitempty"`
 	// Suggested is the category the phone can offer on its nudge ("Confirm guess").
 	Suggested string `json:"suggested,omitempty"`
-	Message   string `json:"message,omitempty"`
+	// AutoPosted: the gate posted it to Suggested; the phone shows a silent notification with Change.
+	AutoPosted bool   `json:"auto_posted,omitempty"`
+	Message    string `json:"message,omitempty"`
 }
 
 // Caller is the authenticated phone.
@@ -130,28 +134,80 @@ func ingestOne(ctx context.Context, q db.Q, c Caller, ev Event) (Result, error) 
 		return res, err
 	}
 	if ev.Parsed == nil {
-		res.Status = "unparsed" // kept for the LLM fallback
+		// Kept for the server's templates and then the LLM fallback (parsers.Fallback).
+		if _, err := q.Exec(ctx, `INSERT INTO parse_attempt (raw_event_id, household_id, member_id, device_id)
+			VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING`, evID, c.HouseholdID, c.MemberID, c.DeviceID); err != nil {
+			return res, err
+		}
+		res.Status = "unparsed"
 		return res, nil
 	}
-	p := *ev.Parsed
+	src := Source{RawEventID: evID, Sender: ev.Sender, ReceivedAt: ev.ReceivedAt, PlaceID: ev.PlaceID,
+		DeviceID: &c.DeviceID, DocKind: docKind(*ev.Parsed)}
+	if id, err := strconv.ParseInt(ev.Parsed.Template, 10, 64); err == nil {
+		var active bool
+		if err := q.QueryRow(ctx, `SELECT status = 'active' FROM parser_template WHERE id = $1`, id).Scan(&active); err == nil && active {
+			src.ParserID = &id
+		}
+	}
+	r, err := Propose(ctx, q, c, src, *ev.Parsed, 1, time.Now())
+	r.ClientID = ev.ClientID
+	return r, err
+}
+
+// Source is where a parsed transaction came from.
+type Source struct {
+	RawEventID int64
+	Sender     string
+	ReceivedAt time.Time
+	PlaceID    *int64
+	DeviceID   *int64
+	DocKind    string // bank_txn | card_txn | upi: the gate may hold a kind to stricter terms
+	// ParserID is the active template that read the text; DraftedTemplateID the candidate an LLM
+	// parse drafted. The member's answer counts for or against that template.
+	ParserID, DraftedTemplateID *int64
+}
+
+// DocKind is the parser_template kind of a parsed transaction.
+func DocKind(p Parsed) string { return docKind(p) }
+
+func docKind(p Parsed) string {
+	switch p.AccountKind {
+	case "card":
+		return "card_txn"
+	case "upi":
+		return "upi"
+	}
+	if p.VPA != "" {
+		return "upi"
+	}
+	return "bank_txn"
+}
+
+// Propose turns one parsed transaction into a proposal (unless the household already has it), then
+// lets the gate auto-post it or nudges the member. confidence is the parser's: 1 for a device
+// template, the model's validated score for the LLM fallback.
+func Propose(ctx context.Context, q db.Q, c Caller, src Source, p Parsed, confidence float64, now time.Time) (Result, error) {
+	var res Result
+	evID := src.RawEventID
 	if p.AmountPaise <= 0 || (p.Direction != "debit" && p.Direction != "credit") {
 		res.Status, res.Message = "unparsed", "parsed amount or direction invalid; kept for review"
 		return res, nil
 	}
-	occurred := ev.ReceivedAt
+	occurred := src.ReceivedAt
 	if p.OccurredAt != nil && !p.OccurredAt.IsZero() {
 		occurred = *p.OccurredAt
 	}
 
-	regID, accID, err := findRegistry(ctx, q, c.HouseholdID, ev.Sender, p)
+	regID, accID, err := findRegistry(ctx, q, c.HouseholdID, src.Sender, p)
 	if err != nil {
 		return res, err
 	}
 	if regID == nil && p.AccountLast4 != "" {
 		if _, err := inbox.Open(ctx, q, inbox.Item{HouseholdID: c.HouseholdID, MemberID: &c.MemberID, Kind: "registry_prompt",
-			DedupeKey: fmt.Sprintf("registry:%s:%s", strings.ToUpper(ev.Sender), p.AccountLast4),
-			Title:     fmt.Sprintf("Which account ends in %s? (%s)", p.AccountLast4, ev.Sender),
-			Payload:   map[string]any{"sender": ev.Sender, "last4": p.AccountLast4, "kind": p.AccountKind}}); err != nil {
+			DedupeKey: fmt.Sprintf("registry:%s:%s", strings.ToUpper(src.Sender), p.AccountLast4),
+			Title:     fmt.Sprintf("Which account ends in %s? (%s)", p.AccountLast4, src.Sender),
+			Payload:   map[string]any{"sender": src.Sender, "last4": p.AccountLast4, "kind": p.AccountKind}}); err != nil {
 			return res, err
 		}
 	}
@@ -197,11 +253,13 @@ func ingestOne(ctx context.Context, q db.Q, c Caller, ev Event) (Result, error) 
 	}
 	var pid int64
 	err = q.QueryRow(ctx, `INSERT INTO txn_proposal (household_id, member_id, raw_event_id, dedupe_key, occurred_on, occurred_at,
-		amount_paise, direction, counterparty, merchant_key, suggested_account_id, confidence, registry_id, reference, device_id, place_id)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,1,$12,$13,$14,$15)
+		amount_paise, direction, counterparty, merchant_key, suggested_account_id, confidence, registry_id, reference, device_id, place_id,
+		parser_id, drafted_template_id)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$16,$12,$13,$14,$15,$17,$18)
 		ON CONFLICT (household_id, dedupe_key) DO NOTHING RETURNING id`,
 		c.HouseholdID, c.MemberID, evID, key, occurred.In(IST).Format("2006-01-02"), occurred, p.AmountPaise, p.Direction,
-		cpArg, mkArg, suggested, regID, refArg, c.DeviceID, ev.PlaceID).Scan(&pid)
+		cpArg, mkArg, suggested, regID, refArg, src.DeviceID, src.PlaceID, confidence,
+		src.ParserID, src.DraftedTemplateID).Scan(&pid)
 	if errors.Is(err, pgx.ErrNoRows) {
 		res.Status = "duplicate"
 		q.QueryRow(ctx, `SELECT id FROM txn_proposal WHERE household_id = $1 AND dedupe_key = $2`, c.HouseholdID, key).Scan(&res.ProposalID)
@@ -226,11 +284,37 @@ func ingestOne(ctx context.Context, q db.Q, c Caller, ev Event) (Result, error) 
 		}
 	}
 
+	// The gate: post without asking when the merchant is known and trusted, else nudge.
+	kind := "details"
+	if regID != nil {
+		auto, reason, cat, err := gate.Evaluate(ctx, q, c.HouseholdID, merchant, src.DocKind, p.AmountPaise, confidence)
+		if err != nil {
+			return res, err
+		}
+		if _, err := q.Exec(ctx, `UPDATE txn_proposal SET gate_reason = $2 WHERE id = $1`, pid, reason); err != nil {
+			return res, err
+		}
+		if auto {
+			pr := proposalRow{id: pid, hh: c.HouseholdID, amount: p.AmountPaise, rawEvent: evID, direction: p.Direction,
+				occurredOn: occurred.In(IST), regID: regID, counterparty: cpArg, merchant: mkArg}
+			if err := q.QueryRow(ctx, `SELECT entry_id FROM txn_proposal WHERE id = $1`, pid).Scan(&pr.entryID); err != nil {
+				return res, err
+			}
+			if _, err := Place(ctx, q, pr, *cat, "system", ""); err != nil {
+				return res, err
+			}
+			if _, err := q.Exec(ctx, `UPDATE txn_proposal SET status = 'auto_posted', auto_posted_at = $2, decided_by = 'gate', decided_at = $2
+				WHERE id = $1`, pid, now); err != nil {
+				return res, err
+			}
+			res.AutoPosted, kind = true, "auto_posted"
+		}
+	}
 	payload, _ := json.Marshal(map[string]any{"amount_paise": p.AmountPaise, "direction": p.Direction,
-		"counterparty": counterparty(p), "suggested": suggestedName})
+		"counterparty": counterparty(p), "suggested": suggestedName, "auto_posted": res.AutoPosted})
 	var nid int64
 	if err := q.QueryRow(ctx, `INSERT INTO nudge (household_id, member_id, kind, proposal_id, payload)
-		VALUES ($1, $2, 'details', $3, $4) RETURNING id`, c.HouseholdID, c.MemberID, pid, payload).Scan(&nid); err != nil {
+		VALUES ($1, $2, $3, $4, $5) RETURNING id`, c.HouseholdID, c.MemberID, kind, pid, payload).Scan(&nid); err != nil {
 		return res, err
 	}
 	res.NudgeID = &nid

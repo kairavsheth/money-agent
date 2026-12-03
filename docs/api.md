@@ -57,7 +57,7 @@ Errors: `401 {"error":"unauthorized"}`, `400 {"error":"..."}`, `403`, `404`, `40
     "counterparty": "Zepto",             // optional
     "vpa": "zepto@ybl",                  // optional
     "occurred_at": "2026-12-02T13:05:00+05:30",  // optional, defaults to received_at
-    "template": "hdfc.upi.debit.v1"
+    "template": "17"                     // id of the served template that matched (see GET /templates)
   }
 }]}
 ```
@@ -74,6 +74,26 @@ Answer `200 {"results": [...]}`, one per event, in order:
 
 `status`: `new` (nudge the member), `duplicate` (same payment already seen, maybe on another phone: no
 nudge; `proposal_id` is the original), `unparsed`, `rejected` (`message` says why).
+
+`auto_posted: true`: the confidence gate posted it to `suggested` without asking (a merchant the member
+has confirmed enough times, under the cap). The phone shows a silent notification with **Change**,
+which answers the proposal with `change`.
+
+An `unparsed` event is read on the server within about 15 minutes, by its templates and then by an
+LLM; the member is nudged then (`GET /proposals`, FCM later). LLM reads always ask; they never
+auto-post.
+
+## Templates
+
+`GET /templates`: `{"templates": [{"id": 17, "sender_pattern": "^[A-Z]{2}-HDFCBK(?:-[A-Z])?$",
+"doc_kind": "upi", "spec": {"pattern": "...", "direction": "debit", "account_kind": "bank"}}]}`.
+
+`sender_pattern` is matched against the upper-cased sender, `spec.pattern` against the whole
+redacted text (anchored, surrounding whitespace allowed). Named groups: `amount` (rupees, `1,23,456.70`),
+`last4`, `ref`, `vpa`, `counterparty`. The syntax (`(?<name>...)`, `\s`, classes) is the same in Go and
+Kotlin. Report the template's id as `parsed.template`; confirmations and rejections of its proposals
+promote (5 confirmed, no failures) or retire (2 failures) it. Templates are drafted by the server from
+LLM reads; phones only read them. Refresh daily.
 
 ## Nudges and answers
 
