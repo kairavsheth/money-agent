@@ -205,7 +205,8 @@ func Process(ctx context.Context, pool *pgxpool.Pool, hh int64, llm LLM, limit i
 	rows, err := pool.Query(ctx, `SELECT m.raw_event_id, m.member_id, m.kind, coalesce(nullif(m.header_from, ''), r.sender, ''),
 		r.body_redacted, coalesce(m.sent_at, r.received_at)
 		FROM email_message m JOIN raw_event r ON r.id = m.raw_event_id
-		WHERE m.household_id = $1 AND m.booking_checked_at IS NULL AND m.kind IN ('alert','other')
+		WHERE m.household_id = $1 AND m.kind IN ('alert','other')
+		  AND NOT EXISTS (SELECT 1 FROM booking_email_check b WHERE b.raw_event_id = m.raw_event_id)
 		ORDER BY m.created_at, m.raw_event_id LIMIT $2`, hh, limit)
 	if err != nil {
 		return st, err
@@ -219,7 +220,7 @@ func Process(ctx context.Context, pool *pgxpool.Pool, hh int64, llm LLM, limit i
 		return st, err
 	}
 	for _, p := range list {
-		x, readBy := Extract(p.sender, p.text), "template"
+		x, readBy, outcome := Extract(p.sender, p.text), "template", "none"
 		if x == nil && llm != nil && (p.kind == "other" || LooksLikeBooking(p.text)) {
 			x, err = llm.ExtractBooking(ctx, hh, p.rawEvent, p.sender, p.text)
 			readBy = "model"
@@ -227,15 +228,23 @@ func Process(ctx context.Context, pool *pgxpool.Pool, hh int64, llm LLM, limit i
 				st.Waiting++
 				continue
 			}
+			if err != nil {
+				outcome = "model_failed"
+			}
 			if x != nil {
 				st.ByModel++
 			}
 		}
 		err := db.InTx(ctx, pool, func(tx pgx.Tx) error {
+			var bid *int64
 			if x != nil {
 				s, err := Save(ctx, tx, hh, p.member, p.rawEvent, p.sent, x, readBy)
 				if err != nil {
 					return err
+				}
+				bid, outcome = &s.BookingID, "booking"
+				if x.Cancellation {
+					outcome = "cancellation"
 				}
 				if s.New && !x.Cancellation {
 					st.Bookings++
@@ -244,7 +253,8 @@ func Process(ctx context.Context, pool *pgxpool.Pool, hh int64, llm LLM, limit i
 					st.Cancelled++
 				}
 			}
-			_, err := tx.Exec(ctx, `UPDATE email_message SET booking_checked_at = now() WHERE raw_event_id = $1`, p.rawEvent)
+			_, err := tx.Exec(ctx, `INSERT INTO booking_email_check (raw_event_id, household_id, outcome, booking_id)
+				VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING`, p.rawEvent, hh, outcome, bid)
 			return err
 		})
 		if err != nil {

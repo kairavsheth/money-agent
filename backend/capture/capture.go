@@ -25,6 +25,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/kairavsheth/money-agent/backend/attrib"
+	"github.com/kairavsheth/money-agent/backend/contexts"
 	"github.com/kairavsheth/money-agent/backend/db"
 	"github.com/kairavsheth/money-agent/backend/gate"
 	"github.com/kairavsheth/money-agent/backend/inbox"
@@ -54,6 +55,9 @@ type Event struct {
 	Parsed       *Parsed   `json:"parsed"`
 	ReceivedAt   time.Time `json:"received_at"`
 	PlaceID      *int64    `json:"place_id,omitempty"`
+	// ContextID is the active context (trip) the phone had on; ignored unless it is an active
+	// context of the member's household.
+	ContextID *int64 `json:"context_id,omitempty"`
 }
 
 type Result struct {
@@ -147,6 +151,15 @@ func ingestOne(ctx context.Context, q db.Q, c Caller, ev Event) (Result, error) 
 	}
 	src := Source{RawEventID: evID, Sender: ev.Sender, ReceivedAt: ev.ReceivedAt, PlaceID: ev.PlaceID,
 		DeviceID: &c.DeviceID, DocKind: docKind(*ev.Parsed), Channel: ev.Source}
+	if ev.ContextID != nil {
+		ok, err := contexts.ActiveForCapture(ctx, q, c.HouseholdID, *ev.ContextID)
+		if err != nil {
+			return res, err
+		}
+		if ok {
+			src.ContextID = ev.ContextID
+		}
+	}
 	if id, err := strconv.ParseInt(ev.Parsed.Template, 10, 64); err == nil {
 		var active bool
 		if err := q.QueryRow(ctx, `SELECT status = 'active' FROM parser_template WHERE id = $1`, id).Scan(&active); err == nil && active {
@@ -164,6 +177,7 @@ type Source struct {
 	Sender     string
 	ReceivedAt time.Time
 	PlaceID    *int64
+	ContextID  *int64 // an active context the phone named (tagged when the entry is posted)
 	DeviceID   *int64
 	DocKind    string // bank_txn | card_txn | upi: the gate may hold a kind to stricter terms
 	// ParserID is the active template that read the text; DraftedTemplateID the candidate an LLM
@@ -265,12 +279,12 @@ func Propose(ctx context.Context, q db.Q, c Caller, src Source, p Parsed, confid
 	var pid int64
 	err = q.QueryRow(ctx, `INSERT INTO txn_proposal (household_id, member_id, raw_event_id, dedupe_key, occurred_on, occurred_at,
 		amount_paise, direction, counterparty, merchant_key, suggested_account_id, confidence, registry_id, reference, device_id, place_id,
-		parser_id, drafted_template_id)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$16,$12,$13,$14,$15,$17,$18)
+		parser_id, drafted_template_id, context_id)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$16,$12,$13,$14,$15,$17,$18,$19)
 		ON CONFLICT (household_id, dedupe_key) DO NOTHING RETURNING id`,
 		c.HouseholdID, c.MemberID, evID, key, occurred.In(IST).Format("2006-01-02"), occurred, p.AmountPaise, p.Direction,
 		cpArg, mkArg, suggested, regID, refArg, src.DeviceID, src.PlaceID, confidence,
-		src.ParserID, src.DraftedTemplateID).Scan(&pid)
+		src.ParserID, src.DraftedTemplateID, src.ContextID).Scan(&pid)
 	if errors.Is(err, pgx.ErrNoRows) {
 		res.Status = "duplicate"
 		q.QueryRow(ctx, `SELECT id FROM txn_proposal WHERE household_id = $1 AND dedupe_key = $2`, c.HouseholdID, key).Scan(&res.ProposalID)

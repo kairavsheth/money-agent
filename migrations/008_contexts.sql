@@ -1,5 +1,5 @@
 -- 008_contexts.sql: P4 contexts (trips), bookings from email, and tagging.
---  * an email is read once for a booking (booking_checked_at); a booking remembers how it was read,
+--  * an email is read once for a booking (booking_email_check); a booking remembers how it was read,
 --    its cancellation and the refund obligation it opened
 --  * a proposed context carries a key, so the same booking, Splitwise group or out-of-city cluster is
 --    never proposed twice (a rejected proposal stays rejected)
@@ -10,9 +10,16 @@
 
 BEGIN;
 
-ALTER TABLE email_message ADD COLUMN booking_checked_at TIMESTAMPTZ;
-CREATE INDEX email_message_booking_idx ON email_message (household_id, created_at)
-  WHERE booking_checked_at IS NULL AND kind IN ('alert','other');
+-- An email read for a booking (the processed marker). Keyed by the email's raw event; email_message
+-- itself is created by a later migration, so this table points at raw_event.
+CREATE TABLE booking_email_check (
+  raw_event_id  BIGINT PRIMARY KEY REFERENCES raw_event(id),
+  household_id  BIGINT NOT NULL REFERENCES household(id),
+  outcome       TEXT NOT NULL CHECK (outcome IN ('booking','cancellation','none','model_failed')),
+  booking_id    BIGINT,
+  checked_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+-- System work only (the tick job); members see their bookings, not this log.
 
 ALTER TABLE booking
   ADD COLUMN read_by              TEXT NOT NULL DEFAULT 'template' CHECK (read_by IN ('template','model','user')),

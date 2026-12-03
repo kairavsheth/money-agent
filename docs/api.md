@@ -267,3 +267,76 @@ kind `splitwise_unmatched`, titled like "₹3,400 Dinner on Splitwise has no mat
 `payload` `{splitwise_link_id, splitwise_expense_id, amount_paise, date, description, payment,
 candidates: [{entry_id, date, amount_paise, narration, score}]}` (up to five near misses). It resolves
 on its own when a match is found later; dismissing it is how the member says it is explained.
+
+## Contexts (trips) and bookings (P4)
+
+A context is a trip, event, club activity or project: a date range, places, members, an optional
+linked Splitwise group, a budget and a reimbursable flag. Dates are `YYYY-MM-DD`. Any member of the
+household may read contexts; only a context's members (or the household admin) may change one
+(`403` otherwise; another household's context is `404`).
+
+`GET /contexts?status=proposed|active|closed|rejected` (status optional): `{"contexts": [Context]}`, newest
+first. `GET /contexts/{id}` returns one, with the entries tagged to it:
+
+```json
+{"id": 4, "kind": "trip", "name": "Trip to Goa", "starts_on": "2026-12-12", "ends_on": "2026-12-17",
+ "status": "active", "budget_paise": 2000000, "reimbursable": false, "reimbursed_by": null,
+ "proposed_from": "booking", "splitwise_group_id": null, "created_by_member_id": null,
+ "member_ids": [3], "places": ["Goa"],
+ "spent_paise": 1400000, "pct_spent": 70, "days_left": 3, "summary": "70% spent, 3 days left",
+ "entries": [{"entry_id": 88, "date": "2026-12-13", "narration": "POS SEA SHACK GOA IN", "amount_paise": 230000, "set_by": "agent"}]}
+```
+
+`spent_paise` and `entries` count only entries the caller may see (a member never sees another's private
+account through a shared trip). Without a budget `pct_spent` is null and the summary reads
+`"₹14,000 spent, 3 days left"`; `days_left` is null without an end date.
+
+- `POST /contexts` `{"name", "kind"?, "starts_on"?, "ends_on"?, "budget_paise"?, "reimbursable"?, "reimbursed_by"?,
+  "splitwise_group_id"?, "member_ids"? (default: the caller), "places"? (city names)}`: made by a member, so it
+  is `active` at once and its window is tagged. Answer `201` with the context.
+- `PATCH /contexts/{id}` with any of `name`, `starts_on`, `ends_on` (`""` clears), `budget_paise` (`0` removes the
+  budget), `member_ids`, `places`, `reimbursable`, `reimbursed_by`. Answer `200` with the context.
+- `POST /contexts/{id}/confirm` (a proposal becomes active and is tagged at once), `/reject` (a proposal is turned
+  down and never proposed again), `/close` (an active context ends; a reimbursable one opens a reimbursement
+  obligation for everything tagged to it). Answer `200 {"context": ..., "reimbursement_obligation_id": null}`;
+  the wrong state is `409`.
+- `POST /contexts/{id}/tag` `{"entry_ids": [88, 91]}`: these entries belong to the context. The tag is the
+  member's (`set_by: "user"`), replaces any agent tag and is never changed by the agent.
+- `DELETE /contexts/{id}/tag` `{"entry_ids": [91]}`: not part of it. The tag goes and the agent never tags the
+  entry to this context again. Entries the caller can't see are `404`.
+
+Proposals. The agent proposes a context (status `proposed`) from booking emails (overlapping bookings form one
+trip; the home city, where the first journey starts, is not a place of it), from a Splitwise group whose first
+item is recent (named "Splitwise group N": Splitwise sync keeps no group names), and from spending in a city
+other than the member's home city (the most frequent city of their debits over 60 days) on two or more
+consecutive days. A Splitwise group or booking over the dates of a trip already proposed or active joins it.
+Each member of a proposal gets an inbox item of kind `context_proposed` (`payload`: `context_id`, `name`, `kind`,
+`starts_on`, `ends_on`, `places`, `proposed_from`), resolved by confirm or reject.
+
+Tagging. Every 15 minutes (and on confirm), debits of the context's members' accounts dated inside its window
+(an open-ended context: up to 30 days from its start) are tagged when the Splitwise item they paid is in the
+context's group, the phone was at one of its places, or the narration or payee names one of its places. A
+debit the phone placed somewhere else is left alone. One that only the date fits is asked about: one inbox item
+of kind `context_question` per context and member, listing up to 10 entries (`payload`: `context_id`,
+`context_name`, `entries: [{entry_id, date, amount_paise, narration}]`), answered with the tag endpoints above;
+it resolves when every entry in it is answered. An entry is asked about once.
+
+Budget. When the spending a member can see on an active context crosses 80% and then 100% of its budget, they
+get an inbox item of kind `context_budget` (once per threshold; the 100% item resolves the 80% one), titled like
+"Trip to Goa: 85% spent, 3 days left (budget ₹20,000)".
+
+Capture. A capture event may carry `"context_id"`: the active context the phone had on. It is kept only if it is
+an active context of the member's household, and the entry is tagged to it (as the member's) when it is posted.
+
+`GET /bookings`: the caller's bookings read from email, newest trip first:
+
+```json
+{"bookings": [{"id": 2, "kind": "flight", "provider": "Skyline Air", "pnr": "K7QX2M", "starts_on": "2026-12-12",
+  "ends_on": "2026-12-17", "origin": "Pune", "destination": "Goa", "amount_paise": 984000,
+  "cancellation_terms": "₹3,000 per passenger up to 2 hours before departure.", "status": "cancelled",
+  "refund_paise": 684000, "context_id": 4, "obligation_id": 9, "read_by": "template"}]}
+```
+
+A cancellation email marks its booking `cancelled` and opens a refund obligation for the member (expected: the
+refund stated, else the booking amount; due: the date stated, else within the days stated, else 7 days after
+the email).

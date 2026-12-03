@@ -16,8 +16,10 @@ import (
 
 	"github.com/kairavsheth/money-agent/backend/attrib"
 	"github.com/kairavsheth/money-agent/backend/backup"
+	"github.com/kairavsheth/money-agent/backend/booking"
 	"github.com/kairavsheth/money-agent/backend/books"
 	"github.com/kairavsheth/money-agent/backend/capture"
+	"github.com/kairavsheth/money-agent/backend/contexts"
 	"github.com/kairavsheth/money-agent/backend/db"
 	"github.com/kairavsheth/money-agent/backend/gate"
 	"github.com/kairavsheth/money-agent/backend/ingest/email"
@@ -48,6 +50,8 @@ const (
 	pricesAtIST   = "23:30"
 	KindPeople    = "people"
 	KindSWMatch   = "splitwise_match"
+	KindContexts  = "contexts"
+	bookingBatch  = 50
 	digestAtIST   = "21:00"
 	ladderAtIST   = "02:00"
 	pollEvery     = 15 * time.Minute
@@ -68,6 +72,7 @@ type Runner struct {
 	BackupKey []byte // nil: backups are reported as not configured
 	Splitwise func(c splitwise.Connection) (*splitwise.Client, error)
 	LLM       parsers.LLM   // nil: unparsed events wait for templates only
+	Bookings  booking.LLM   // nil: booking emails are read by the templates only
 	Email     *email.Intake // nil: no email intake job
 	Now       func() time.Time
 	Budget    time.Duration
@@ -125,6 +130,10 @@ func (r *Runner) ensureJobs(ctx context.Context) error {
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO job (kind, household_id, scope)
 			SELECT $1, h.id, '' FROM household h ON CONFLICT DO NOTHING`, KindPeople); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO job (kind, household_id, scope)
+			SELECT $1, h.id, '' FROM household h ON CONFLICT DO NOTHING`, KindContexts); err != nil {
 			return err
 		}
 		for _, k := range []string{KindDigest, KindLadder, KindTax} {
@@ -263,6 +272,20 @@ func (r *Runner) runOne(ctx context.Context, c *claimed) (any, error) {
 			return
 		})
 		return map[string]any{"sync": res, "mismatches": len(mm)}, err
+
+	case KindContexts:
+		// Bookings first (a model may be called: outside any transaction), then proposals, tags and
+		// budget alerts.
+		bk, err := booking.Process(ctx, r.Sys, *c.hh, r.Bookings, bookingBatch)
+		if err != nil {
+			return map[string]any{"bookings": bk}, err
+		}
+		var res contexts.RunResult
+		err = db.InTx(ctx, r.Sys, func(tx pgx.Tx) (err error) {
+			res, err = contexts.Run(ctx, tx, *c.hh, r.now())
+			return
+		})
+		return map[string]any{"bookings": bk, "contexts": res}, err
 
 	case KindSWMatch:
 		var res splitwise.MatchResult

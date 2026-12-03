@@ -224,7 +224,11 @@ func refreshQuestion(ctx context.Context, q db.Q, hh int64, c ctxRow, member int
 		status  string
 		payload []byte
 	}
-	items, err := pgx.CollectRows(rows, pgx.RowToStructByPos[item])
+	items, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (item, error) {
+		var it item
+		err := r.Scan(&it.id, &it.status, &it.payload)
+		return it, err
+	})
 	if err != nil {
 		return 0, err
 	}
