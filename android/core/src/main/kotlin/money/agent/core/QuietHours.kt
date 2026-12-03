@@ -24,8 +24,10 @@ object NudgePolicy {
      * How to tell the member about a capture. Debits are asked about at once; credits wait for the
      * inbox. A duplicate is never nudged. Quiet hours turn a heads-up into a silent notification.
      */
-    fun style(parsed: ParsedTxn?, duplicate: Boolean, quiet: Boolean): NudgeStyle = when {
+    fun style(parsed: ParsedTxn?, duplicate: Boolean, quiet: Boolean, autoPosted: Boolean = false): NudgeStyle = when {
         duplicate -> NudgeStyle.NONE
+        // Already in the books: tell, don't ask, and never with sound.
+        autoPosted -> NudgeStyle.SILENT
         parsed == null || parsed.direction != Direction.DEBIT -> NudgeStyle.NONE
         quiet -> NudgeStyle.SILENT
         else -> NudgeStyle.HEADS_UP

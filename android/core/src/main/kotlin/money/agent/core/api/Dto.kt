@@ -31,6 +31,10 @@ data class EventResult(
     @SerialName("nudge_id") val nudgeId: Long? = null,
     val suggested: String? = null,
     val message: String? = null,
+    /** The confidence gate posted it to [suggested] without asking (P2): a silent notification with Change. */
+    @SerialName("auto_posted") val autoPosted: Boolean = false,
+    /** P3: details | auto_posted | who_made (this phone's member is asked who paid). */
+    @SerialName("nudge_kind") val nudgeKind: String? = null,
 ) {
     companion object {
         const val NEW = "new"
@@ -53,6 +57,9 @@ data class Proposal(
     val account: String? = null,
     val suggested: String? = null,
     @SerialName("nudge_id") val nudgeId: Long? = null,
+    @SerialName("nudge_kind") val nudgeKind: String? = null,
+    @SerialName("spent_by_member_id") val spentByMemberId: Long? = null,
+    @SerialName("spent_for") val spentFor: String? = null,
 )
 
 @Serializable
@@ -67,8 +74,12 @@ data class Answer(
     val action: String,
     val category: String? = null,
     val note: String? = null,
+    @SerialName("spent_for") val spentFor: String? = null,
+    @SerialName("spent_for_member_id") val spentForMemberId: Long? = null,
+    @SerialName("spent_by_member_id") val spentByMemberId: Long? = null,
 ) {
     companion object {
+        const val WHO = "who"
         const val CONFIRM = "confirm"
         const val CHANGE = "change"
         const val REJECT = "reject"
@@ -88,3 +99,83 @@ data class Heartbeat(
     @SerialName("sms_permission") val smsPermission: Boolean,
     @SerialName("listener_enabled") val listenerEnabled: Boolean,
 )
+
+// ---- P3: attribution, balances, contacts, inbox (docs/api.md) ----
+
+object NudgeKind {
+    const val DETAILS = "details"
+    const val AUTO_POSTED = "auto_posted"
+    const val WHO_MADE = "who_made"
+}
+
+object SpentFor {
+    const val MEMBER = "member"
+    const val FAMILY = "family"
+    const val SHARED = "shared"
+}
+
+@Serializable
+data class Member(val id: Long, @SerialName("display_name") val displayName: String, val role: String? = null)
+
+@Serializable
+data class Members(val members: List<Member> = emptyList(), val me: Long? = null)
+
+@Serializable
+data class Balance(
+    @SerialName("debtor_member_id") val debtorMemberId: Long,
+    @SerialName("creditor_member_id") val creditorMemberId: Long,
+    @SerialName("amount_paise") val amountPaise: Long,
+)
+
+@Serializable
+data class Allowance(
+    @SerialName("giver_member_id") val giverMemberId: Long,
+    @SerialName("receiver_member_id") val receiverMemberId: Long,
+    @SerialName("amount_paise") val amountPaise: Long,
+)
+
+@Serializable
+data class Balances(
+    val balances: List<Balance> = emptyList(),
+    val allowances: List<Allowance> = emptyList(),
+    val unattributed: Int = 0,
+)
+
+@Serializable
+data class InboxItem(
+    val id: Long,
+    val kind: String,
+    val title: String,
+    val payload: kotlinx.serialization.json.JsonElement? = null,
+    val status: String? = null,
+    @SerialName("created_at") val createdAt: String? = null,
+)
+
+@Serializable
+data class Inbox(val items: List<InboxItem> = emptyList())
+
+@Serializable
+data class ContactIn(
+    val name: String,
+    @SerialName("phone_sha256") val phoneSha256: String,
+    val vpas: List<String> = emptyList(),
+    @SerialName("splitwise_user_id") val splitwiseUserId: Long? = null,
+)
+
+@Serializable
+data class ContactsRequest(val contacts: List<ContactIn>)
+
+@Serializable
+data class ContactVpa(val vpa: String, @SerialName("learned_from") val learnedFrom: String? = null, val confirmed: Boolean = false)
+
+@Serializable
+data class Contact(
+    val id: Long? = null,
+    val name: String,
+    @SerialName("phone_sha256") val phoneSha256: String? = null,
+    @SerialName("splitwise_user_id") val splitwiseUserId: Long? = null,
+    val vpas: List<ContactVpa> = emptyList(),
+)
+
+@Serializable
+data class Contacts(val contacts: List<Contact> = emptyList())
