@@ -20,6 +20,7 @@ import (
 const (
 	SoleUser     = "sole_user"    // the account has one user
 	Notification = "notification" // the payment app's notification arrived on this member's phone
+	Dictation    = "dictation"    // the member said they paid
 	Pattern      = "pattern"      // past answers for this account and merchant
 	AccountDflt  = "account_default"
 	Default      = "default"
@@ -113,6 +114,8 @@ func Infer(ctx context.Context, q db.Q, hh int64, a Account, s Signals) (Facts, 
 	case s.Channel == "notification" && slices.Contains(a.Users, s.PhoneMember):
 		// A payment app notifies the phone it was used on; a bank SMS goes to the registered number.
 		set(s.PhoneMember, Notification)
+	case s.Channel == "dictation" && slices.Contains(a.Users, s.PhoneMember):
+		set(s.PhoneMember, Dictation)
 	case s.MerchantKey != "":
 		m, ok, err := majority(ctx, q, `SELECT a.spent_by_member_id::text FROM txn_attribution a JOIN txn_proposal p ON p.entry_id = a.entry_id
 			WHERE a.household_id = $1 AND a.paid_from_registry_id = $2 AND p.merchant_key = $3

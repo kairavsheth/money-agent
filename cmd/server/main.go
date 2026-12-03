@@ -13,6 +13,7 @@ import (
 	"github.com/kairavsheth/money-agent/backend/api"
 	"github.com/kairavsheth/money-agent/backend/auth"
 	"github.com/kairavsheth/money-agent/backend/config"
+	"github.com/kairavsheth/money-agent/backend/dictation"
 	"github.com/kairavsheth/money-agent/backend/migrate"
 )
 
@@ -56,6 +57,10 @@ func main() {
 		Sys: sys, App: app, Log: log,
 		Scheduler: auth.SchedulerVerifier{Audience: os.Getenv("TICK_AUDIENCE"), ServiceAccount: os.Getenv("SCHEDULER_SA_EMAIL")},
 		Tick:      runner,
+	}
+	s.Dictation = &dictation.Service{Sys: sys, App: app, Store: runner.Store, Log: log}
+	if rt, err := config.Router(sys, log); err == nil && len(rt.Providers) > 0 {
+		s.Dictation.Models = dictation.RouterModels{R: rt}
 	}
 	srv := &http.Server{Addr: ":" + env.Port, Handler: s.Handler(), ReadHeaderTimeout: 10 * time.Second}
 	go func() {

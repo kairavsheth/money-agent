@@ -15,9 +15,12 @@ import (
 
 	"github.com/kairavsheth/money-agent/backend/attrib"
 	"github.com/kairavsheth/money-agent/backend/backup"
+	"github.com/kairavsheth/money-agent/backend/bills"
 	"github.com/kairavsheth/money-agent/backend/books"
 	"github.com/kairavsheth/money-agent/backend/capture"
 	"github.com/kairavsheth/money-agent/backend/db"
+	"github.com/kairavsheth/money-agent/backend/deadlines"
+	"github.com/kairavsheth/money-agent/backend/floats"
 	"github.com/kairavsheth/money-agent/backend/gate"
 	"github.com/kairavsheth/money-agent/backend/ingest/email"
 	"github.com/kairavsheth/money-agent/backend/ledger"
@@ -41,6 +44,9 @@ const (
 	KindParse     = "parse_fallback"
 	KindPeople    = "people"
 	KindSWMatch   = "splitwise_match"
+	// KindFamily: cash floats running low, household bills (due / missed / dearer) and the family
+	// deadline calendar.
+	KindFamily    = "family_reminders"
 	digestAtIST   = "21:00"
 	ladderAtIST   = "02:00"
 	pollEvery     = 15 * time.Minute
@@ -115,6 +121,10 @@ func (r *Runner) ensureJobs(ctx context.Context) error {
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO job (kind, household_id, scope)
 			SELECT $1, h.id, '' FROM household h ON CONFLICT DO NOTHING`, KindPeople); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO job (kind, household_id, scope)
+			SELECT $1, h.id, '' FROM household h ON CONFLICT DO NOTHING`, KindFamily); err != nil {
 			return err
 		}
 		for _, k := range []string{KindDigest, KindLadder} {
@@ -345,6 +355,22 @@ func (r *Runner) runOne(ctx context.Context, c *claimed) (any, error) {
 			return
 		})
 		return map[string]any{"transfers_paired": paired, "entries_attributed": attributed, "settle_ups": suggested}, err
+
+	case KindFamily:
+		var low int
+		var b bills.Result
+		var d deadlines.Result
+		err := db.InTx(ctx, r.Sys, func(tx pgx.Tx) (err error) {
+			if low, err = floats.CheckLow(ctx, tx, *c.hh, r.now()); err != nil {
+				return
+			}
+			if b, err = bills.Run(ctx, tx, *c.hh, r.now()); err != nil {
+				return
+			}
+			d, err = deadlines.Run(ctx, tx, *c.hh, r.now())
+			return
+		})
+		return map[string]any{"floats_low": low, "bills": b, "deadlines": d}, err
 
 	case KindParse:
 		return parsers.Fallback(ctx, r.Sys, *c.hh, r.LLM, r.now(), parseBatch)

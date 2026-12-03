@@ -20,6 +20,7 @@ import (
 
 	"github.com/kairavsheth/money-agent/backend/auth"
 	"github.com/kairavsheth/money-agent/backend/db"
+	"github.com/kairavsheth/money-agent/backend/dictation"
 	"github.com/kairavsheth/money-agent/backend/household"
 	"github.com/kairavsheth/money-agent/backend/ingest"
 	"github.com/kairavsheth/money-agent/backend/ingest/email"
@@ -43,8 +44,10 @@ type Server struct {
 	Email *email.Intake
 	// EmailSecret is the secret the Worker signs requests with (EMAIL_INGEST_SECRET).
 	EmailSecret []byte
-	Now         func() time.Time
-	Log         *slog.Logger
+	// Dictation reads what members say (POST /dictation); nil: deterministic only, no audio kept.
+	Dictation *dictation.Service
+	Now       func() time.Time
+	Log       *slog.Logger
 }
 
 func (s *Server) now() time.Time {
@@ -81,6 +84,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /ingest/email", s.ingestEmail)
 	mux.HandleFunc("POST /email/attachments/{id}/import", s.importAttachment)
 	s.investRoutes(mux)
+	s.familyRoutes(mux)
 	return mux
 }
 
