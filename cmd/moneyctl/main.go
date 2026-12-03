@@ -30,11 +30,10 @@ const usage = `moneyctl <command> [flags]
   invite -household ID (-name NAME [-role member|admin] | -member ID)
                                              one-time code for a new member or another phone
   link-splitwise -member ID -token-env VAR   link a member's Splitwise (API key read from $VAR)
-  import-statement -member ID -account ID [-profile generic] [-closing PAISE] FILE.csv
+  import-statement -member ID -account ID [-closing PAISE] FILE      any text export (csv, ~|~, fixed-width)
   check-assertions -household ID             open "missing transaction" items for balance gaps
   tick                                       run due jobs now (as /tick does)
   decrypt-backup -in FILE -out FILE          decrypt a nightly backup with $BACKUP_KEY
-  profiles                                   list statement profiles
 `
 
 func main() {
@@ -60,9 +59,6 @@ func out(v any) {
 func run(ctx context.Context, cmd string, fs *flag.FlagSet, args []string) error {
 	env := config.FromEnv()
 	switch cmd {
-	case "profiles":
-		out(ingest.ProfileNames())
-		return nil
 	case "decrypt-backup":
 		in := fs.String("in", "", "")
 		dst := fs.String("out", "", "")
@@ -154,11 +150,10 @@ func run(ctx context.Context, cmd string, fs *flag.FlagSet, args []string) error
 	case "import-statement":
 		member := fs.Int64("member", 0, "")
 		account := fs.Int64("account", 0, "account registry id")
-		profile := fs.String("profile", "generic", "")
-		closing := fs.Int64("closing", 0, "closing balance in paise, for statements without a balance column")
+		closing := fs.Int64("closing", 0, "closing balance in paise, when the statement prints none")
 		fs.Parse(args)
 		if fs.NArg() != 1 || app == nil {
-			return fmt.Errorf("give one CSV file; APP_DATABASE_URL must be set (imports run as the member)")
+			return fmt.Errorf("give one statement file; APP_DATABASE_URL must be set (imports run as the member)")
 		}
 		data, err := os.ReadFile(fs.Arg(0))
 		if err != nil {
@@ -168,7 +163,7 @@ func run(ctx context.Context, cmd string, fs *flag.FlagSet, args []string) error
 		if err := sys.QueryRow(ctx, `SELECT household_id FROM member WHERE id = $1`, *member).Scan(&hh); err != nil {
 			return fmt.Errorf("member %d: %w", *member, err)
 		}
-		req := ingest.ImportRequest{HouseholdID: hh, MemberID: *member, RegistryID: *account, Profile: *profile,
+		req := ingest.ImportRequest{HouseholdID: hh, MemberID: *member, RegistryID: *account,
 			FileName: fs.Arg(0), Data: data}
 		if *closing != 0 {
 			req.ClosingBalance = closing

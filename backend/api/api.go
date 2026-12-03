@@ -235,8 +235,8 @@ func (s *Server) setPolicy(ctx context.Context, tx pgx.Tx, c auth.Caller, r *htt
 	return 200, a, err
 }
 
-// importStatement takes multipart form fields account_id, profile, optional closing_balance_paise,
-// and the CSV as "file". The upload is the signed body.
+// importStatement takes multipart form fields account_id, optional closing_balance_paise, and the
+// statement export (any text layout) as "file". The upload is the signed body.
 func (s *Server) importStatement(ctx context.Context, tx pgx.Tx, c auth.Caller, r *http.Request) (int, any, error) {
 	if err := r.ParseMultipartForm(auth.MaxBody); err != nil {
 		return 0, nil, bad("expected multipart form: " + err.Error())
@@ -244,10 +244,6 @@ func (s *Server) importStatement(ctx context.Context, tx pgx.Tx, c auth.Caller, 
 	reg, err := strconv.ParseInt(r.FormValue("account_id"), 10, 64)
 	if err != nil {
 		return 0, nil, bad("account_id is required")
-	}
-	profile := r.FormValue("profile")
-	if profile == "" {
-		profile = "generic"
 	}
 	f, fh, err := r.FormFile("file")
 	if err != nil {
@@ -259,7 +255,7 @@ func (s *Server) importStatement(ctx context.Context, tx pgx.Tx, c auth.Caller, 
 		return 0, nil, err
 	}
 	req := ingest.ImportRequest{HouseholdID: c.HouseholdID, MemberID: c.MemberID, RegistryID: reg,
-		Profile: profile, FileName: fh.Filename, Data: data}
+		FileName: fh.Filename, Data: data}
 	if cb := r.FormValue("closing_balance_paise"); cb != "" {
 		v, err := strconv.ParseInt(cb, 10, 64)
 		if err != nil {

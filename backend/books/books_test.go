@@ -71,7 +71,7 @@ func TestNightly(t *testing.T) {
 		must(err)
 		must(db.AsMember(ctx, d.App, hh, kairav, func(tx pgx.Tx) error {
 			_, err := ingest.ImportStatement(ctx, tx, ingest.ImportRequest{HouseholdID: hh, MemberID: kairav,
-				RegistryID: bank.ID, Profile: "generic", FileName: file, Data: data})
+				RegistryID: bank.ID, FileName: file, Data: data})
 			return err
 		}))
 	}

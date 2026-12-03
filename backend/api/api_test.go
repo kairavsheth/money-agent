@@ -142,7 +142,6 @@ func TestAPI(t *testing.T) {
 	var body bytes.Buffer
 	mw := multipart.NewWriter(&body)
 	mw.WriteField("account_id", strconv.Itoa(int(acct["id"].(float64))))
-	mw.WriteField("profile", "generic")
 	fw, _ := mw.CreateFormFile("file", "nov.csv")
 	fw.Write(csvData)
 	mw.Close()

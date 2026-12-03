@@ -1,26 +1,24 @@
 package ingest
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
-	"encoding/csv"
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/kairavsheth/money-agent/backend/db"
+	"github.com/kairavsheth/money-agent/backend/ingest/statement"
 	"github.com/kairavsheth/money-agent/backend/ledger"
 	"github.com/kairavsheth/money-agent/backend/money"
 )
 
-// Row is one statement line in ledger terms: Paise is the change to the account
-// (money out is negative, for bank and card alike).
+// Row is one statement line in ledger terms: Paise is the change to the account (money out is
+// negative, for bank and card alike).
 type Row struct {
 	Line        int
 	Date        time.Time
@@ -30,149 +28,72 @@ type Row struct {
 	Balance     *int64 // statement's running balance as printed (positive = in credit / amount owed on a card)
 }
 
-type colIdx struct{ date, desc, ref, debit, credit, amount, dir, balance int }
-
-func find(header []string, names []string) int {
-	for i, h := range header {
-		h = strings.ToLower(strings.TrimSpace(h))
-		for _, n := range names {
-			if h == strings.ToLower(n) {
-				return i
-			}
-		}
-	}
-	return -1
-}
-
-// ParseCSV reads a statement into rows in date order. Lines before the header and after the last dated
-// line are skipped. Inside the table, a line with an amount but an unreadable date or amount is an error.
-func ParseCSV(p *Profile, data []byte) ([]Row, error) {
-	r := csv.NewReader(bytes.NewReader(bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))))
-	r.FieldsPerRecord = -1
-	r.LazyQuotes = true
-	r.TrimLeadingSpace = true
-	recs, err := r.ReadAll()
+// ParseStatement reads any text statement export (see package statement) into rows in date order.
+func ParseStatement(data []byte) (*statement.Statement, []Row, error) {
+	st, err := statement.Parse(data)
 	if err != nil {
-		return nil, fmt.Errorf("csv: %w", err)
+		return nil, nil, err
 	}
-	h := -1
-	for i, rec := range recs {
-		joined := strings.ToLower(strings.Join(rec, "|"))
-		all := true
-		for _, w := range p.HeaderContains {
-			all = all && strings.Contains(joined, strings.ToLower(w))
-		}
-		if all && find(rec, p.Columns.Date) >= 0 {
-			h = i
-			break
-		}
-	}
-	if h < 0 {
-		return nil, fmt.Errorf("no header row found for profile %s", p.Name)
-	}
-	hdr := recs[h]
-	c := colIdx{find(hdr, p.Columns.Date), find(hdr, p.Columns.Description), find(hdr, p.Columns.Ref),
-		find(hdr, p.Columns.Debit), find(hdr, p.Columns.Credit), find(hdr, p.Columns.Amount),
-		find(hdr, p.Columns.Direction), find(hdr, p.Columns.Balance)}
-	if c.amount < 0 && (c.debit < 0 || c.credit < 0) {
-		return nil, fmt.Errorf("profile %s: header needs debit and credit columns, or an amount column", p.Name)
-	}
-	get := func(rec []string, i int) string {
-		if i < 0 || i >= len(rec) {
-			return ""
-		}
-		return strings.TrimSpace(rec[i])
-	}
-	// Lines after the last one with a valid date are the footer (totals, disclaimers).
-	last := h
-	for i := h + 1; i < len(recs); i++ {
-		if _, err := p.parseDate(get(recs[i], c.date)); err == nil {
-			last = i
-		}
-	}
-	var rows []Row
-	for i := h + 1; i <= last; i++ {
-		rec := recs[i]
-		line := i + 1
-		ds := get(rec, c.date)
-		d, derr := p.parseDate(ds)
-		var amt int64
-		var amtErr error
-		hasAmount := false
-		if c.amount >= 0 {
-			s := get(rec, c.amount)
-			if s != "" {
-				hasAmount = true
-				amt, amtErr = money.ParsePaise(s)
-				if amtErr == nil && c.dir >= 0 {
-					dir := strings.ToLower(get(rec, c.dir))
-					if amt < 0 {
-						amtErr = fmt.Errorf("negative amount with a direction column")
-					} else if slices.Contains(p.DirectionValues.Debit, dir) {
-						amt = -amt
-					} else if !slices.Contains(p.DirectionValues.Credit, dir) {
-						amtErr = fmt.Errorf("unknown direction %q", dir)
-					}
-				}
-			}
-		} else {
-			dr, cr := get(rec, c.debit), get(rec, c.credit)
-			if dr != "" || cr != "" {
-				hasAmount = true
-				var dv, cv int64
-				if dr != "" {
-					dv, amtErr = money.ParsePaise(dr)
-				}
-				if amtErr == nil && cr != "" {
-					cv, amtErr = money.ParsePaise(cr)
-				}
-				amt = cv - dv
-			}
-		}
-		if derr != nil {
-			if hasAmount && ds != "" {
-				return nil, fmt.Errorf("line %d: %w", line, derr)
-			}
-			continue // blank or separator line
-		}
-		if amtErr != nil {
-			return nil, fmt.Errorf("line %d: %w", line, amtErr)
-		}
-		if !hasAmount || amt == 0 {
+	rows := make([]Row, 0, len(st.Transactions))
+	for i, t := range st.Transactions {
+		if t.Paise == 0 {
 			continue
 		}
-		row := Row{Line: line, Date: d, Description: get(rec, c.desc), Ref: get(rec, c.ref), Paise: amt}
-		if bs := get(rec, c.balance); bs != "" {
-			b, err := money.ParsePaise(bs)
-			if err != nil {
-				return nil, fmt.Errorf("line %d balance: %w", line, err)
-			}
-			row.Balance = &b
+		rows = append(rows, Row{Line: i + 1, Date: t.Date, Description: t.Particulars, Ref: t.Reference,
+			Paise: t.Paise, Balance: t.Balance})
+	}
+	return st, rows, nil
+}
+
+// lineKey identifies a statement line across overlapping exports of the same account: a usable
+// reference plus the signed amount (a charge or reversal often repeats its parent's reference),
+// else date, whitespace-free narration and amount plus the line's occurrence among identical ones.
+// Same scheme as tally-integration's ingest::dedupe.
+func lineKey(r Row, seen map[string]int) string {
+	if ref := usableRef(r.Ref); ref != "" {
+		return fmt.Sprintf("R|%s|%d", ref, r.Paise)
+	}
+	t := fmt.Sprintf("H|%s|%s|%d", r.Date.Format("2006-01-02"), squash(r.Description), r.Paise)
+	n := seen[t]
+	seen[t]++
+	return fmt.Sprintf("%s|%d", t, n)
+}
+
+// usableRef keeps a reference only if it is substantial and not a placeholder like "000000000000000".
+func usableRef(raw string) string {
+	var b strings.Builder
+	nonZero := false
+	for _, c := range strings.ToUpper(raw) {
+		if (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') {
+			b.WriteRune(c)
+			nonZero = nonZero || c != '0'
 		}
-		rows = append(rows, row)
 	}
-	// Some banks list newest first. Running balances stay attached to their rows.
-	if len(rows) > 1 && rows[0].Date.After(rows[len(rows)-1].Date) {
-		slices.Reverse(rows)
+	if b.Len() < 6 || !nonZero {
+		return ""
 	}
-	return rows, nil
+	return b.String()
+}
+
+func squash(s string) string {
+	return strings.ToLower(strings.Join(strings.Fields(s), ""))
 }
 
 type ImportRequest struct {
 	HouseholdID int64
 	MemberID    int64
 	RegistryID  int64
-	Profile     string
 	FileName    string
 	Data        []byte
-	// ClosingBalance is the statement's closing balance as printed, for statements without a
-	// running balance column (most card statements). Optional.
+	// ClosingBalance is the statement's closing balance as printed. Optional: it overrides the one
+	// read from the statement's summary, for exports that print none.
 	ClosingBalance *int64
 }
 
 type ImportResult struct {
 	ImportID     int64      `json:"import_id"`
 	Account      string     `json:"account"`
+	Layout       string     `json:"layout,omitempty"` // the delimiter found, or "fixed-width"
 	RowsTotal    int        `json:"rows_total"`
 	RowsNew      int        `json:"rows_new"`
 	PeriodFrom   *time.Time `json:"period_from,omitempty"`
@@ -180,30 +101,36 @@ type ImportResult struct {
 	Assertions   int        `json:"assertions"`
 	OpeningPaise *int64     `json:"opening_paise,omitempty"`
 	AlreadyDone  bool       `json:"already_imported"`
+	Warnings     []string   `json:"warnings,omitempty"`
 }
 
 var (
 	ErrNotVisible = errors.New("account not found")
-	// ErrBadStatement wraps problems with the uploaded file or profile, so callers can answer 400.
+	// ErrBadStatement wraps problems with the uploaded file, so callers can answer 400.
 	ErrBadStatement = errors.New("bad statement")
 )
+
+// cardRounding: card statements round Total Dues to whole rupees, so a summary closing balance can
+// differ from the exact sum by under a rupee.
+const cardRounding = 99
 
 // ImportStatement posts each new statement line against Expenses:Uncategorized or Income:Uncategorized
 // (categorising is P2) and records the statement's balances as assertions. q must be a member
 // transaction so row-level security decides which accounts may be imported into.
 //
-// Idempotent: each line becomes a raw_event keyed on account, date, amount, reference, running balance
-// and its occurrence among identical lines, so overlapping statements never double-post.
+// Any text export works (see package statement). The account number printed on the statement must
+// end in the registry's last four digits when both are known.
+//
+// Idempotent: a re-uploaded file is recognised by its hash, and each line becomes a raw_event keyed
+// on the account and the line's identity (reference and amount, else date, narration, amount and
+// occurrence), so overlapping statements never double-post.
 func ImportStatement(ctx context.Context, q db.Q, req ImportRequest) (ImportResult, error) {
 	var res ImportResult
-	p, err := LoadProfile(req.Profile)
-	if err != nil {
-		return res, fmt.Errorf("%w: %v", ErrBadStatement, err)
-	}
 	var accID int64
 	var kind string
-	err = q.QueryRow(ctx, `SELECT r.account_id, r.kind, a.name FROM account_registry r JOIN account a ON a.id = r.account_id
-		WHERE r.id = $1 AND r.household_id = $2`, req.RegistryID, req.HouseholdID).Scan(&accID, &kind, &res.Account)
+	var last4 *string
+	err := q.QueryRow(ctx, `SELECT r.account_id, r.kind, r.last4, a.name FROM account_registry r JOIN account a ON a.id = r.account_id
+		WHERE r.id = $1 AND r.household_id = $2`, req.RegistryID, req.HouseholdID).Scan(&accID, &kind, &last4, &res.Account)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return res, ErrNotVisible
 	}
@@ -228,14 +155,25 @@ func ImportStatement(ctx context.Context, q db.Q, req ImportRequest) (ImportResu
 		return res, err
 	}
 
-	rows, err := ParseCSV(p, req.Data)
+	st, rows, err := ParseStatement(req.Data)
 	if err != nil {
 		return res, fmt.Errorf("%w: %v", ErrBadStatement, err)
 	}
+	if got := statement.Last4(st.Entity); last4 != nil && got != "" && got != *last4 {
+		return res, fmt.Errorf("%w: the statement is for an account ending %s, not %s", ErrBadStatement, got, *last4)
+	}
+	res.Layout, res.Warnings = st.Layout, st.Warnings
 	res.RowsTotal = len(rows)
+	if len(rows) == 0 {
+		return res, fmt.Errorf("%w: the statement has no transactions", ErrBadStatement)
+	}
+	closing := req.ClosingBalance
+	if closing == nil {
+		closing = st.Balances.Closing
+	}
 	now := time.Now()
 	fileEvent, err := insertEvent(ctx, q, req, "file:"+fileSHA, fileSHA,
-		fmt.Sprintf("statement file %s (%s, %d lines)", Redact(req.FileName), p.Name, len(rows)), now)
+		fmt.Sprintf("statement file %s (%s, %d lines)", Redact(req.FileName), st.Layout, len(rows)), now)
 	if err != nil {
 		return res, err
 	}
@@ -253,68 +191,69 @@ func ImportStatement(ctx context.Context, q db.Q, req ImportRequest) (ImportResu
 		return res, err
 	}
 
-	// Opening balance: only for an account with no history yet, from the first running balance.
+	// The period covers the statement's declared range, widened to its lines.
+	first, last := rows[0].Date, rows[len(rows)-1].Date
+	if st.PeriodFrom != nil && st.PeriodFrom.Before(first) {
+		first = *st.PeriodFrom
+	}
+	if st.PeriodTo != nil && st.PeriodTo.After(last) {
+		last = *st.PeriodTo
+	}
+	res.PeriodFrom, res.PeriodTo = &first, &last
+
+	// Opening balance, only for an account with no history yet: from the first running balance, else
+	// the summary's opening balance, else the closing balance less every line.
 	var hasHistory bool
 	if err := q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM posting WHERE account_id = $1)`, accID).Scan(&hasHistory); err != nil {
 		return res, err
 	}
-	if !hasHistory && len(rows) > 0 && rows[0].Balance != nil {
-		opening := balSign*(*rows[0].Balance) - rows[0].Paise
-		day := rows[0].Date.AddDate(0, 0, -1)
-		res.OpeningPaise = &opening
-		if opening != 0 {
-			eq, err := ledger.SystemAccount(ctx, q, req.HouseholdID, ledger.KeyOpeningBalances)
-			if err != nil {
-				return res, err
+	if !hasHistory {
+		var opening *int64
+		switch {
+		case rows[0].Balance != nil:
+			v := balSign*(*rows[0].Balance) - rows[0].Paise
+			opening = &v
+		case st.Balances.Opening != nil:
+			v := balSign * (*st.Balances.Opening)
+			opening = &v
+		case closing != nil:
+			v := balSign * (*closing)
+			for _, r := range rows {
+				v -= r.Paise
 			}
-			if _, err := ledger.Post(ctx, q, ledger.Entry{HouseholdID: req.HouseholdID, Date: day,
-				Narration: "Opening balance from statement", RawEventID: &fileEvent, CreatedBy: "system",
-				Postings: []ledger.Posting{{AccountID: accID, Paise: opening}, {AccountID: eq, Paise: -opening}}}); err != nil {
-				return res, err
-			}
+			opening = &v
 		}
-		if err := assertBalance(ctx, q, req.HouseholdID, accID, day, opening, fileEvent); err != nil {
-			return res, err
-		}
-		res.Assertions++
-	} else if !hasHistory && len(rows) > 0 && req.ClosingBalance != nil {
-		// No running balance (a card statement): opening = closing - everything on the statement.
-		opening := balSign * (*req.ClosingBalance)
-		for _, r := range rows {
-			opening -= r.Paise
-		}
-		res.OpeningPaise = &opening
-		if opening != 0 {
-			eq, err := ledger.SystemAccount(ctx, q, req.HouseholdID, ledger.KeyOpeningBalances)
-			if err != nil {
+		if opening != nil {
+			day := first.AddDate(0, 0, -1)
+			res.OpeningPaise = opening
+			if *opening != 0 {
+				eq, err := ledger.SystemAccount(ctx, q, req.HouseholdID, ledger.KeyOpeningBalances)
+				if err != nil {
+					return res, err
+				}
+				if _, err := ledger.Post(ctx, q, ledger.Entry{HouseholdID: req.HouseholdID, Date: day,
+					Narration: "Opening balance from statement", RawEventID: &fileEvent, CreatedBy: "system",
+					Postings: []ledger.Posting{{AccountID: accID, Paise: *opening}, {AccountID: eq, Paise: -*opening}}}); err != nil {
+					return res, err
+				}
+			}
+			if err := assertBalance(ctx, q, req.HouseholdID, accID, day, *opening, fileEvent); err != nil {
 				return res, err
 			}
-			if _, err := ledger.Post(ctx, q, ledger.Entry{HouseholdID: req.HouseholdID, Date: rows[0].Date.AddDate(0, 0, -1),
-				Narration: "Opening balance from statement", RawEventID: &fileEvent, CreatedBy: "system",
-				Postings: []ledger.Posting{{AccountID: accID, Paise: opening}, {AccountID: eq, Paise: -opening}}}); err != nil {
-				return res, err
-			}
+			res.Assertions++
 		}
 	}
 
 	seen := map[string]int{}
-	for i, r := range rows {
-		bal := ""
-		if r.Balance != nil {
-			bal = money.Format(*r.Balance)
-		}
-		base := fmt.Sprintf("stmt:%d:%s:%d:%s:%s", req.RegistryID, r.Date.Format("2006-01-02"), r.Paise, r.Ref, bal)
-		n := seen[base]
-		seen[base]++
-		key := fmt.Sprintf("%s:%d", base, n)
-		evID, err := insertEvent(ctx, q, req, key, "", Redact(r.Description), now)
+	for _, r := range rows {
+		key := lineKey(r, seen)
+		ks := sha256.Sum256([]byte(key))
+		// The key holds the unredacted narration, so only its hash is stored.
+		sourceRef := fmt.Sprintf("stmt:%d:%s", req.RegistryID, hex.EncodeToString(ks[:16]))
+		evID, err := insertEvent(ctx, q, req, sourceRef, "", Redact(r.Description), now)
 		if err != nil {
 			return res, err
 		}
-		if res.PeriodFrom == nil {
-			res.PeriodFrom = &rows[0].Date
-		}
-		res.PeriodTo = &rows[i].Date
 		if evID == 0 {
 			continue // already posted from an earlier statement
 		}
@@ -343,11 +282,20 @@ func ImportStatement(ctx context.Context, q db.Q, req ImportRequest) (ImportResu
 		}
 		res.Assertions++
 	}
-	if req.ClosingBalance != nil && len(rows) > 0 {
-		if err := assertBalance(ctx, q, req.HouseholdID, accID, rows[len(rows)-1].Date, balSign*(*req.ClosingBalance), fileEvent); err != nil {
+	if closing != nil && rows[len(rows)-1].Balance == nil {
+		want := balSign * (*closing)
+		have, err := ledger.Balance(ctx, q, accID, last)
+		if err != nil {
 			return res, err
 		}
-		res.Assertions++
+		if d := want - have; kind == "card" && req.ClosingBalance == nil && d != 0 && d >= -cardRounding && d <= cardRounding {
+			res.Warnings = append(res.Warnings, fmt.Sprintf("closing balance on the statement is rounded by %s; not asserted", money.Format(abs(d))))
+		} else {
+			if err := assertBalance(ctx, q, req.HouseholdID, accID, last, want, fileEvent); err != nil {
+				return res, err
+			}
+			res.Assertions++
+		}
 	}
 	id, err := db.NextID(ctx, q, "statement_import")
 	if err != nil {
@@ -355,9 +303,16 @@ func ImportStatement(ctx context.Context, q db.Q, req ImportRequest) (ImportResu
 	}
 	_, err = q.Exec(ctx, `INSERT INTO statement_import (id, household_id, registry_id, raw_event_id, profile, period_from, period_to,
 		rows_total, rows_new, imported_by_member_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
-		id, req.HouseholdID, req.RegistryID, fileEvent, p.Name, res.PeriodFrom, res.PeriodTo, res.RowsTotal, res.RowsNew, req.MemberID)
+		id, req.HouseholdID, req.RegistryID, fileEvent, "auto:"+st.Layout, res.PeriodFrom, res.PeriodTo, res.RowsTotal, res.RowsNew, req.MemberID)
 	res.ImportID = id
 	return res, err
+}
+
+func abs(v int64) int64 {
+	if v < 0 {
+		return -v
+	}
+	return v
 }
 
 // insertEvent stores a raw event once; it returns 0 when the event already exists.
@@ -372,7 +327,7 @@ func insertEvent(ctx context.Context, q db.Q, req ImportRequest, sourceRef, cont
 	}
 	tag, err := q.Exec(ctx, `INSERT INTO raw_event (id, household_id, member_id, source, source_ref, received_at, sender, body_redacted, content_sha256)
 		VALUES ($1, $2, $3, 'csv', $4, $5, $6, $7, $8) ON CONFLICT DO NOTHING`,
-		id, req.HouseholdID, req.MemberID, sourceRef, at, "statement:"+req.Profile, redacted, contentSHA)
+		id, req.HouseholdID, req.MemberID, sourceRef, at, "statement", redacted, contentSHA)
 	if err != nil {
 		return 0, err
 	}

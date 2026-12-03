@@ -2,7 +2,9 @@ package ingest_test
 
 import (
 	"context"
+	"errors"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -22,12 +24,8 @@ func read(t *testing.T, name string) []byte {
 	return b
 }
 
-func TestParseCSV(t *testing.T) {
-	p, err := ingest.LoadProfile("generic")
-	if err != nil {
-		t.Fatal(err)
-	}
-	rows, err := ingest.ParseCSV(p, read(t, "bank_nov.csv"))
+func TestParseStatement(t *testing.T) {
+	st, rows, err := ingest.ParseStatement(read(t, "bank_nov.csv"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -37,8 +35,10 @@ func TestParseCSV(t *testing.T) {
 	if rows[0].Paise != 8500000 || rows[1].Paise != -45000 || *rows[5].Balance != 12830050 {
 		t.Fatalf("rows parsed wrong: %+v", rows)
 	}
-	cp, _ := ingest.LoadProfile("generic_card")
-	crows, err := ingest.ParseCSV(cp, read(t, "card_nov.csv"))
+	if st.Entity != "XXXXXXXX2210" {
+		t.Fatalf("entity %q", st.Entity)
+	}
+	_, crows, err := ingest.ParseStatement(read(t, "card_nov.csv"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,29 +82,29 @@ func TestImportStatement(t *testing.T) {
 		return
 	}))
 
-	imp := func(reg int64, profile, file string, closing *int64) ingest.ImportResult {
+	imp := func(reg int64, file string, closing *int64) ingest.ImportResult {
 		t.Helper()
 		var res ingest.ImportResult
 		must(db.AsMember(ctx, d.App, hh, kairav, func(tx pgx.Tx) (err error) {
 			res, err = ingest.ImportStatement(ctx, tx, ingest.ImportRequest{HouseholdID: hh, MemberID: kairav,
-				RegistryID: reg, Profile: profile, FileName: file, Data: read(t, file), ClosingBalance: closing})
+				RegistryID: reg, FileName: file, Data: read(t, file), ClosingBalance: closing})
 			return
 		}))
 		return res
 	}
-	r := imp(bank.ID, "generic", "bank_nov.csv", nil)
+	r := imp(bank.ID, "bank_nov.csv", nil)
 	if r.RowsNew != 6 || r.Assertions != 6 || *r.OpeningPaise != 5000000 {
 		t.Fatalf("nov: %+v", r)
 	}
-	if again := imp(bank.ID, "generic", "bank_nov.csv", nil); !again.AlreadyDone {
+	if again := imp(bank.ID, "bank_nov.csv", nil); !again.AlreadyDone {
 		t.Fatal("same file imported twice")
 	}
-	r = imp(bank.ID, "generic", "bank_nov_dec.csv", nil)
+	r = imp(bank.ID, "bank_nov_dec.csv", nil)
 	if r.RowsNew != 2 || r.RowsTotal != 3 {
 		t.Fatalf("overlap: %+v", r)
 	}
 	closing := int64(249750)
-	r = imp(card.ID, "generic_card", "card_nov.csv", &closing)
+	r = imp(card.ID, "card_nov.csv", &closing)
 	if r.RowsNew != 4 || *r.OpeningPaise != -1000000 {
 		t.Fatalf("card: %+v", r)
 	}
@@ -127,7 +127,7 @@ func TestImportStatement(t *testing.T) {
 	}
 
 	// A statement whose balance skips a transaction opens a missing-transaction item for Kairav.
-	imp(bank.ID, "generic", "bank_gap.csv", nil)
+	imp(bank.ID, "bank_gap.csv", nil)
 	must(db.InTx(ctx, d.Sys, func(tx pgx.Tx) (err error) {
 		gaps, err = ledger.CheckAssertions(ctx, tx, hh)
 		return
@@ -157,10 +157,19 @@ func TestImportStatement(t *testing.T) {
 		}
 		return nil
 	}))
+	// A statement printed for another account is refused.
+	err := db.AsMember(ctx, d.App, hh, kairav, func(tx pgx.Tx) error {
+		_, err := ingest.ImportStatement(ctx, tx, ingest.ImportRequest{HouseholdID: hh, MemberID: kairav,
+			RegistryID: card.ID, FileName: "bank_nov.csv", Data: read(t, "bank_nov.csv")})
+		return err
+	})
+	if !errors.Is(err, ingest.ErrBadStatement) || !strings.Contains(err.Error(), "ending 2210, not 4417") {
+		t.Fatalf("wrong account: %v", err)
+	}
 	// Dad cannot import into Kairav's account.
-	err := db.AsMember(ctx, d.App, hh, dad, func(tx pgx.Tx) error {
+	err = db.AsMember(ctx, d.App, hh, dad, func(tx pgx.Tx) error {
 		_, err := ingest.ImportStatement(ctx, tx, ingest.ImportRequest{HouseholdID: hh, MemberID: dad,
-			RegistryID: bank.ID, Profile: "generic", FileName: "x.csv", Data: read(t, "bank_gap.csv")})
+			RegistryID: bank.ID, FileName: "x.csv", Data: read(t, "bank_gap.csv")})
 		return err
 	})
 	if err != ingest.ErrNotVisible {

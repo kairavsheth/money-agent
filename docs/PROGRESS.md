@@ -17,9 +17,15 @@ Exit check: one month of ledger matches the bank statement and Splitwise balance
   another member's private account, entries, raw events, assertions or inbox items.
 - Phone auth: Ed25519 request signatures (`X-Device-Id`, `X-Timestamp`, `X-Signature`); invites are
   one-time codes stored as hashes. `/tick` accepts only the scheduler's OIDC token.
-- Statement import (CSV): `generic` bank and `generic_card` profiles; opening balance from the first
-  running balance (or a given closing balance); one assertion per statement day; idempotent across
-  overlapping statements; descriptions redacted. Lines post against `Expenses:Uncategorized` /
+- Statement import without per-bank templates (`backend/ingest/statement`, ported on 2026-12-03 from
+  the owner's tally-integration parser, as the owner asked): any text export, comma or multi-character
+  delimiters (`~|~`, `|||`) or fixed-width multipage text; metadata, footers and repeated page headers
+  skipped; columns found by header synonyms or data shape; Cr/Dr indicators; account number, period
+  and summary balances read from the header and summary. A statement printed for another account
+  (last four digits) is refused. Opening balance from the first running balance, else the summary's
+  opening, else the closing balance; one assertion per statement day plus the summary's closing
+  (card rounding under a rupee tolerated); idempotent across overlapping statements (reference and
+  amount, else date, narration, amount and occurrence); descriptions redacted. Lines post against `Expenses:Uncategorized` /
   `Income:Uncategorized` until P2 categorises them.
 - Balance assertions: any gap opens a "missing transaction" inbox item for the account's owner.
 - Splitwise read sync per member: incremental from a cursor, edits reverse and repost, deletions reverse,
@@ -33,7 +39,8 @@ Exit check: one month of ledger matches the bank statement and Splitwise balance
 ### Not yet / deferred
 
 - CAS import: moved to P5 by the owner on 2026-12-03, where lots and capital gains are built.
-- PDF and XLS statements; bank-specific profiles (pending which banks and cards are in use).
+- PDF statements, and XLS/XLSX workbooks (tally-integration flattens the largest sheet to tab-separated
+  text before the same parser; needs a spreadsheet library, so it waits for a go-ahead on the dependency).
 - Realised capital gains cross-check in the books check (no lots or disposals exist before P5).
 - Member-to-member balances in `GET /balances` (attribution lands in P3).
 
