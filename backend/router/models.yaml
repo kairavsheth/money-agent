@@ -1,0 +1,89 @@
+# Model registry: every model the router may call. Adding a model is one entry with status
+# candidate: it then runs only in shadow until it is promoted on a task (see AGENTS.md, Model routing).
+#
+# Prices are USD per million tokens (input / output), or per audio minute when per_minute is true.
+# They are written as decimal strings and parsed exactly; a cost never goes through a float.
+# Provider caps are USD per calendar month (IST). Calls stop at the cap; past 80% text tasks take the
+# cheapest candidates first; money tasks never drop below their floor and queue for the owner.
+
+providers:
+  - name: workers_ai          # Cloudflare Workers AI; WORKERS_AI_ACCOUNT_ID + WORKERS_AI_TOKEN
+    monthly_cap_usd: "2"
+  - name: anthropic           # Claude API; ANTHROPIC_API_KEY
+    monthly_cap_usd: "5"
+
+models:
+  - id: qwen3-30b-a3b
+    provider: workers_ai
+    endpoint: "@cf/qwen/qwen3-30b-a3b-fp8"
+    price_in: "0.051"
+    price_out: "0.335"
+    context_tokens: 32768
+    capabilities: [json_schema, tools, reasoning]
+    privacy: {region: cloudflare-global, retention: none}
+    quota: {free_daily: "10000 neurons", requests_per_minute: 300}
+    status: active
+    latency_ms: 1500
+
+  - id: qwen3-embedding-0.6b
+    provider: workers_ai
+    endpoint: "@cf/qwen/qwen3-embedding-0.6b"
+    price_in: "0.012"
+    price_out: "0"
+    context_tokens: 8192
+    capabilities: [embeddings]
+    privacy: {region: cloudflare-global, retention: none}
+    quota: {free_daily: "10000 neurons", requests_per_minute: 3000}
+    status: active
+    latency_ms: 300
+
+  - id: whisper-large-v3-turbo
+    provider: workers_ai
+    endpoint: "@cf/openai/whisper-large-v3-turbo"
+    price_in: "0.00051"
+    price_out: "0"
+    per_minute: true
+    capabilities: [asr]
+    privacy: {region: cloudflare-global, retention: none}
+    quota: {free_daily: "10000 neurons", requests_per_minute: 720}
+    status: active
+    latency_ms: 2000
+
+  - id: gpt-oss-120b
+    provider: workers_ai
+    endpoint: "@cf/openai/gpt-oss-120b"
+    price_in: "0.35"
+    price_out: "0.75"
+    context_tokens: 128000
+    capabilities: [json_schema, reasoning, long_context]
+    privacy: {region: cloudflare-global, retention: none}
+    quota: {free_daily: "10000 neurons", requests_per_minute: 300}
+    status: active
+    latency_ms: 6000
+
+  - id: claude-haiku-5-5
+    provider: anthropic
+    endpoint: claude-haiku-5-5
+    price_in: "0.10"
+    price_out: "0.50"
+    context_tokens: 200000
+    capabilities: [json_schema, tools, reasoning, long_context]
+    privacy: {region: us, retention: "30 days, not used for training"}
+    quota: {requests_per_minute: 50}
+    status: active
+    latency_ms: 2500
+
+  - id: claude-sonnet-5-5
+    provider: anthropic
+    endpoint: claude-sonnet-5-5
+    price_in: "2"
+    price_out: "10"
+    context_tokens: 200000
+    capabilities: [json_schema, tools, reasoning, long_context]
+    privacy: {region: us, retention: "30 days, not used for training"}
+    quota: {requests_per_minute: 50}
+    status: active
+    latency_ms: 8000
+
+# Jev (calibrated yes/no and pick-one decisions) is optional and shadow-only. Add it here with
+# status candidate once it has a provider client.
