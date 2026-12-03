@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.StateFlow
 import money.agent.core.QuietHours
 import money.agent.core.api.ApiJson
 import money.agent.core.api.Categories
+import money.agent.core.templates.ServedTemplates
 import java.time.LocalTime
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -68,6 +69,25 @@ class Settings @Inject constructor(@ApplicationContext context: Context) {
     var categories: Categories?
         get() = prefs.getString("categories", null)?.let { runCatching { ApiJson.decodeFromString(Categories.serializer(), it) }.getOrNull() }
         set(v) { prefs.edit().putString("categories", v?.let { ApiJson.encodeToString(Categories.serializer(), it) }).apply() }
+
+    /** Proposals this phone has already nudged about, newest last; bounded. */
+    @Synchronized
+    fun markProposalNudged(id: Long) {
+        val ids = nudgedProposals().toMutableList()
+        if (id in ids) return
+        ids += id
+        prefs.edit().putString("nudged_proposals", ids.takeLast(500).joinToString(",")).apply()
+    }
+
+    fun wasProposalNudged(id: Long): Boolean = id in nudgedProposals()
+
+    private fun nudgedProposals(): List<Long> =
+        prefs.getString("nudged_proposals", "").orEmpty().split(',').mapNotNull { it.toLongOrNull() }
+
+    /** GET /templates, refreshed daily. */
+    var servedTemplates: ServedTemplates?
+        get() = prefs.getString("served_templates", null)?.let { runCatching { ApiJson.decodeFromString(ServedTemplates.serializer(), it) }.getOrNull() }
+        set(v) { prefs.edit().putString("served_templates", v?.let { ApiJson.encodeToString(ServedTemplates.serializer(), it) }).apply() }
 
     var lastSyncMillis: Long
         get() = prefs.getLong("last_sync", 0)

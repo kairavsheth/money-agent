@@ -101,6 +101,9 @@ interface CaptureDao {
     @Query("UPDATE capture SET attempts = attempts + 1, lastError = :error WHERE id IN (:ids)")
     suspend fun markAttempt(ids: List<Long>, error: String)
 
+    @Query("SELECT COUNT(*) FROM capture WHERE proposalId = :proposalId")
+    suspend fun countWithProposal(proposalId: Long): Int
+
     @Query("UPDATE capture SET nudgeShown = 1 WHERE id = :id")
     suspend fun markNudged(id: Long)
 
@@ -127,6 +130,9 @@ interface AnswerDao {
 
     @Query("SELECT COUNT(*) FROM answer WHERE state = 'pending'")
     fun pendingCount(): Flow<Int>
+
+    @Query("SELECT COUNT(*) FROM answer WHERE proposalId = :proposalId AND state != 'dropped'")
+    suspend fun countForProposal(proposalId: Long): Int
 
     @Query("SELECT lastError FROM answer WHERE state = 'pending' AND lastError IS NOT NULL ORDER BY id DESC LIMIT 1")
     fun lastError(): Flow<String?>

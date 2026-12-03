@@ -149,7 +149,7 @@ private fun CapturedScreen(vm: MainViewModel) {
         if (rows.isEmpty()) Text("Nothing captured yet. Bank SMS and UPI app alerts show up here.", Modifier.padding(vertical = 16.dp))
         LazyColumn {
             items(rows, key = { it.id }) { r ->
-                CaptureItem(r) { context.startActivity(Intent(context, ChangeActivity::class.java).putExtra("row", r.id)) }
+                CaptureItem(r) { context.startActivity(ChangeActivity.intent(context, r.id, r.proposalId)) }
                 HorizontalDivider()
             }
         }

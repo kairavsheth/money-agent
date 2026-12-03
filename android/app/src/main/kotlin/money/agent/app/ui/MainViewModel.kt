@@ -61,12 +61,13 @@ class MainViewModel @Inject constructor(
         settings.saveRegistration(Settings.Registration(url, res.deviceId, res.memberId, res.householdId))
         SyncScheduler.schedulePeriodic(app)
         KeepAliveService.start(app)
+        engine.refreshTemplates()
         "Registered as device ${res.deviceId}"
     }
 
     fun syncNow() = work {
         when (engine.sync()) {
-            SyncEngine.Outcome.DONE -> { refreshProposalsInner(); "Up to date" }
+            SyncEngine.Outcome.DONE -> { engine.refreshTemplates(); refreshProposalsInner(); "Up to date" }
             SyncEngine.Outcome.RETRY -> "Couldn't reach the server: ${settings.lastSyncError}"
             SyncEngine.Outcome.AUTH_FAILED -> "The server no longer knows this phone. Register it again."
             SyncEngine.Outcome.NOT_REGISTERED -> "Register this phone first"

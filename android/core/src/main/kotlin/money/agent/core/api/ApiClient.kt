@@ -76,6 +76,9 @@ class ApiClient(
     fun pendingProposals(): ProposalsResponse =
         call("GET", "/proposals?status=pending", null, null, ProposalsResponse.serializer())
 
+    fun templates(): money.agent.core.templates.ServedTemplates =
+        call("GET", "/templates", null, null, money.agent.core.templates.ServedTemplates.serializer())
+
     fun categories(): Categories = call("GET", "/categories", null, null, Categories.serializer())
 
     fun answer(a: Answer): AnswerResponse =

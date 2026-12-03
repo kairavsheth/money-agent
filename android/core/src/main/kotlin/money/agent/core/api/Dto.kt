@@ -31,6 +31,8 @@ data class EventResult(
     @SerialName("nudge_id") val nudgeId: Long? = null,
     val suggested: String? = null,
     val message: String? = null,
+    /** The confidence gate posted it to [suggested] without asking (P2): a silent notification with Change. */
+    @SerialName("auto_posted") val autoPosted: Boolean = false,
 ) {
     companion object {
         const val NEW = "new"

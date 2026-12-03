@@ -15,12 +15,14 @@ import money.agent.app.R
 import money.agent.app.data.CaptureDao
 import money.agent.app.data.CaptureRow
 import money.agent.app.data.Settings
+import money.agent.core.Direction
 import money.agent.core.Money
 import money.agent.core.NudgePolicy
 import money.agent.core.NudgeStyle
 import money.agent.core.ParsedTxn
 import money.agent.core.api.ApiJson
 import money.agent.core.api.EventResult
+import money.agent.core.api.Proposal
 import java.time.LocalTime
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -53,6 +55,8 @@ object Channels {
  * Posts and updates the "what was this?" notification for a debit. The notification id is tied to
  * the capture row, so the local nudge (shown before the backend answers) and the backend's version
  * (with a suggested category) are the same notification, and an update never alerts twice.
+ * Proposals the backend made on its own (an unparsed alert read later on the server) get their own
+ * id space.
  */
 @Singleton
 class Nudger @Inject constructor(
@@ -64,12 +68,24 @@ class Nudger @Inject constructor(
 
     fun quietNow(): Boolean = settings.quietHours.value.isQuiet(LocalTime.now())
 
+    /** What a nudge says and where its buttons lead. */
+    data class Content(
+        val amountPaise: Long,
+        val direction: Direction,
+        val who: String,
+        val accountText: String,
+        val suggested: String?,
+        val autoPosted: Boolean,
+        val rowId: Long?,
+        val proposalId: Long?,
+    )
+
     /** First nudge, from what the phone parsed. Returns true if one was posted. */
     suspend fun showLocal(row: CaptureRow): Boolean {
         val parsed = parsed(row) ?: return false
         val style = NudgePolicy.style(parsed, duplicate = row.duplicateOf != null, quiet = quietNow())
         if (style == NudgeStyle.NONE) return false
-        post(row, parsed, proposalId = null, suggested = null, style = style)
+        post(notificationId(row.id), content(row, parsed, null, null, false), style)
         captures.markNudged(row.id)
         return true
     }
@@ -80,30 +96,61 @@ class Nudger @Inject constructor(
         val parsed = parsed(row)
         when {
             r.status == EventResult.NEW && row.duplicateOf == null && parsed != null && r.proposalId != null -> {
-                val style = NudgePolicy.style(parsed, duplicate = false, quiet = quietNow())
+                val style = NudgePolicy.style(parsed, duplicate = false, quiet = quietNow(), autoPosted = r.autoPosted)
                 if (style == NudgeStyle.NONE) return
                 // An update of a nudge already on screen stays silent (setOnlyAlertOnce).
-                post(row, parsed, r.proposalId, r.suggested, if (row.nudgeShown) NudgeStyle.SILENT else style)
+                val shown = if (row.nudgeShown) NudgeStyle.SILENT else style
+                post(notificationId(row.id), content(row, parsed, r.proposalId, r.suggested, r.autoPosted), shown)
                 captures.markNudged(row.id)
+                settings.markProposalNudged(r.proposalId)
             }
             // Seen already (another phone, or the SMS for an app notification): never ask twice.
             row.nudgeShown -> nm.cancel(notificationId(row.id))
         }
     }
 
+    /**
+     * A pending proposal this phone has not nudged: the server read an unparsed alert later, or it
+     * came from another source. Posted once, silently; it is also on the "To answer" tab.
+     */
+    fun showProposal(p: Proposal) {
+        if (settings.wasProposalNudged(p.id)) return
+        val dir = if (p.direction == "credit") Direction.CREDIT else Direction.DEBIT
+        post(
+            proposalNotificationId(p.id),
+            Content(p.amountPaise, dir, p.counterparty ?: "unknown", p.account?.let { " · $it" } ?: "", p.suggested, false, null, p.id),
+            NudgeStyle.SILENT,
+        )
+        settings.markProposalNudged(p.id)
+    }
+
     fun cancel(rowId: Long) = nm.cancel(notificationId(rowId))
+
+    fun cancelProposal(proposalId: Long) = nm.cancel(proposalNotificationId(proposalId))
 
     private fun parsed(row: CaptureRow): ParsedTxn? =
         row.parsedJson?.let { runCatching { ApiJson.decodeFromString(ParsedTxn.serializer(), it) }.getOrNull() }
 
-    private fun post(row: CaptureRow, p: ParsedTxn, proposalId: Long?, suggested: String?, style: NudgeStyle) {
-        if (ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
-        val id = notificationId(row.id)
-        val who = p.counterparty ?: p.vpa ?: "someone"
-        val title = "${Money.display(p.amountPaise)} to $who"
-        val account = p.accountLast4?.let { " · ${p.accountKind?.name?.lowercase() ?: "a/c"} $it" } ?: ""
-        val text = if (suggested != null) "Looks like ${shortCategory(suggested)}$account. Right?" else "What was this?$account"
+    private fun content(row: CaptureRow, p: ParsedTxn, proposalId: Long?, suggested: String?, autoPosted: Boolean) = Content(
+        amountPaise = p.amountPaise,
+        direction = p.direction,
+        who = p.counterparty ?: p.vpa ?: "someone",
+        accountText = p.accountLast4?.let { " · ${p.accountKind?.name?.lowercase() ?: "a/c"} $it" } ?: "",
+        suggested = suggested,
+        autoPosted = autoPosted,
+        rowId = row.id,
+        proposalId = proposalId,
+    )
 
+    private fun post(id: Int, c: Content, style: NudgeStyle) {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
+        val title = if (c.direction == Direction.CREDIT) "${Money.display(c.amountPaise)} from ${c.who}" else "${Money.display(c.amountPaise)} to ${c.who}"
+        val text = when {
+            c.autoPosted && c.suggested != null -> "Filed as ${shortCategory(c.suggested)}${c.accountText}"
+            c.suggested != null -> "Looks like ${shortCategory(c.suggested)}${c.accountText}. Right?"
+            else -> "What was this?${c.accountText}"
+        }
+        val change = ChangeActivity.pendingIntent(context, c, id)
         val b = NotificationCompat.Builder(context, if (style == NudgeStyle.HEADS_UP) Channels.NUDGE else Channels.NUDGE_QUIET)
             .setSmallIcon(R.drawable.ic_notify)
             .setContentTitle(title)
@@ -112,21 +159,26 @@ class Nudger @Inject constructor(
             .setPriority(if (style == NudgeStyle.HEADS_UP) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_LOW)
             .setOnlyAlertOnce(true)
             .setAutoCancel(true)
-            .setContentIntent(ChangeActivity.pendingIntent(context, row.id, id))
+            .setContentIntent(change)
         if (style == NudgeStyle.SILENT) b.setSilent(true)
 
-        if (suggested != null) b.addAction(0, "Confirm", action(NudgeActionReceiver.CONFIRM, row, proposalId, id))
-        b.addAction(0, if (suggested != null) "Change" else "Categorise", ChangeActivity.pendingIntent(context, row.id, id))
-        b.addAction(0, "Not a payment", action(NudgeActionReceiver.REJECT, row, proposalId, id))
+        if (c.autoPosted) {
+            // Already posted: the only question is whether it was right.
+            b.addAction(0, "Change", change)
+        } else {
+            if (c.suggested != null) b.addAction(0, "Confirm", action(NudgeActionReceiver.CONFIRM, c, id))
+            b.addAction(0, if (c.suggested != null) "Change" else "Categorise", change)
+            b.addAction(0, "Not a payment", action(NudgeActionReceiver.REJECT, c, id))
+        }
         nm.notify(id, b.build())
     }
 
-    private fun action(kind: String, row: CaptureRow, proposalId: Long?, notifId: Int): PendingIntent {
+    private fun action(kind: String, c: Content, notifId: Int): PendingIntent {
         val i = Intent(context, NudgeActionReceiver::class.java).apply {
             action = kind
-            putExtra(NudgeActionReceiver.EXTRA_ROW, row.id)
+            c.rowId?.let { putExtra(NudgeActionReceiver.EXTRA_ROW, it) }
+            c.proposalId?.let { putExtra(NudgeActionReceiver.EXTRA_PROPOSAL, it) }
             putExtra(NudgeActionReceiver.EXTRA_NOTIFICATION, notifId)
-            if (proposalId != null) putExtra(NudgeActionReceiver.EXTRA_PROPOSAL, proposalId)
         }
         return PendingIntent.getBroadcast(
             context, notifId * 4 + (if (kind == NudgeActionReceiver.CONFIRM) 1 else 2), i,
@@ -136,6 +188,8 @@ class Nudger @Inject constructor(
 
     companion object {
         fun notificationId(rowId: Long): Int = 1000 + (rowId % 1_000_000).toInt()
+
+        fun proposalNotificationId(proposalId: Long): Int = 2_000_000 + (proposalId % 1_000_000).toInt()
 
         /** "Expenses:Food:Groceries" -> "Food: Groceries". */
         fun shortCategory(c: String): String =

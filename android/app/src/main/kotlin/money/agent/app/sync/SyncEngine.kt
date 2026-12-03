@@ -11,6 +11,7 @@ import money.agent.app.data.Settings
 import money.agent.app.nudge.Nudger
 import money.agent.app.security.DeviceKey
 import money.agent.core.CaptureEvent
+import money.agent.core.CapturePolicy
 import money.agent.core.Source
 import money.agent.core.api.Answer
 import money.agent.core.api.ApiClient
@@ -18,6 +19,7 @@ import money.agent.core.api.ApiException
 import money.agent.core.api.ApiJson
 import money.agent.core.api.EventResult
 import money.agent.core.ParsedTxn
+import money.agent.core.templates.ServedTemplateSet
 import java.io.IOException
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -33,6 +35,7 @@ class SyncEngine @Inject constructor(
     private val captures: CaptureDao,
     private val answers: AnswerDao,
     private val nudger: Nudger,
+    private val policy: CapturePolicy,
 ) {
     enum class Outcome { DONE, RETRY, AUTH_FAILED, NOT_REGISTERED }
 
@@ -48,6 +51,7 @@ class SyncEngine @Inject constructor(
         val outcome = try {
             sendEvents(api)
             sendAnswers(api)
+            nudgeServerProposals(api)
             settings.lastSyncError = null
             Outcome.DONE
         } catch (e: ApiException) {
@@ -125,6 +129,40 @@ class SyncEngine @Inject constructor(
         }
     }
 
+    /**
+     * Without FCM the phone pulls: any pending proposal it hasn't nudged and isn't already answering
+     * (an unparsed alert the server read later, a statement line) gets one silent notification.
+     */
+    private suspend fun nudgeServerProposals(api: ApiClient) {
+        var posted = 0
+        for (p in api.pendingProposals().proposals) {
+            if (settings.wasProposalNudged(p.id)) continue
+            // A backlog (first install, a long time offline) stays on the To answer tab instead.
+            if (posted >= MAX_PROPOSAL_NUDGES) { settings.markProposalNudged(p.id); continue }
+            if (captures.countWithProposal(p.id) > 0 || answers.countForProposal(p.id) > 0) {
+                settings.markProposalNudged(p.id)
+                continue
+            }
+            nudger.showProposal(p)
+            posted++
+        }
+    }
+
+    /** Daily: the backend's learned templates (GET /templates). */
+    suspend fun refreshTemplates(): Outcome = mutex.withLock {
+        val api = api() ?: return Outcome.NOT_REGISTERED
+        try {
+            val t = api.templates()
+            settings.servedTemplates = t
+            policy.served = ServedTemplateSet(t.templates)
+            Outcome.DONE
+        } catch (e: ApiException) {
+            if (e.unauthorized) Outcome.AUTH_FAILED else Outcome.RETRY
+        } catch (e: IOException) {
+            Outcome.RETRY
+        }
+    }
+
     /** The proposal a capture became; for a duplicate, the original payment's proposal. */
     private suspend fun resolveProposal(clientId: String): Long? {
         val c = captures.byClientId(clientId) ?: return null
@@ -137,6 +175,7 @@ class SyncEngine @Inject constructor(
 
     companion object {
         private const val TAG = "SyncEngine"
+        private const val MAX_PROPOSAL_NUDGES = 5
 
         fun toEvent(row: CaptureRow) = CaptureEvent(
             clientId = row.clientId,
