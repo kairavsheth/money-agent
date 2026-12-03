@@ -38,6 +38,11 @@ android {
         compose = true
         buildConfig = true
     }
+    lint {
+        // Print every finding in the CI log, not just the first.
+        textReport = true
+        textOutput = file("stdout")
+    }
     packaging { resources.excludes += "/META-INF/{AL2.0,LGPL2.1}" }
 }
 

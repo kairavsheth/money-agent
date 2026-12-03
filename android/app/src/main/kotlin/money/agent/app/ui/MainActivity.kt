@@ -213,6 +213,7 @@ private fun SetupScreen(vm: MainViewModel) {
     LaunchedEffect(Unit) { lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { tick++ } }
     val perms = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { tick++ }
     val quiet by vm.settings.quietHours.collectAsStateWithLifecycle()
+    val reg by vm.settings.registration.collectAsStateWithLifecycle()
 
     LazyColumn(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item { Text("Capture needs all of these", style = MaterialTheme.typography.titleMedium) }
@@ -264,7 +265,6 @@ private fun SetupScreen(vm: MainViewModel) {
             }
         }
         item {
-            val reg = vm.settings.registration.value
             Text(
                 "Device ${reg?.deviceId} · member ${reg?.memberId} · ${reg?.serverUrl}",
                 style = MaterialTheme.typography.bodySmall,
