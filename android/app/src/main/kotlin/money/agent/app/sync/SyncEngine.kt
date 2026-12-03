@@ -117,7 +117,9 @@ class SyncEngine @Inject constructor(
                 when {
                     e.conflict -> answers.setState(a.id, AnswerRow.STATE_DROPPED, "already answered")
                     e.retryable || e.unauthorized -> throw e
-                    else -> answers.setState(a.id, AnswerRow.STATE_DROPPED, e.message)
+                    // Refused as it stands (e.g. the account isn't in the registry yet). Kept and
+                    // retried on each sync, so it lands once the cause is fixed; shown on the home screen.
+                    else -> answers.setState(a.id, AnswerRow.STATE_PENDING, e.message)
                 }
             }
         }

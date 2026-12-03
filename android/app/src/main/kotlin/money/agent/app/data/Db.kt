@@ -127,6 +127,9 @@ interface AnswerDao {
 
     @Query("SELECT COUNT(*) FROM answer WHERE state = 'pending'")
     fun pendingCount(): Flow<Int>
+
+    @Query("SELECT lastError FROM answer WHERE state = 'pending' AND lastError IS NOT NULL ORDER BY id DESC LIMIT 1")
+    fun lastError(): Flow<String?>
 }
 
 @Database(entities = [CaptureRow::class, AnswerRow::class], version = 1, exportSchema = true)

@@ -129,6 +129,7 @@ private fun CapturedScreen(vm: MainViewModel) {
     val rows by vm.recent.collectAsStateWithLifecycle()
     val pendingEvents by vm.pendingEvents.collectAsStateWithLifecycle()
     val pendingAnswers by vm.pendingAnswers.collectAsStateWithLifecycle()
+    val answerError by vm.answerError.collectAsStateWithLifecycle()
     val busy by vm.busy.collectAsStateWithLifecycle()
     val context = LocalContext.current
     Column(Modifier.padding(horizontal = 16.dp)) {
@@ -143,6 +144,7 @@ private fun CapturedScreen(vm: MainViewModel) {
             }
             OutlinedButton(onClick = { vm.syncNow() }, enabled = !busy) { Text("Sync now") }
         }
+        answerError?.let { Text("An answer is waiting: $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
         HorizontalDivider()
         if (rows.isEmpty()) Text("Nothing captured yet. Bank SMS and UPI app alerts show up here.", Modifier.padding(vertical = 16.dp))
         LazyColumn {

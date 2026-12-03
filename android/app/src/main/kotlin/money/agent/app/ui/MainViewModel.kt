@@ -39,6 +39,7 @@ class MainViewModel @Inject constructor(
     val recent = captures.recent(50).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     val pendingEvents = captures.pendingCount().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
     val pendingAnswers = answers.pendingCount().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
+    val answerError = answers.lastError().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     val busy = MutableStateFlow(false)
     val message = MutableStateFlow<String?>(null)

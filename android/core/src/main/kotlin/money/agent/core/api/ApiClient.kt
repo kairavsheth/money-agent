@@ -85,6 +85,15 @@ class ApiClient(
         call<Heartbeat, Unit>("POST", "/heartbeat", h, Heartbeat.serializer(), null)
     }
 
+    /** A signed POST of raw JSON, for endpoints the phone has no typed call for yet. Returns the body. */
+    fun postJson(path: String, json: String): String {
+        val body = json.toByteArray(Charsets.UTF_8)
+        val headers = mapOf("Accept" to "application/json", "Content-Type" to "application/json") + signedHeaders("POST", path, body)
+        val (code, res) = transport.send("POST", base + path, headers, body)
+        if (code !in 200..299) throw ApiException(code, res.toString(Charsets.UTF_8))
+        return res.toString(Charsets.UTF_8)
+    }
+
     /** Headers for a signed request; public so tests and other callers can check the exact bytes. */
     fun signedHeaders(method: String, pathAndQuery: String, body: ByteArray): Map<String, String> {
         val c = credentials ?: throw IllegalStateException("device not registered")
