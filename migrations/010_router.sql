@@ -100,7 +100,9 @@ REVOKE ALL ON model_call, model_eval, labelled_example, model_shadow FROM money_
 -- Inbox items the router opens: an ask when every candidate failed on a money task (nothing is
 -- guessed), and a request to approve promoting a model on a money task.
 ALTER TABLE inbox_item DROP CONSTRAINT inbox_item_kind_check;
+-- The list includes the gate's kinds from 004 (gate_disabled, gate_widened, digest), which runs first.
 ALTER TABLE inbox_item ADD CONSTRAINT inbox_item_kind_check CHECK (kind IN ('missing_transaction','books_mismatch',
-  'registry_prompt','splitwise_mismatch','unsupported_currency','sync_error','model_ask','model_promotion'));
+  'registry_prompt','splitwise_mismatch','unsupported_currency','sync_error','gate_disabled','gate_widened','digest',
+  'model_ask','model_promotion'));
 
 COMMIT;
