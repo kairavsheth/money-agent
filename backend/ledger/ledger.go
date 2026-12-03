@@ -22,6 +22,7 @@ const (
 	KeyFamilyPool           = "family_pool"
 	KeySplitwiseExpense     = "splitwise:expense"
 	KeySplitwiseClearing    = "splitwise:settlements"
+	KeyTransfers            = "transfers:household"
 )
 
 var systemAccounts = map[string]struct{ name, kind string }{
@@ -31,6 +32,8 @@ var systemAccounts = map[string]struct{ name, kind string }{
 	KeyFamilyPool:           {"Equity:Household:Family-Pool", "equity"},
 	KeySplitwiseExpense:     {"Expenses:Splitwise:Uncategorized", "expense"},
 	KeySplitwiseClearing:    {"Assets:Clearing:Splitwise-Settlements", "asset"},
+	// Money moving between two household accounts passes through here: neither spending nor income.
+	KeyTransfers: {"Assets:Clearing:Household-Transfers", "asset"},
 }
 
 var nonComponent = regexp.MustCompile(`[^A-Za-z0-9]+`)
@@ -186,4 +189,38 @@ func nullDate(t time.Time) *time.Time {
 		return nil
 	}
 	return &t
+}
+
+// StarterCategories give a new household a useful category picker on day one; members add more by
+// answering with a new name.
+var StarterCategories = []struct{ Name, Kind string }{
+	{"Expenses:Food:Groceries", "expense"}, {"Expenses:Food:Dining", "expense"}, {"Expenses:Food:Delivery", "expense"},
+	{"Expenses:Transport:Fuel", "expense"}, {"Expenses:Transport:Cabs", "expense"}, {"Expenses:Transport:Public", "expense"},
+	{"Expenses:Home:Rent", "expense"}, {"Expenses:Home:Maintenance", "expense"}, {"Expenses:Home:Staff", "expense"},
+	{"Expenses:Utilities:Electricity", "expense"}, {"Expenses:Utilities:Gas", "expense"}, {"Expenses:Utilities:Water", "expense"},
+	{"Expenses:Utilities:Mobile-Internet", "expense"}, {"Expenses:Shopping:Clothes", "expense"},
+	{"Expenses:Shopping:Electronics", "expense"}, {"Expenses:Shopping:Household", "expense"},
+	{"Expenses:Health:Medical", "expense"}, {"Expenses:Health:Insurance", "expense"}, {"Expenses:Health:Fitness", "expense"},
+	{"Expenses:Education:Fees", "expense"}, {"Expenses:Education:Books", "expense"},
+	{"Expenses:Entertainment:Subscriptions", "expense"}, {"Expenses:Entertainment:Outings", "expense"},
+	{"Expenses:Travel:Stay", "expense"}, {"Expenses:Travel:Tickets", "expense"},
+	{"Expenses:Personal:Care", "expense"}, {"Expenses:Gifts", "expense"}, {"Expenses:Donations", "expense"},
+	{"Expenses:Fees:Bank", "expense"}, {"Expenses:Taxes", "expense"},
+	{"Income:Salary", "income"}, {"Income:Interest", "income"}, {"Income:Dividends", "income"},
+	{"Income:Refunds", "income"}, {"Income:Gifts", "income"}, {"Income:Other", "income"},
+}
+
+// EnsureStarterCategories creates the starter categories when the household has no category yet.
+func EnsureStarterCategories(ctx context.Context, q db.Q, householdID int64) error {
+	var any bool
+	if err := q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM account WHERE household_id = $1 AND kind IN ('expense','income')
+		AND system_key IS NULL)`, householdID).Scan(&any); err != nil || any {
+		return err
+	}
+	for _, c := range StarterCategories {
+		if _, err := EnsureAccount(ctx, q, householdID, c.Name, c.Kind, nil); err != nil {
+			return err
+		}
+	}
+	return nil
 }
