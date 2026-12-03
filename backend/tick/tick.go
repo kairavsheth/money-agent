@@ -1,0 +1,249 @@
+// Package tick runs whatever periodic work is due. Cloud Scheduler calls POST /tick every 15
+// minutes; there is no long-running worker. Each job is leased with SELECT ... FOR UPDATE SKIP LOCKED,
+// is idempotent, and finishes well inside the request timeout.
+package tick
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/kairavsheth/money-agent/backend/backup"
+	"github.com/kairavsheth/money-agent/backend/books"
+	"github.com/kairavsheth/money-agent/backend/db"
+	"github.com/kairavsheth/money-agent/backend/ledger"
+	"github.com/kairavsheth/money-agent/backend/splitwise"
+	"github.com/kairavsheth/money-agent/backend/storage"
+)
+
+var IST = time.FixedZone("IST", 5*3600+1800)
+
+const (
+	KindSplitwise = "splitwise_poll"
+	KindBooks     = "books_check"
+	KindBackup    = "backup"
+	pollEvery     = 15 * time.Minute
+	lease         = 10 * time.Minute
+	defaultBudget = 4 * time.Minute
+	booksAtIST    = "02:30"
+	backupAtIST   = "03:00"
+)
+
+type Runner struct {
+	Sys       *pgxpool.Pool
+	App       *pgxpool.Pool // optional: per-member books views run through RLS
+	Store     storage.Store
+	Checker   books.Checker
+	SysDSN    string // for pg_dump
+	BackupKey []byte // nil: backups are reported as not configured
+	Splitwise func(c splitwise.Connection) (*splitwise.Client, error)
+	Now       func() time.Time
+	Budget    time.Duration
+}
+
+// JobResult is one job's outcome in the /tick response.
+type JobResult struct {
+	Kind        string `json:"kind"`
+	HouseholdID *int64 `json:"household_id,omitempty"`
+	Scope       string `json:"scope,omitempty"`
+	OK          bool   `json:"ok"`
+	Error       string `json:"error,omitempty"`
+	Detail      any    `json:"detail,omitempty"`
+}
+
+func (r *Runner) now() time.Time {
+	if r.Now != nil {
+		return r.Now()
+	}
+	return time.Now()
+}
+
+// nextDaily is the next HH:MM IST strictly after t.
+func nextDaily(t time.Time, hhmm string) time.Time {
+	var h, m int
+	fmt.Sscanf(hhmm, "%d:%d", &h, &m)
+	l := t.In(IST)
+	n := time.Date(l.Year(), l.Month(), l.Day(), h, m, 0, 0, IST)
+	if !n.After(t) {
+		n = n.AddDate(0, 0, 1)
+	}
+	return n
+}
+
+// ensureJobs creates job rows for every household and Splitwise connection. New jobs are due now.
+func (r *Runner) ensureJobs(ctx context.Context) error {
+	return db.InTx(ctx, r.Sys, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `INSERT INTO job (kind, household_id, scope)
+			SELECT $1, h.id, '' FROM household h ON CONFLICT DO NOTHING`, KindBooks); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO job (kind, household_id, scope)
+			SELECT $1, c.household_id, 'member:' || c.member_id FROM splitwise_connection c ON CONFLICT DO NOTHING`, KindSplitwise); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `INSERT INTO job (kind, household_id, scope) SELECT $1, NULL, ''
+			WHERE NOT EXISTS (SELECT 1 FROM job WHERE kind = $1)`, KindBackup)
+		return err
+	})
+}
+
+type claimed struct {
+	id    int64
+	kind  string
+	hh    *int64
+	scope string
+}
+
+func (r *Runner) claim(ctx context.Context) (*claimed, error) {
+	var c claimed
+	err := r.Sys.QueryRow(ctx, `UPDATE job SET next_run_at = now() + $1::interval
+		WHERE id = (SELECT id FROM job WHERE next_run_at <= now() ORDER BY next_run_at, id FOR UPDATE SKIP LOCKED LIMIT 1)
+		RETURNING id, kind, household_id, scope`, lease.String()).Scan(&c.id, &c.kind, &c.hh, &c.scope)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	return &c, err
+}
+
+func (r *Runner) next(kind string, t time.Time) time.Time {
+	switch kind {
+	case KindBooks:
+		return nextDaily(t, booksAtIST)
+	case KindBackup:
+		return nextDaily(t, backupAtIST)
+	default:
+		return t.Add(pollEvery)
+	}
+}
+
+// Run executes due jobs until none are left or the time budget is spent.
+func (r *Runner) Run(ctx context.Context) ([]JobResult, error) {
+	if err := r.ensureJobs(ctx); err != nil {
+		return nil, err
+	}
+	budget := r.Budget
+	if budget == 0 {
+		budget = defaultBudget
+	}
+	deadline := time.Now().Add(budget)
+	var out []JobResult
+	for time.Now().Before(deadline) {
+		c, err := r.claim(ctx)
+		if err != nil {
+			return out, err
+		}
+		if c == nil {
+			break
+		}
+		res := JobResult{Kind: c.kind, HouseholdID: c.hh, Scope: c.scope}
+		detail, err := r.runOne(ctx, c)
+		res.Detail = detail
+		res.OK = err == nil
+		var errText *string
+		if err != nil {
+			res.Error = err.Error()
+			errText = &res.Error
+		}
+		if _, uerr := r.Sys.Exec(ctx, `UPDATE job SET last_run_at = now(), last_ok = $2, last_error = $3, runs = runs + 1,
+			next_run_at = $4 WHERE id = $1`, c.id, res.OK, errText, r.next(c.kind, r.now())); uerr != nil {
+			return out, uerr
+		}
+		out = append(out, res)
+	}
+	return out, nil
+}
+
+func (r *Runner) runOne(ctx context.Context, c *claimed) (any, error) {
+	switch c.kind {
+	case KindSplitwise:
+		var memberID int64
+		if _, err := fmt.Sscanf(c.scope, "member:%d", &memberID); err != nil {
+			return nil, err
+		}
+		var conn splitwise.Connection
+		if err := db.InTx(ctx, r.Sys, func(tx pgx.Tx) (err error) {
+			conn, err = splitwise.GetConnection(ctx, tx, memberID)
+			return
+		}); err != nil {
+			return nil, err
+		}
+		api, err := r.Splitwise(conn)
+		if err != nil {
+			return nil, err
+		}
+		var res splitwise.SyncResult
+		var mm []splitwise.Mismatch
+		err = db.InTx(ctx, r.Sys, func(tx pgx.Tx) (err error) {
+			if res, err = splitwise.Sync(ctx, tx, conn, api, r.now()); err != nil {
+				return err
+			}
+			mm, err = splitwise.CheckBalances(ctx, tx, conn, api)
+			return
+		})
+		return map[string]any{"sync": res, "mismatches": len(mm)}, err
+
+	case KindBooks:
+		hh := *c.hh
+		var gaps []ledger.Gap
+		var reps []books.Report
+		err := db.InTx(ctx, r.Sys, func(tx pgx.Tx) (err error) {
+			if gaps, err = ledger.CheckAssertions(ctx, tx, hh); err != nil {
+				return err
+			}
+			var views func(func(string, db.Q) error) error
+			if r.App != nil {
+				views = func(check func(string, db.Q) error) error {
+					rows, err := tx.Query(ctx, `SELECT id FROM member WHERE household_id = $1 ORDER BY id`, hh)
+					if err != nil {
+						return err
+					}
+					ids, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+					if err != nil {
+						return err
+					}
+					for _, m := range ids {
+						if err := db.AsMember(ctx, r.App, hh, m, func(mtx pgx.Tx) error {
+							return check(fmt.Sprintf("member:%d", m), mtx)
+						}); err != nil {
+							return err
+						}
+					}
+					return nil
+				}
+			}
+			reps, err = books.Nightly(ctx, tx, hh, r.Checker, r.Store, r.now().In(IST), views)
+			return err
+		})
+		ok := 0
+		for _, rep := range reps {
+			if rep.OK() {
+				ok++
+			}
+		}
+		return map[string]any{"missing_transactions": len(gaps), "books_checked": len(reps), "books_clean": ok}, err
+
+	case KindBackup:
+		if r.BackupKey == nil {
+			return nil, fmt.Errorf("BACKUP_KEY is not set")
+		}
+		key, size, err := backup.Run(ctx, r.SysDSN, r.BackupKey, r.Store, r.now())
+		return map[string]any{"object_key": key, "bytes": size}, err
+	}
+	return nil, fmt.Errorf("unknown job kind %q", c.kind)
+}
+
+// SplitwiseFromEnv builds a client from the env var a connection names.
+func SplitwiseFromEnv(baseURL string) func(c splitwise.Connection) (*splitwise.Client, error) {
+	return func(c splitwise.Connection) (*splitwise.Client, error) {
+		tok := os.Getenv(c.TokenEnv)
+		if tok == "" {
+			return nil, fmt.Errorf("Splitwise key for member %d is missing: set %s", c.MemberID, c.TokenEnv)
+		}
+		return &splitwise.Client{BaseURL: baseURL, Token: tok}, nil
+	}
+}

@@ -1,0 +1,67 @@
+// Command server is the Cloud Run service.
+package main
+
+import (
+	"context"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/kairavsheth/money-agent/backend/api"
+	"github.com/kairavsheth/money-agent/backend/auth"
+	"github.com/kairavsheth/money-agent/backend/config"
+	"github.com/kairavsheth/money-agent/backend/migrate"
+)
+
+func main() {
+	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	env := config.FromEnv()
+	sys, app, err := env.Pools(ctx)
+	if err != nil {
+		log.Error("database", "err", err)
+		os.Exit(1)
+	}
+	if app == nil {
+		log.Error("APP_DATABASE_URL is not set: member requests must run under row-level security")
+		os.Exit(1)
+	}
+	if os.Getenv("MIGRATE_ON_START") == "1" {
+		applied, err := migrate.Up(ctx, sys)
+		if err != nil {
+			log.Error("migrate", "err", err)
+			os.Exit(1)
+		}
+		log.Info("migrations applied", "files", applied)
+	}
+	skey, err := config.SecretsKey()
+	if err != nil {
+		log.Error("secrets", "err", err)
+		os.Exit(1)
+	}
+	if skey == nil {
+		log.Warn("SECRETS_KEY is not set: locked PDF statements open only with a password sent with them")
+	}
+	s := &api.Server{
+		SecretsKey: skey, Docling: config.Docling(),
+		Sys: sys, App: app, Log: log,
+		Scheduler: auth.SchedulerVerifier{Audience: os.Getenv("TICK_AUDIENCE"), ServiceAccount: os.Getenv("SCHEDULER_SA_EMAIL")},
+		Tick:      config.Runner(env, sys, app, log),
+	}
+	srv := &http.Server{Addr: ":" + env.Port, Handler: s.Handler(), ReadHeaderTimeout: 10 * time.Second}
+	go func() {
+		<-ctx.Done()
+		shut, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		srv.Shutdown(shut)
+	}()
+	log.Info("listening", "port", env.Port)
+	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		log.Error("server", "err", err)
+		os.Exit(1)
+	}
+}
