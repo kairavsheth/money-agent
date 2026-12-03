@@ -10,6 +10,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -88,7 +89,7 @@ fun DictateSheet(vm: MainViewModel, onClose: () -> Unit) {
 }
 
 @Composable
-private fun Capture(vm: MainViewModel) {
+private fun ColumnScope.Capture(vm: MainViewModel) {
     val context = LocalContext.current
     val recorder = remember { Recorder(context.applicationContext) }
     val speech = remember { OnDeviceSpeech(context.applicationContext) }
