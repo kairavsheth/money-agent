@@ -47,7 +47,7 @@ type fakeLLM struct {
 	fn    func(sender, text string) (*capture.Parsed, float64, error)
 }
 
-func (f *fakeLLM) ParseTxn(_ context.Context, sender, text string) (*capture.Parsed, float64, error) {
+func (f *fakeLLM) ParseTxn(_ context.Context, _, _ int64, sender, text string) (*capture.Parsed, float64, error) {
 	f.calls++
 	return f.fn(sender, text)
 }

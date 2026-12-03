@@ -41,22 +41,22 @@ gcloud services enable run.googleapis.com cloudscheduler.googleapis.com secretma
 # One secret per value. BACKUP_KEY and SECRETS_KEY: openssl rand -base64 32 each (keep copies offline:
 # backups can't be read without BACKUP_KEY, nor members' statement-password details without SECRETS_KEY).
 # EMAIL_INGEST_SECRET: openssl rand -base64 32; the Email Worker signs with the same value (see Email intake)
-for s in DATABASE_URL APP_DATABASE_URL R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY BACKUP_KEY SECRETS_KEY EMAIL_INGEST_SECRET SPLITWISE_TOKEN_KAIRAV; do
+for s in DATABASE_URL APP_DATABASE_URL R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY BACKUP_KEY SECRETS_KEY EMAIL_INGEST_SECRET SPLITWISE_TOKEN_KAIRAV ANTHROPIC_API_KEY WORKERS_AI_TOKEN; do
   printf '%s' "<value>" | gcloud secrets create $s --data-file=-
 done
 
 gcloud iam service-accounts create money-run
 gcloud iam service-accounts create money-scheduler
 # let the service read its secrets
-for s in DATABASE_URL APP_DATABASE_URL R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY BACKUP_KEY SECRETS_KEY EMAIL_INGEST_SECRET SPLITWISE_TOKEN_KAIRAV; do
+for s in DATABASE_URL APP_DATABASE_URL R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY BACKUP_KEY SECRETS_KEY EMAIL_INGEST_SECRET SPLITWISE_TOKEN_KAIRAV ANTHROPIC_API_KEY WORKERS_AI_TOKEN; do
   gcloud secrets add-iam-policy-binding $s --member serviceAccount:money-run@$PROJECT.iam.gserviceaccount.com --role roles/secretmanager.secretAccessor
 done
 
 gcloud run deploy money-agent --source . --region $REGION \
   --service-account money-run@$PROJECT.iam.gserviceaccount.com \
   --min-instances 0 --max-instances 2 --memory 512Mi --timeout 900 --allow-unauthenticated \
-  --set-secrets DATABASE_URL=DATABASE_URL:latest,APP_DATABASE_URL=APP_DATABASE_URL:latest,R2_ACCESS_KEY_ID=R2_ACCESS_KEY_ID:latest,R2_SECRET_ACCESS_KEY=R2_SECRET_ACCESS_KEY:latest,BACKUP_KEY=BACKUP_KEY:latest,SECRETS_KEY=SECRETS_KEY:latest,EMAIL_INGEST_SECRET=EMAIL_INGEST_SECRET:latest,SPLITWISE_TOKEN_KAIRAV=SPLITWISE_TOKEN_KAIRAV:latest \
-  --set-env-vars R2_ACCOUNT_ID=<id>,R2_BUCKET=money-agent,SCHEDULER_SA_EMAIL=money-scheduler@$PROJECT.iam.gserviceaccount.com,TICK_AUDIENCE=https://<service-url>/tick,DOCLING_URL=https://<docling-url>
+  --set-secrets DATABASE_URL=DATABASE_URL:latest,APP_DATABASE_URL=APP_DATABASE_URL:latest,R2_ACCESS_KEY_ID=R2_ACCESS_KEY_ID:latest,R2_SECRET_ACCESS_KEY=R2_SECRET_ACCESS_KEY:latest,BACKUP_KEY=BACKUP_KEY:latest,SECRETS_KEY=SECRETS_KEY:latest,EMAIL_INGEST_SECRET=EMAIL_INGEST_SECRET:latest,SPLITWISE_TOKEN_KAIRAV=SPLITWISE_TOKEN_KAIRAV:latest,ANTHROPIC_API_KEY=ANTHROPIC_API_KEY:latest,WORKERS_AI_TOKEN=WORKERS_AI_TOKEN:latest \
+  --set-env-vars R2_ACCOUNT_ID=<id>,R2_BUCKET=money-agent,SCHEDULER_SA_EMAIL=money-scheduler@$PROJECT.iam.gserviceaccount.com,TICK_AUDIENCE=https://<service-url>/tick,DOCLING_URL=https://<docling-url>,WORKERS_AI_ACCOUNT_ID=<cloudflare-account-id>
 ```
 
 `--allow-unauthenticated` is deliberate: Cloud Run's IAM can't check phone signatures, so the service

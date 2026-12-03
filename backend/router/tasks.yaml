@@ -1,0 +1,164 @@
+# Task profiles. Each call names a task; the router keeps the candidates that have the needed
+# capabilities, fit the input, are inside quota and budget and not failing, then ranks them: models
+# promoted on this task (200+ confirmed examples at or above the floor) cheapest first, then the
+# remaining candidates in the order listed here. Outputs are validated (schema, literal values,
+# confidence) and a failure steps up to the next candidate.
+#
+# risk: money (proposes ledger facts; every candidate failing asks the owner, promotion needs the
+#       owner's approval), context (tags, notes), text (prose for people).
+# quality_floor: minimum accuracy on confirmed answers.
+# shadow_rate: share of live calls that also run a cheaper candidate from /tick (default 0.05).
+# score_fields: output fields compared with the confirmed answer (empty: every field of the answer).
+
+tasks:
+  - id: sms_parse                 # SMS or notification the sender templates don't recognise
+    needs: [json_schema]
+    risk: money
+    latency_ms: 4000
+    max_tokens: 400
+    quality_floor: 0.98
+    min_confidence: 0.8
+    score_fields: [is_transaction, amount, direction, account_last4, reference]
+    candidates: [qwen3-30b-a3b, claude-haiku-5-5]
+
+  - id: category                  # after merchant memory and the nearest confirmed example
+    needs: [json_schema]
+    risk: context
+    latency_ms: 4000
+    max_tokens: 200
+    quality_floor: 0.90
+    min_confidence: 0.6
+    score_fields: [category]
+    candidates: [qwen3-30b-a3b, claude-haiku-5-5]
+
+  - id: embed_text                # similar-merchant lookup and semantic search
+    needs: [embeddings]
+    risk: context
+    latency_ms: 1000
+    quality_floor: 0.90
+    shadow_rate: 0
+    candidates: [qwen3-embedding-0.6b]
+
+  - id: dictation_transcribe
+    needs: [asr]
+    risk: context
+    latency_ms: 10000
+    timeout_ms: 60000
+    quality_floor: 0.90
+    shadow_rate: 0
+    candidates: [whisper-large-v3-turbo]
+
+  - id: dictation_intent          # transcript -> spend / split / reminder / context intent
+    needs: [json_schema]
+    risk: money
+    latency_ms: 5000
+    max_tokens: 600
+    quality_floor: 0.95
+    min_confidence: 0.75
+    score_fields: [intent, amount, counterparty, date]
+    candidates: [qwen3-30b-a3b, claude-haiku-5-5]
+
+  - id: match_borderline          # Splitwise / refund / settlement pairs between thresholds
+    needs: [json_schema]
+    risk: money
+    latency_ms: 6000
+    max_tokens: 300
+    quality_floor: 0.95
+    min_confidence: 0.8
+    score_fields: [match]
+    candidates: [claude-haiku-5-5]
+
+  - id: email_extract             # booking and bill emails the templates don't recognise
+    needs: [json_schema, long_context]
+    risk: money
+    latency_ms: 15000
+    max_tokens: 1200
+    quality_floor: 0.95
+    min_confidence: 0.75
+    candidates: [claude-haiku-5-5, claude-sonnet-5-5]
+
+  - id: agent_daily               # daily agent pass and evening digest
+    needs: [json_schema]
+    risk: text
+    latency_ms: 30000
+    timeout_ms: 90000
+    max_tokens: 2000
+    quality_floor: 0.80
+    shadow_rate: 0
+    candidates: [claude-haiku-5-5]
+
+  - id: chat
+    needs: [json_schema]
+    risk: text
+    latency_ms: 15000
+    timeout_ms: 60000
+    max_tokens: 1500
+    quality_floor: 0.80
+    shadow_rate: 0
+    candidates: [claude-haiku-5-5, claude-sonnet-5-5]
+
+  - id: chat_deep                 # "think harder" or multi-step questions
+    needs: [json_schema, reasoning]
+    risk: text
+    latency_ms: 60000
+    timeout_ms: 120000
+    max_tokens: 4000
+    quality_floor: 0.80
+    shadow_rate: 0
+    candidates: [claude-sonnet-5-5]
+
+  - id: weekly_review
+    needs: [json_schema, long_context]
+    risk: text
+    latency_ms: 120000
+    timeout_ms: 180000
+    max_tokens: 4000
+    quality_floor: 0.80
+    shadow_rate: 0
+    candidates: [claude-sonnet-5-5]
+
+  # Fixed assignments (AGENTS.md): tax-rule extraction is Sonnet; the independent check is a model
+  # from a different family. Neither steps up to another model nor is re-ranked.
+  - id: tax_rule_extract
+    needs: [json_schema, long_context]
+    risk: money
+    latency_ms: 120000
+    timeout_ms: 180000
+    max_tokens: 4000
+    quality_floor: 0.99
+    shadow_rate: 0
+    fixed: true
+    candidates: [claude-sonnet-5-5]
+
+  - id: tax_rule_check
+    needs: [json_schema, long_context]
+    risk: money
+    latency_ms: 120000
+    timeout_ms: 180000
+    max_tokens: 4000
+    quality_floor: 0.99
+    shadow_rate: 0
+    fixed: true
+    candidates: [gpt-oss-120b]
+
+  - id: sms_template_draft        # regex templates; the owner approves
+    needs: [json_schema]
+    risk: money
+    latency_ms: 60000
+    timeout_ms: 120000
+    max_tokens: 2000
+    quality_floor: 0.95
+    shadow_rate: 0
+    fixed: true
+    candidates: [claude-sonnet-5-5]
+
+  - id: tally_mapping             # P6 account-to-ledger proposals; the owner approves each line
+    needs: [json_schema]
+    risk: money
+    latency_ms: 60000
+    timeout_ms: 120000
+    max_tokens: 3000
+    quality_floor: 0.95
+    shadow_rate: 0
+    fixed: true
+    candidates: [claude-sonnet-5-5]
