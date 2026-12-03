@@ -38,4 +38,6 @@ data class CaptureEvent(
     @SerialName("received_at") val receivedAt: String,
     @SerialName("place_id") val placeId: Long? = null,
     val parsed: ParsedTxn? = null,
+    /** P4: the active context (trip) the member had switched on when this arrived. */
+    @SerialName("context_id") val contextId: Long? = null,
 )

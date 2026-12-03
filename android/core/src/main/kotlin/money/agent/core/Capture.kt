@@ -50,6 +50,7 @@ class CapturePolicy(private val registry: TemplateRegistry = TemplateRegistry.DE
         text: String,
         receivedAt: OffsetDateTime,
         clientId: String,
+        contextId: Long? = null,
     ): Captured? {
         if (!shouldCapture(source, sender, text)) return null
         val redacted = Redactor.redact(text)
@@ -62,6 +63,7 @@ class CapturePolicy(private val registry: TemplateRegistry = TemplateRegistry.DE
             receivedAt = receivedAt.format(DateTimeFormatter.ISO_OFFSET_DATE_TIME),
             placeId = null,
             parsed = parsed,
+            contextId = contextId,
         )
         return Captured(event, text, receivedAt)
     }

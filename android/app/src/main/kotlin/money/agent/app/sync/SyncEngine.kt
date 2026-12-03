@@ -193,6 +193,7 @@ class SyncEngine @Inject constructor(
             textRedacted = row.textRedacted,
             receivedAt = row.receivedAt,
             placeId = null,
+            contextId = row.contextId,
             parsed = row.parsedJson?.let {
                 runCatching { ApiJson.decodeFromString(ParsedTxn.serializer(), it) }
                     .onFailure { e -> Log.w(TAG, "bad parsed json for ${row.clientId}", e) }

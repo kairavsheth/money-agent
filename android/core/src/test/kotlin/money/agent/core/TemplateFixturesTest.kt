@@ -72,7 +72,7 @@ class TemplateFixturesTest {
         )!!.event
         val s = money.agent.core.api.ApiJson.encodeToString(CaptureEvent.serializer(), e)
         assertEquals(
-            """{"client_id":"sms-1","source":"sms","sender":"VM-HDFCBK","text_redacted":"Sent Rs.450.00\nFrom HDFC Bank A/C *2210\nTo ZEPTO\nOn 02/12/26\nRef XX1111","received_at":"2026-12-02T13:05:11+05:30","place_id":null,"parsed":{"amount_paise":45000,"direction":"debit","account_last4":"2210","account_kind":"bank","reference":"403011111111","counterparty":"ZEPTO","vpa":null,"occurred_at":null,"template":"hdfc.upi.debit.v1"}}""",
+            """{"client_id":"sms-1","source":"sms","sender":"VM-HDFCBK","text_redacted":"Sent Rs.450.00\nFrom HDFC Bank A/C *2210\nTo ZEPTO\nOn 02/12/26\nRef XX1111","received_at":"2026-12-02T13:05:11+05:30","place_id":null,"parsed":{"amount_paise":45000,"direction":"debit","account_last4":"2210","account_kind":"bank","reference":"403011111111","counterparty":"ZEPTO","vpa":null,"occurred_at":null,"template":"hdfc.upi.debit.v1"},"context_id":null}""",
             s,
         )
         assertFalse(s.contains("403011111111\\n"))

@@ -92,6 +92,70 @@ class ApiClient(
         return call("POST", "/contacts", ContactsRequest(c), ContactsRequest.serializer(), Contacts.serializer())
     }
 
+    // ---- P4 ----
+
+    fun obligations(status: String? = null): Obligations =
+        call("GET", "/obligations" + (status?.let { "?status=$it" } ?: ""), null, null, Obligations.serializer())
+
+    fun openObligation(o: NewObligation): Created = call("POST", "/obligations", o, NewObligation.serializer(), Created.serializer())
+
+    fun cancelObligation(id: Long) {
+        call<Unit, Unit>("POST", "/obligations/$id/cancel", null, null, null)
+    }
+
+    fun contexts(status: String? = null): Contexts =
+        call("GET", "/contexts" + (status?.let { "?status=$it" } ?: ""), null, null, Contexts.serializer())
+
+    fun context(id: Long): MoneyContext = call("GET", "/contexts/$id", null, null, MoneyContext.serializer())
+
+    fun createContext(c: NewContext): MoneyContext = call("POST", "/contexts", c, NewContext.serializer(), MoneyContext.serializer())
+
+    /** [action]: confirm | reject | close. */
+    fun contextAction(id: Long, action: String): ContextAction {
+        require(action in setOf("confirm", "reject", "close"))
+        return call("POST", "/contexts/$id/$action", null, null, ContextAction.serializer())
+    }
+
+    /** Tags (or, with [belongs] false, untags) entries to a context: the member's own answer. */
+    fun tagContext(id: Long, entryIds: List<Long>, belongs: Boolean) {
+        call<EntryIds, Unit>(if (belongs) "POST" else "DELETE", "/contexts/$id/tag", EntryIds(entryIds), EntryIds.serializer(), null)
+    }
+
+    fun bookings(): Bookings = call("GET", "/bookings", null, null, Bookings.serializer())
+
+    fun dictate(t: DictationText): DictationCard = call("POST", "/dictation", t, DictationText.serializer(), DictationCard.serializer())
+
+    /** Audio dictation (the server transcribes it); [transcript] is the phone's own reading, if any. */
+    fun dictateAudio(clientId: String, recordedAt: String, audio: ByteArray, mime: String, transcript: String? = null): DictationCard {
+        val m = Multipart().field("client_id", clientId).field("recorded_at", recordedAt)
+        transcript?.takeIf { it.isNotBlank() }?.let { m.field("transcript", it) }
+        m.file("audio", "dictation.m4a", mime, audio)
+        val body = m.build()
+        val headers = mapOf("Accept" to "application/json", "Content-Type" to m.contentType) + signedHeaders("POST", "/dictation", body)
+        val (code, res) = transport.send("POST", "$base/dictation", headers, body)
+        if (code !in 200..299) throw ApiException(code, res.toString(Charsets.UTF_8))
+        return ApiJson.decodeFromString(DictationCard.serializer(), res.toString(Charsets.UTF_8))
+    }
+
+    fun dictation(id: Long): DictationCard = call("GET", "/dictation/$id", null, null, DictationCard.serializer())
+
+    fun confirmDictation(id: Long, c: DictationConfirm): DictationCard =
+        call("POST", "/dictation/$id/confirm", c, DictationConfirm.serializer(), DictationCard.serializer())
+
+    fun floats(): Floats = call("GET", "/floats", null, null, Floats.serializer())
+
+    fun giveFloat(f: NewFloat): CashFloat = call("POST", "/floats", f, NewFloat.serializer(), CashFloat.serializer())
+
+    fun closeFloat(id: Long, c: CloseFloat): CashFloat = call("POST", "/floats/$id/close", c, CloseFloat.serializer(), CashFloat.serializer())
+
+    fun bills(): Bills = call("GET", "/bills", null, null, Bills.serializer())
+
+    fun createBill(b: NewBill): Bill = call("POST", "/bills", b, NewBill.serializer(), Bill.serializer())
+
+    fun deadlines(): Deadlines = call("GET", "/deadlines", null, null, Deadlines.serializer())
+
+    fun createDeadline(d: NewDeadline): Deadline = call("POST", "/deadlines", d, NewDeadline.serializer(), Deadline.serializer())
+
     fun categories(): Categories = call("GET", "/categories", null, null, Categories.serializer())
 
     fun answer(a: Answer): AnswerResponse =
