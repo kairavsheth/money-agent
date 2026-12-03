@@ -60,6 +60,7 @@ import money.agent.core.Direction
 import money.agent.core.Money
 import money.agent.core.ParsedTxn
 import money.agent.core.api.Answer
+import money.agent.core.api.NudgeKind
 import money.agent.core.api.ApiJson
 import java.text.DateFormat
 import java.time.LocalTime
@@ -89,13 +90,14 @@ private fun App(vm: MainViewModel) {
         } else {
             var tab by remember { mutableIntStateOf(0) }
             TabRow(selectedTabIndex = tab) {
-                listOf("Captured", "To answer", "Setup").forEachIndexed { i, t ->
+                listOf("Captured", "To answer", "People", "Setup").forEachIndexed { i, t ->
                     Tab(selected = tab == i, onClick = { tab = i }, text = { Text(t) })
                 }
             }
             when (tab) {
                 0 -> CapturedScreen(vm)
                 1 -> ProposalsScreen(vm)
+                2 -> PeopleScreen(vm)
                 else -> SetupScreen(vm)
             }
         }
@@ -149,7 +151,7 @@ private fun CapturedScreen(vm: MainViewModel) {
         if (rows.isEmpty()) Text("Nothing captured yet. Bank SMS and UPI app alerts show up here.", Modifier.padding(vertical = 16.dp))
         LazyColumn {
             items(rows, key = { it.id }) { r ->
-                CaptureItem(r) { context.startActivity(Intent(context, ChangeActivity::class.java).putExtra("row", r.id)) }
+                CaptureItem(r) { context.startActivity(ChangeActivity.intent(context, r.id, r.proposalId)) }
                 HorizontalDivider()
             }
         }
@@ -186,6 +188,7 @@ private fun status(r: CaptureRow): String = when {
 @Composable
 private fun ProposalsScreen(vm: MainViewModel) {
     val proposals by vm.proposals.collectAsStateWithLifecycle()
+    val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(Unit) { lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { vm.refreshProposals() } }
     LazyColumn(Modifier.padding(horizontal = 16.dp)) {
@@ -195,10 +198,22 @@ private fun ProposalsScreen(vm: MainViewModel) {
                 Column(Modifier.padding(12.dp)) {
                     Text("${Money.display(p.amountPaise)} · ${p.counterparty ?: "unknown"}", style = MaterialTheme.typography.titleSmall)
                     Text(listOfNotNull(p.account, p.occurredAt?.take(16)?.replace('T', ' ')).joinToString(" · "), style = MaterialTheme.typography.bodySmall)
-                    p.suggested?.let { Text("Looks like ${Nudger.shortCategory(it)}") }
+                    when (p.nudgeKind) {
+                        NudgeKind.WHO_MADE -> Text("Who made this payment?")
+                        NudgeKind.AUTO_POSTED -> p.suggested?.let { Text("Filed as ${Nudger.shortCategory(it)}") }
+                        else -> p.suggested?.let { Text("Looks like ${Nudger.shortCategory(it)}") }
+                    }
                     Row {
-                        if (p.suggested != null) TextButton(onClick = { vm.answer(p, Answer.CONFIRM) }) { Text("Confirm") }
-                        TextButton(onClick = { vm.answer(p, Answer.REJECT) }) { Text("Not a payment") }
+                        if (p.suggested != null && p.nudgeKind != NudgeKind.WHO_MADE && p.nudgeKind != NudgeKind.AUTO_POSTED) {
+                            TextButton(onClick = { vm.answer(p, Answer.CONFIRM) }) { Text("Confirm") }
+                        }
+                        TextButton(onClick = {
+                            val dir = if (p.direction == "credit") Direction.CREDIT else Direction.DEBIT
+                            context.startActivity(
+                                ChangeActivity.intent(context, null, p.id, "${Money.display(p.amountPaise)} · ${p.counterparty ?: "unknown"}", dir, p.suggested, p.nudgeKind),
+                            )
+                        }) { Text(if (p.nudgeKind == NudgeKind.WHO_MADE) "Answer" else "Change") }
+                        if (p.nudgeKind != NudgeKind.AUTO_POSTED) TextButton(onClick = { vm.answer(p, Answer.REJECT) }) { Text("Not a payment") }
                     }
                 }
             }

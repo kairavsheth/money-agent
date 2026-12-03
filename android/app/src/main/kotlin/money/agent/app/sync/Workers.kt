@@ -81,6 +81,18 @@ class HeartbeatWorker @AssistedInject constructor(
     }
 }
 
+@HiltWorker
+class TemplatesWorker @AssistedInject constructor(
+    @Assisted context: Context,
+    @Assisted params: WorkerParameters,
+    private val engine: SyncEngine,
+) : CoroutineWorker(context, params) {
+    override suspend fun doWork(): Result = when (engine.refreshTemplates()) {
+        SyncEngine.Outcome.RETRY -> Result.retry()
+        else -> Result.success()
+    }
+}
+
 object SyncScheduler {
     private val network = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
 
@@ -104,6 +116,10 @@ object SyncScheduler {
         wm.enqueueUniquePeriodicWork(
             "heartbeat", ExistingPeriodicWorkPolicy.KEEP,
             PeriodicWorkRequestBuilder<HeartbeatWorker>(6, TimeUnit.HOURS).setConstraints(network).build(),
+        )
+        wm.enqueueUniquePeriodicWork(
+            "templates", ExistingPeriodicWorkPolicy.KEEP,
+            PeriodicWorkRequestBuilder<TemplatesWorker>(1, TimeUnit.DAYS).setConstraints(network).build(),
         )
     }
 }
