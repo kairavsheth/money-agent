@@ -17,7 +17,9 @@ import (
 	"github.com/kairavsheth/money-agent/backend/books"
 	"github.com/kairavsheth/money-agent/backend/capture"
 	"github.com/kairavsheth/money-agent/backend/db"
+	"github.com/kairavsheth/money-agent/backend/gate"
 	"github.com/kairavsheth/money-agent/backend/ledger"
+	"github.com/kairavsheth/money-agent/backend/parsers"
 	"github.com/kairavsheth/money-agent/backend/splitwise"
 	"github.com/kairavsheth/money-agent/backend/storage"
 )
@@ -29,10 +31,16 @@ const (
 	KindBooks     = "books_check"
 	KindBackup    = "backup"
 	KindHeartbeat = "heartbeat_watch"
+	KindDigest    = "evening_digest"
+	KindLadder    = "autonomy_ladder"
+	KindParse     = "parse_fallback"
+	digestAtIST   = "21:00"
+	ladderAtIST   = "02:00"
 	pollEvery     = 15 * time.Minute
 	lease         = 10 * time.Minute
 	defaultBudget = 4 * time.Minute
 	booksAtIST    = "02:30"
+	parseBatch    = 50
 	backupAtIST   = "03:00"
 )
 
@@ -44,6 +52,7 @@ type Runner struct {
 	SysDSN    string // for pg_dump
 	BackupKey []byte // nil: backups are reported as not configured
 	Splitwise func(c splitwise.Connection) (*splitwise.Client, error)
+	LLM       parsers.LLM // nil: unparsed events wait for templates only
 	Now       func() time.Time
 	Budget    time.Duration
 }
@@ -89,6 +98,16 @@ func (r *Runner) ensureJobs(ctx context.Context) error {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO job (kind, household_id, scope)
+			SELECT $1, h.id, '' FROM household h ON CONFLICT DO NOTHING`, KindParse); err != nil {
+			return err
+		}
+		for _, k := range []string{KindDigest, KindLadder} {
+			if _, err := tx.Exec(ctx, `INSERT INTO job (kind, household_id, scope, next_run_at)
+				SELECT $1, h.id, '', $2 FROM household h ON CONFLICT DO NOTHING`, k, r.next(k, r.now())); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO job (kind, household_id, scope)
 			SELECT $1, c.household_id, 'member:' || c.member_id FROM splitwise_connection c ON CONFLICT DO NOTHING`, KindSplitwise); err != nil {
 			return err
 		}
@@ -122,6 +141,10 @@ func (r *Runner) next(kind string, t time.Time) time.Time {
 		return nextDaily(t, booksAtIST)
 	case KindBackup:
 		return nextDaily(t, backupAtIST)
+	case KindDigest:
+		return nextDaily(t, digestAtIST)
+	case KindLadder:
+		return nextDaily(t, ladderAtIST)
 	default:
 		return t.Add(pollEvery)
 	}
@@ -240,6 +263,25 @@ func (r *Runner) runOne(ctx context.Context, c *claimed) (any, error) {
 			return
 		})
 		return map[string]any{"quiet_phones": n}, err
+
+	case KindDigest:
+		var n int
+		err := db.InTx(ctx, r.Sys, func(tx pgx.Tx) (err error) {
+			n, err = capture.Digest(ctx, tx, *c.hh, r.now())
+			return
+		})
+		return map[string]any{"digests": n}, err
+
+	case KindParse:
+		return parsers.Fallback(ctx, r.Sys, *c.hh, r.LLM, r.now(), parseBatch)
+
+	case KindLadder:
+		var did string
+		err := db.InTx(ctx, r.Sys, func(tx pgx.Tx) (err error) {
+			did, err = gate.Review(ctx, tx, *c.hh, r.now())
+			return
+		})
+		return map[string]any{"ladder": did}, err
 
 	case KindBackup:
 		if r.BackupKey == nil {

@@ -11,6 +11,7 @@ import (
 	"github.com/kairavsheth/money-agent/backend/auth"
 	"github.com/kairavsheth/money-agent/backend/capture"
 	"github.com/kairavsheth/money-agent/backend/db"
+	"github.com/kairavsheth/money-agent/backend/parsers"
 )
 
 // system runs a phone request on the owner pool, for work that spans the household's phones
@@ -108,4 +109,10 @@ func (s *Server) fcmToken(ctx context.Context, tx pgx.Tx, c capture.Caller, r *h
 		return 0, nil, err
 	}
 	return 200, map[string]bool{"ok": true}, capture.SetFCMToken(ctx, tx, c, req.FCMToken)
+}
+
+// templates serves the active parser templates; phones parse with them and report the id they used.
+func (s *Server) templates(ctx context.Context, tx pgx.Tx, c capture.Caller, r *http.Request) (int, any, error) {
+	ts, err := parsers.Active(ctx, tx)
+	return 200, map[string]any{"templates": ts}, err
 }

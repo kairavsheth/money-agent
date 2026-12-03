@@ -1,0 +1,169 @@
+package parsers
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/kairavsheth/money-agent/backend/capture"
+	"github.com/kairavsheth/money-agent/backend/db"
+)
+
+// LLM reads one redacted message. It returns nil when the text is not a transaction. The model
+// router provides it; the parser never sees a model name or key.
+type LLM interface {
+	ParseTxn(ctx context.Context, sender, text string) (*capture.Parsed, float64, error)
+}
+
+const (
+	maxAttempts = 3
+	retryAfter  = 15 * time.Minute
+	// An LLM parse always asks the member: its template has to earn promotion before anything it
+	// reads may auto-post (the gate's minimum is far above this).
+	llmConfidenceCap = 0.9
+)
+
+// Stats is what one fallback run did.
+type Stats struct {
+	Templates int `json:"by_template"`
+	LLM       int `json:"by_llm"`
+	Drafted   int `json:"templates_drafted"`
+	NotTxn    int `json:"not_transactions"`
+	Failed    int `json:"failed"`
+	Waiting   int `json:"waiting"` // no LLM configured
+}
+
+// Fallback reads the household's unparsed phone events: active templates first, then the LLM. Each
+// event is handled in its own transaction on the owner pool, so one bad message never holds the rest.
+func Fallback(ctx context.Context, pool *pgxpool.Pool, hh int64, llm LLM, now time.Time, limit int) (Stats, error) {
+	var st Stats
+	var ts []Template
+	if err := db.InTx(ctx, pool, func(tx pgx.Tx) (err error) {
+		ts, err = Active(ctx, tx)
+		return
+	}); err != nil {
+		return st, err
+	}
+	for i := 0; i < limit; i++ {
+		var done bool
+		err := db.InTx(ctx, pool, func(tx pgx.Tx) error {
+			var err error
+			done, err = one(ctx, tx, hh, ts, llm, now, &st)
+			return err
+		})
+		if err != nil {
+			return st, err
+		}
+		if done {
+			break
+		}
+	}
+	return st, nil
+}
+
+type attempt struct {
+	evID, member int64
+	device       *int64
+	attempts     int
+	sender, text string
+	receivedAt   time.Time
+}
+
+// one handles the oldest pending event; done when none is left.
+func one(ctx context.Context, q db.Q, hh int64, ts []Template, llm LLM, now time.Time, st *Stats) (bool, error) {
+	var a attempt
+	err := q.QueryRow(ctx, `SELECT pa.raw_event_id, pa.member_id, pa.device_id, pa.attempts, COALESCE(r.sender, ''), r.body_redacted, r.received_at
+		FROM parse_attempt pa JOIN raw_event r ON r.id = pa.raw_event_id
+		WHERE pa.household_id = $1 AND pa.state = 'pending' AND pa.updated_at <= $2
+		ORDER BY pa.updated_at, pa.raw_event_id LIMIT 1 FOR UPDATE OF pa SKIP LOCKED`, hh, now).
+		Scan(&a.evID, &a.member, &a.device, &a.attempts, &a.sender, &a.text, &a.receivedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	set := func(state, msg string) error {
+		at := now
+		if state == "pending" {
+			at = now.Add(retryAfter) // a model error: try again on a later run
+		}
+		_, err := q.Exec(ctx, `UPDATE parse_attempt SET state = $2, attempts = attempts + 1, last_error = NULLIF($3, ''), updated_at = $4
+			WHERE raw_event_id = $1`, a.evID, state, msg, at)
+		return err
+	}
+	c := capture.Caller{HouseholdID: hh, MemberID: a.member}
+	if a.device != nil {
+		c.DeviceID = *a.device
+	}
+	src := capture.Source{RawEventID: a.evID, Sender: a.sender, ReceivedAt: a.receivedAt, DeviceID: a.device}
+
+	if t, p, ok := MatchAny(ts, a.sender, a.text); ok {
+		src.ParserID, src.DocKind = &t.ID, capture.DocKind(p)
+		if _, err := capture.Propose(ctx, q, c, src, p, 1, now); err != nil {
+			return false, err
+		}
+		st.Templates++
+		return false, set("parsed", "")
+	}
+	if llm == nil {
+		// Leave it pending, but look again only after the others.
+		st.Waiting++
+		_, err := q.Exec(ctx, `UPDATE parse_attempt SET updated_at = $2 WHERE raw_event_id = $1`, a.evID, now.Add(time.Second))
+		return false, err
+	}
+
+	p, conf, err := llm.ParseTxn(ctx, a.sender, a.text)
+	if err != nil {
+		state := "pending"
+		if a.attempts+1 >= maxAttempts {
+			state = "failed"
+			st.Failed++
+		}
+		return false, set(state, err.Error())
+	}
+	if p == nil {
+		st.NotTxn++
+		return false, set("not_txn", "")
+	}
+	if msg := validate(a.text, *p); msg != "" {
+		st.Failed++
+		return false, set("failed", "model output rejected: "+msg)
+	}
+	conf = min(max(conf, 0), llmConfidenceCap)
+	p.Template = ""
+	src.DocKind = capture.DocKind(*p)
+	if spec, err := Derive(a.text, *p); err == nil {
+		id, err := Draft(ctx, q, a.sender, src.DocKind, spec)
+		if err != nil {
+			return false, err
+		}
+		src.DraftedTemplateID = &id
+		st.Drafted++
+	}
+	if _, err := capture.Propose(ctx, q, c, src, *p, conf, now); err != nil {
+		return false, err
+	}
+	st.LLM++
+	return false, set("parsed", "")
+}
+
+// validate refuses a model reading the text doesn't support: the amount must be printed in it.
+func validate(text string, p capture.Parsed) string {
+	if p.AmountPaise <= 0 {
+		return "no amount"
+	}
+	if p.Direction != "debit" && p.Direction != "credit" {
+		return fmt.Sprintf("direction %q", p.Direction)
+	}
+	for _, f := range amountForms(p.AmountPaise) {
+		if _, ok := findValue(text, f); ok {
+			return ""
+		}
+	}
+	return "the amount isn't in the text"
+}
