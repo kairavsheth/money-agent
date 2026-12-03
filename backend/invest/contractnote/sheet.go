@@ -207,3 +207,9 @@ func xlsDateFormat(idx int, wb *xls.Workbook) bool {
 }
 
 var quotedOrBracketed = regexp.MustCompile(`"[^"]*"|\[[^\]]*\]|\\.`)
+
+// Sheet is one worksheet of a broker file as a grid of trimmed strings; date cells are ISO.
+type Sheet = sheet
+
+// ReadSheets reads a csv, tsv, .xlsx or .xls file into its worksheets.
+func ReadSheets(name string, data []byte) ([]Sheet, error) { return readSheets(name, data) }

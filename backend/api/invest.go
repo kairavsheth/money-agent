@@ -17,6 +17,7 @@ import (
 	"github.com/kairavsheth/money-agent/backend/invest"
 	"github.com/kairavsheth/money-agent/backend/invest/cas"
 	"github.com/kairavsheth/money-agent/backend/invest/contractnote"
+	"github.com/kairavsheth/money-agent/backend/invest/pnlreport"
 	"github.com/kairavsheth/money-agent/backend/secrets"
 	"github.com/kairavsheth/money-agent/backend/tax"
 	"github.com/kairavsheth/money-agent/backend/taxplan"
@@ -34,6 +35,7 @@ func (s *Server) investRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /tax/harvest", s.taxPlan(s.harvest))
 	mux.HandleFunc("GET /tax/advance-tax", s.taxPlan(s.advanceTax))
 	mux.HandleFunc("POST /tax/filing-pack", s.filingPack)
+	mux.HandleFunc("POST /tax/broker-pnl", s.brokerPnL)
 }
 
 // taxPlan runs a read-only planning computation for the caller on the system pool (the engine reads
@@ -136,6 +138,63 @@ func (s *Server) filingPack(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 201, p)
+}
+
+// brokerPnL compares a broker's realised P&L report (csv or workbook) for one demat account with
+// the sales worked out here for its legal owner, and opens an inbox item for each difference that
+// no difference in method explains.
+func (s *Server) brokerPnL(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	c, err := auth.Device(ctx, s.Sys, r, s.now())
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	u, err := s.readUpload(ctx, c, r)
+	if err != nil {
+		s.writeFail(w, err)
+		return
+	}
+	fy := r.FormValue("fy")
+	if _, _, err := tax.ParseFY(fy); err != nil {
+		s.fail(w, bad("fy must look like 2025-26"))
+		return
+	}
+	reg, err := strconv.ParseInt(r.FormValue("account_id"), 10, 64)
+	if err != nil {
+		s.fail(w, bad("account_id is required"))
+		return
+	}
+	var owner int64
+	err = db.AsMember(ctx, s.App, c.HouseholdID, c.MemberID, func(tx pgx.Tx) error {
+		var ok bool
+		if err := tx.QueryRow(ctx, `SELECT can_manage_registry($1)`, reg).Scan(&ok); err != nil {
+			return err
+		}
+		if !ok {
+			return invest.ErrNotVisible
+		}
+		return tx.QueryRow(ctx, `SELECT legal_owner_member_id FROM account_registry WHERE id = $1`, reg).Scan(&owner)
+	})
+	if err != nil {
+		s.writeFail(w, err)
+		return
+	}
+	rep, err := pnlreport.Parse(u.name, u.data)
+	if err != nil {
+		s.fail(w, bad("could not read the P&L report: "+err.Error()))
+		return
+	}
+	var out *taxplan.BrokerRecon
+	err = db.InTx(ctx, s.Sys, func(tx pgx.Tx) (err error) {
+		out, err = taxplan.ReconcileBroker(ctx, tx, c.HouseholdID, owner, reg, fy, rep)
+		return
+	})
+	if err != nil {
+		s.writeFail(w, err)
+		return
+	}
+	writeJSON(w, 200, out)
 }
 
 // investFailure maps the investment packages' errors; false means fail() should handle it.
