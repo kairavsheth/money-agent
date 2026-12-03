@@ -11,20 +11,26 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/kairavsheth/money-agent/backend/attrib"
 	"github.com/kairavsheth/money-agent/backend/db"
 	"github.com/kairavsheth/money-agent/backend/ledger"
 )
 
 type Answer struct {
 	ProposalID int64  `json:"proposal_id"`
-	Action     string `json:"action"` // confirm | change | reject
+	Action     string `json:"action"` // confirm | change | reject | who
 	Category   string `json:"category,omitempty"`
 	Note       string `json:"note,omitempty"`
+	// SpentBy answers "Who made this?" (action who). SpentFor (member | family | shared, with
+	// SpentForMember for member) may come with confirm or change.
+	SpentBy        *int64 `json:"spent_by_member_id,omitempty"`
+	SpentFor       string `json:"spent_for,omitempty"`
+	SpentForMember *int64 `json:"spent_for_member_id,omitempty"`
 }
 
 type AnswerResult struct {
 	ProposalID int64  `json:"proposal_id"`
-	Status     string `json:"status"` // confirmed | edited | rejected
+	Status     string `json:"status"` // confirmed | edited | rejected | attributed
 	EntryID    *int64 `json:"entry_id,omitempty"`
 }
 
@@ -54,13 +60,30 @@ func Apply(ctx context.Context, q db.Q, c Caller, a Answer, now time.Time) (Answ
 		FROM txn_proposal WHERE id = $1 AND household_id = $2 FOR UPDATE`, a.ProposalID, c.HouseholdID).
 		Scan(&member, &pr.status, &pr.direction, &pr.amount, &pr.occurredOn, &pr.regID, &pr.entryID, &sugg,
 			&pr.category, &pr.counterparty, &pr.merchant, &pr.rawEvent)
-	if errors.Is(err, pgx.ErrNoRows) || (err == nil && member != c.MemberID) {
+	if errors.Is(err, pgx.ErrNoRows) {
 		return res, ErrNotFound
 	}
 	if err != nil {
 		return res, err
 	}
+	if member != c.MemberID {
+		// Whoever was asked about it may answer too (the manager, or the member who spent).
+		var asked bool
+		if err := q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM nudge WHERE proposal_id = $1 AND member_id = $2)`,
+			a.ProposalID, c.MemberID).Scan(&asked); err != nil {
+			return res, err
+		}
+		if !asked {
+			return res, ErrNotFound
+		}
+	}
 	pr.id, pr.hh = a.ProposalID, c.HouseholdID
+	if a.Action == "who" {
+		return who(ctx, q, c, a, pr, now)
+	}
+	if err := applyFor(ctx, q, c, a, pr); err != nil {
+		return res, err
+	}
 	wasAuto := pr.status == "auto_posted"
 	if pr.status != "pending" && !wasAuto {
 		return res, ErrAnswered
@@ -76,9 +99,14 @@ func Apply(ctx context.Context, q db.Q, c Caller, a Answer, now time.Time) (Answ
 			return err
 		}
 		ans, _ := json.Marshal(a)
-		_, err := q.Exec(ctx, `UPDATE nudge SET status = 'answered', answered_at = $2, answer = $3
-			WHERE proposal_id = $1 AND status IN ('pending','digested')`, a.ProposalID, now, ans)
-		return err
+		if _, err := q.Exec(ctx, `UPDATE nudge SET status = 'answered', answered_at = $2, answer = $3
+			WHERE proposal_id = $1 AND kind <> 'who_made' AND status IN ('pending','digested')`, a.ProposalID, now, ans); err != nil {
+			return err
+		}
+		if newStatus == "rejected" {
+			return nil
+		}
+		return recordAttribution(ctx, q, a.ProposalID, true)
 	}
 
 	switch a.Action {
@@ -89,7 +117,7 @@ func Apply(ctx context.Context, q db.Q, c Caller, a Answer, now time.Time) (Answ
 		return res, finish("rejected")
 	case "confirm", "change":
 	default:
-		return res, fmt.Errorf("%w: action must be confirm, change or reject", ErrInvalid)
+		return res, fmt.Errorf("%w: action must be confirm, change, reject or who", ErrInvalid)
 	}
 	if pr.regID == nil {
 		return res, fmt.Errorf("%w: the account isn't in the registry yet; add it first", ErrInvalid)
@@ -220,4 +248,118 @@ func Remember(ctx context.Context, q db.Q, hh int64, merchant *string, catID int
 			hh, *merchant, catID, now)
 	}
 	return err
+}
+
+// who records the answer to "Who made this?" and sends the details question to that member.
+func who(ctx context.Context, q db.Q, c Caller, a Answer, pr proposalRow, now time.Time) (AnswerResult, error) {
+	res := AnswerResult{ProposalID: a.ProposalID, Status: "attributed"}
+	if a.SpentBy == nil {
+		return res, fmt.Errorf("%w: spent_by_member_id is required", ErrInvalid)
+	}
+	if pr.status == "rejected" {
+		return res, ErrAnswered
+	}
+	if err := attrib.CheckMember(ctx, q, c.HouseholdID, *a.SpentBy); err != nil {
+		return res, fmt.Errorf("%w: %v", ErrInvalid, err)
+	}
+	if pr.regID == nil {
+		return res, fmt.Errorf("%w: the account isn't in the registry yet; add it first", ErrInvalid)
+	}
+	f, err := loadFacts(ctx, q, pr.id)
+	if err != nil {
+		return res, err
+	}
+	acct, err := attrib.LoadAccount(ctx, q, *pr.regID)
+	if err != nil {
+		return res, err
+	}
+	f.SpentBy = a.SpentBy
+	f.Inferred["spent_by"] = attrib.Asked
+	merchant := ""
+	if pr.merchant != nil {
+		merchant = *pr.merchant
+	}
+	if err := attrib.InferFor(ctx, q, c.HouseholdID, acct, merchant, &f); err != nil {
+		return res, err
+	}
+	if err := saveFacts(ctx, q, pr.id, f); err != nil {
+		return res, err
+	}
+	ans, _ := json.Marshal(a)
+	if _, err := q.Exec(ctx, `UPDATE nudge SET status = 'answered', answered_at = $2, answer = $3
+		WHERE proposal_id = $1 AND kind = 'who_made' AND status IN ('pending','digested')`, pr.id, now, ans); err != nil {
+		return res, err
+	}
+	// The spender now gets the details question, unless the transaction is settled already.
+	if pr.status == "pending" || pr.status == "auto_posted" {
+		var open bool
+		if err := q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM nudge WHERE proposal_id = $1 AND member_id = $2
+			AND kind IN ('details','auto_posted') AND status IN ('pending','digested'))`, pr.id, *a.SpentBy).Scan(&open); err != nil {
+			return res, err
+		}
+		if !open {
+			kind := "details"
+			if pr.status == "auto_posted" {
+				kind = "auto_posted"
+			}
+			cp := ""
+			if pr.counterparty != nil {
+				cp = *pr.counterparty
+			}
+			if _, err := openNudge(ctx, q, c.HouseholdID, *a.SpentBy, kind, pr.id, map[string]any{
+				"amount_paise": pr.amount, "direction": pr.direction, "counterparty": cp,
+				"spent_by_member_id": *a.SpentBy, "spent_for": f.SpentFor, "auto_posted": pr.status == "auto_posted"}); err != nil {
+				return res, err
+			}
+		}
+	}
+	res.EntryID = pr.entryID
+	return res, recordAttribution(ctx, q, pr.id, true)
+}
+
+// applyFor takes the spent-for answer that may come with confirm or change. Confirming without one
+// accepts what was proposed.
+func applyFor(ctx context.Context, q db.Q, c Caller, a Answer, pr proposalRow) error {
+	if a.Action != "confirm" && a.Action != "change" {
+		return nil
+	}
+	f, err := loadFacts(ctx, q, pr.id)
+	if err != nil {
+		return err
+	}
+	switch a.SpentFor {
+	case "":
+		if f.SpentFor == "" || f.SpentBy == nil || *f.SpentBy != c.MemberID {
+			return nil // only the spender's confirmation settles what was proposed
+		}
+	case "member":
+		m := c.MemberID
+		if a.SpentForMember != nil {
+			m = *a.SpentForMember
+		}
+		if err := attrib.CheckMember(ctx, q, c.HouseholdID, m); err != nil {
+			return fmt.Errorf("%w: %v", ErrInvalid, err)
+		}
+		f.SpentFor, f.SpentForMember = "member", &m
+	case "family", "shared":
+		f.SpentFor, f.SpentForMember = a.SpentFor, nil
+	default:
+		return fmt.Errorf("%w: spent_for must be member, family or shared", ErrInvalid)
+	}
+	f.Inferred["spent_for"] = attrib.Asked
+	if f.SpentBy == nil && pr.regID != nil {
+		// Answered by the person who spent, though nobody had said so yet.
+		acct, err := attrib.LoadAccount(ctx, q, *pr.regID)
+		if err != nil {
+			return err
+		}
+		for _, u := range acct.Users {
+			if u == c.MemberID {
+				m := c.MemberID
+				f.SpentBy = &m
+				f.Inferred["spent_by"] = attrib.Asked
+			}
+		}
+	}
+	return saveFacts(ctx, q, pr.id, f)
 }

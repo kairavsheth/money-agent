@@ -78,17 +78,18 @@ type attempt struct {
 	device       *int64
 	attempts     int
 	sender, text string
+	channel      string
 	receivedAt   time.Time
 }
 
 // one handles the oldest pending event; done when none is left.
 func one(ctx context.Context, q db.Q, hh int64, ts []Template, llm LLM, now time.Time, st *Stats) (bool, error) {
 	var a attempt
-	err := q.QueryRow(ctx, `SELECT pa.raw_event_id, pa.member_id, pa.device_id, pa.attempts, COALESCE(r.sender, ''), r.body_redacted, r.received_at
+	err := q.QueryRow(ctx, `SELECT pa.raw_event_id, pa.member_id, pa.device_id, pa.attempts, COALESCE(r.sender, ''), r.body_redacted, r.received_at, r.source
 		FROM parse_attempt pa JOIN raw_event r ON r.id = pa.raw_event_id
 		WHERE pa.household_id = $1 AND pa.state = 'pending' AND pa.updated_at <= $2
 		ORDER BY pa.updated_at, pa.raw_event_id LIMIT 1 FOR UPDATE OF pa SKIP LOCKED`, hh, now).
-		Scan(&a.evID, &a.member, &a.device, &a.attempts, &a.sender, &a.text, &a.receivedAt)
+		Scan(&a.evID, &a.member, &a.device, &a.attempts, &a.sender, &a.text, &a.receivedAt, &a.channel)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return true, nil
 	}
@@ -108,7 +109,7 @@ func one(ctx context.Context, q db.Q, hh int64, ts []Template, llm LLM, now time
 	if a.device != nil {
 		c.DeviceID = *a.device
 	}
-	src := capture.Source{RawEventID: a.evID, Sender: a.sender, ReceivedAt: a.receivedAt, DeviceID: a.device}
+	src := capture.Source{RawEventID: a.evID, Sender: a.sender, ReceivedAt: a.receivedAt, DeviceID: a.device, Channel: a.channel}
 
 	if t, p, ok := MatchAny(ts, a.sender, a.text); ok {
 		src.ParserID, src.DocKind = &t.ID, capture.DocKind(p)

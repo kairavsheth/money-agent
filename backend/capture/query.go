@@ -19,17 +19,22 @@ type Proposal struct {
 	Suggested    *string   `json:"suggested"`
 	Status       string    `json:"status"`
 	NudgeID      *int64    `json:"nudge_id"`
+	NudgeKind    *string   `json:"nudge_kind"` // details | auto_posted | who_made: what this member is asked
+	SpentBy      *int64    `json:"spent_by_member_id"`
+	SpentFor     *string   `json:"spent_for"`
 }
 
-// ListProposals returns the member's proposals in one status, newest first.
+// ListProposals returns the proposals the member reported or was asked about, in one status, newest first.
 func ListProposals(ctx context.Context, q db.Q, c Caller, status string, limit int) ([]Proposal, error) {
 	rows, err := q.Query(ctx, `SELECT p.id, COALESCE(p.occurred_at, p.occurred_on::timestamptz), p.amount_paise, p.direction,
 		p.counterparty, a.name, s.name, p.status,
-		(SELECT n.id FROM nudge n WHERE n.proposal_id = p.id ORDER BY n.id DESC LIMIT 1)
+		n.id, n.kind, p.spent_by_member_id, p.spent_for
 		FROM txn_proposal p
 		LEFT JOIN account_registry r ON r.id = p.registry_id LEFT JOIN account a ON a.id = r.account_id
 		LEFT JOIN account s ON s.id = p.suggested_account_id
-		WHERE p.household_id = $1 AND p.member_id = $2 AND p.status = $3
+		LEFT JOIN LATERAL (SELECT n.id, n.kind FROM nudge n WHERE n.proposal_id = p.id AND n.member_id = $2
+		                   ORDER BY (n.status IN ('pending','digested')) DESC, n.id DESC LIMIT 1) n ON true
+		WHERE p.household_id = $1 AND p.status = $3 AND (p.member_id = $2 OR n.id IS NOT NULL)
 		ORDER BY p.id DESC LIMIT $4`, c.HouseholdID, c.MemberID, status, limit)
 	if err != nil {
 		return nil, err

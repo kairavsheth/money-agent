@@ -10,6 +10,9 @@ import (
 	"github.com/kairavsheth/money-agent/backend/money"
 )
 
+// digestAfter: a question unanswered this long moves to the evening digest (spec, Who gets nudged).
+const digestAfter = 12 * time.Hour
+
 // DigestItem is one unanswered transaction in a member's evening digest.
 type DigestItem struct {
 	ProposalID   int64     `json:"proposal_id"`
@@ -27,7 +30,7 @@ func Digest(ctx context.Context, q db.Q, hh int64, now time.Time) (int, error) {
 		WHERE n.proposal_id = p.id AND n.household_id = $1 AND n.status = 'pending' AND n.kind = 'details'
 		  AND p.status = 'pending' AND n.sent_at < $2
 		RETURNING n.member_id, p.id, COALESCE(p.occurred_at, p.occurred_on::timestamptz), p.amount_paise, p.direction, p.counterparty`,
-		hh, now.Add(-time.Hour))
+		hh, now.Add(-digestAfter))
 	if err != nil {
 		return 0, err
 	}
