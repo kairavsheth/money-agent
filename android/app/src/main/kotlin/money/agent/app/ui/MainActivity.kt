@@ -85,7 +85,7 @@ private fun App(vm: MainViewModel) {
     val message by vm.message.collectAsStateWithLifecycle()
     Column(Modifier.fillMaxSize()) {
         if (reg == null || vm.settings.authFailed) {
-            RegisterScreen(vm)
+            RegisterScreen(vm, reg?.serverUrl)
         } else {
             var tab by remember { mutableIntStateOf(0) }
             TabRow(selectedTabIndex = tab) {
@@ -106,9 +106,9 @@ private fun App(vm: MainViewModel) {
 }
 
 @Composable
-private fun RegisterScreen(vm: MainViewModel) {
+private fun RegisterScreen(vm: MainViewModel, previousUrl: String?) {
     val busy by vm.busy.collectAsStateWithLifecycle()
-    var url by remember { mutableStateOf(vm.settings.registration.value?.serverUrl ?: "https://") }
+    var url by remember { mutableStateOf(previousUrl ?: "https://") }
     var code by remember { mutableStateOf("") }
     var label by remember { mutableStateOf(Build.MODEL ?: "") }
     Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
