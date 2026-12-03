@@ -3,9 +3,11 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -17,6 +19,7 @@ import (
 	"github.com/kairavsheth/money-agent/backend/invest/contractnote"
 	"github.com/kairavsheth/money-agent/backend/secrets"
 	"github.com/kairavsheth/money-agent/backend/tax"
+	"github.com/kairavsheth/money-agent/backend/taxplan"
 )
 
 // Investments (P5): contract notes into a demat account, mutual-fund CAS statements, holdings at
@@ -27,6 +30,112 @@ func (s *Server) investRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /invest/cas", s.importCAS)
 	mux.HandleFunc("GET /invest/holdings", s.member(s.holdings))
 	mux.HandleFunc("POST /tax/capital-gains", s.capitalGains)
+	mux.HandleFunc("POST /invest/prices", s.member(s.setPrice))
+	mux.HandleFunc("GET /tax/harvest", s.taxPlan(s.harvest))
+	mux.HandleFunc("GET /tax/advance-tax", s.taxPlan(s.advanceTax))
+	mux.HandleFunc("POST /tax/filing-pack", s.filingPack)
+}
+
+// taxPlan runs a read-only planning computation for the caller on the system pool (the engine reads
+// rules, which members cannot).
+func (s *Server) taxPlan(h func(ctx context.Context, q pgx.Tx, c auth.Caller, day time.Time) (any, error)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		ctx := r.Context()
+		c, err := auth.Device(ctx, s.Sys, r, s.now())
+		if err != nil {
+			s.fail(w, err)
+			return
+		}
+		y, m, d := s.now().In(taxplan.IST).Date()
+		day := time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
+		var out any
+		err = db.InTx(ctx, s.Sys, func(tx pgx.Tx) (err error) {
+			out, err = h(ctx, tx, c, day)
+			return
+		})
+		if err != nil {
+			s.writeFail(w, err)
+			return
+		}
+		writeJSON(w, 200, out)
+	}
+}
+
+// harvest is the caller's year-end plan today: gains that can be taken with no extra tax and
+// losses that would cut this year's tax, each worked out by the capital-gains engine.
+func (s *Server) harvest(ctx context.Context, q pgx.Tx, c auth.Caller, day time.Time) (any, error) {
+	return taxplan.Plan(ctx, q, c.HouseholdID, c.MemberID, day)
+}
+
+// advanceTax is the caller's advance-tax position today: the schedule, the next instalment and the
+// tax on capital gains realised so far. No approved schedule is a 409, never a default.
+func (s *Server) advanceTax(ctx context.Context, q pgx.Tx, c auth.Caller, day time.Time) (any, error) {
+	from, _, _ := tax.ParseFY(tax.FYLabel(day))
+	ds, err := tax.LoadDisposals(ctx, q, c.HouseholdID, c.MemberID, from, day)
+	if err != nil {
+		return nil, err
+	}
+	st, err := tax.AdvanceTax(ctx, tax.DBRules{Q: q}, day, ds)
+	if errors.Is(err, tax.ErrNoRule) {
+		return nil, apiErr{409, err.Error()}
+	}
+	return st, err
+}
+
+// setPrice records the caller's price for an instrument: {"isin", "as_of": "2026-03-01",
+// "price_paise": "150000"} (a decimal string: unit prices go past the paisa).
+func (s *Server) setPrice(ctx context.Context, tx pgx.Tx, c auth.Caller, r *http.Request) (int, any, error) {
+	var in struct {
+		ISIN       string `json:"isin"`
+		AsOf       string `json:"as_of"`
+		PricePaise string `json:"price_paise"`
+	}
+	if err := decode(r, &in); err != nil {
+		return 0, nil, err
+	}
+	on, err := time.Parse("2006-01-02", in.AsOf)
+	if err != nil {
+		return 0, nil, bad("as_of must be YYYY-MM-DD")
+	}
+	// Prices are shared market data; the write goes through the system pool.
+	err = db.InTx(ctx, s.Sys, func(q pgx.Tx) error { return invest.SetPrice(ctx, q, in.ISIN, on, in.PricePaise) })
+	if status, ok := investFailure(err); ok {
+		return 0, nil, apiErr{status, err.Error()}
+	}
+	return 201, map[string]any{"isin": in.ISIN, "as_of": in.AsOf, "price_paise": in.PricePaise}, err
+}
+
+// filingPack builds and stores the caller's year-end pack (?fy=2025-26). With ?format=csv the
+// answer is the capital-gains schedule as CSV.
+func (s *Server) filingPack(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	c, err := auth.Device(ctx, s.Sys, r, s.now())
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	fy := r.URL.Query().Get("fy")
+	if _, _, err := tax.ParseFY(fy); err != nil {
+		s.fail(w, bad("fy must look like 2025-26"))
+		return
+	}
+	var p *taxplan.Pack
+	err = db.InTx(ctx, s.Sys, func(tx pgx.Tx) (err error) {
+		p, err = taxplan.FilingPack(ctx, tx, c.HouseholdID, c.MemberID, fy)
+		return
+	})
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	if r.URL.Query().Get("format") == "csv" {
+		w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="capital-gains-%s.csv"`, fy))
+		w.WriteHeader(201)
+		p.WriteScheduleCSV(w)
+		return
+	}
+	writeJSON(w, 201, p)
 }
 
 // investFailure maps the investment packages' errors; false means fail() should handle it.
