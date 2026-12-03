@@ -102,7 +102,7 @@ class Nudger @Inject constructor(
                 val shown = if (row.nudgeShown) NudgeStyle.SILENT else style
                 post(notificationId(row.id), content(row, parsed, r.proposalId, r.suggested, r.autoPosted), shown)
                 captures.markNudged(row.id)
-                settings.markProposalNudged(r.proposalId)
+                r.proposalId?.let(settings::markProposalNudged)
             }
             // Seen already (another phone, or the SMS for an app notification): never ask twice.
             row.nudgeShown -> nm.cancel(notificationId(row.id))
