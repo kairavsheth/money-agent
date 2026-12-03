@@ -64,7 +64,7 @@ const usage = `moneyctl <command> [flags]
   tax-capital-gains -member ID -fy 2025-26   compute and store a capital-gains run
   set-price -isin ISIN -date YYYY-MM-DD -paise P
                                              a unit price for planning (decimals allowed)
-  fetch-amfi [-url URL]                      record today's fund NAVs from AMFI (the nightly job does this)
+  fetch-amfi -url URL                        record fund NAVs from AMFI's NAV file (off unless asked)
   harvest-plan -member ID [-date D]          gains that can be taken tax-free, and losses that cut tax
   advance-tax -member ID [-date D]           next instalment and the tax on gains realised so far
   filing-pack -member ID -fy 2025-26 [-csv FILE]
@@ -441,8 +441,11 @@ func run(ctx context.Context, cmd string, fs *flag.FlagSet, args []string) error
 		return nil
 
 	case "fetch-amfi":
-		url := fs.String("url", invest.AMFIURL, "")
+		url := fs.String("url", "", "the NAV file's URL (AMFI's is "+invest.AMFIURL+")")
 		fs.Parse(args)
+		if *url == "" {
+			return fmt.Errorf("give -url: fetching from AMFI is off until it is approved as a network destination")
+		}
 		data, err := invest.FetchAMFI(ctx, &http.Client{Timeout: time.Minute}, *url)
 		if err != nil {
 			return err

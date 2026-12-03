@@ -17,7 +17,6 @@ import (
 	"github.com/kairavsheth/money-agent/backend/db"
 	"github.com/kairavsheth/money-agent/backend/ingest/email"
 	"github.com/kairavsheth/money-agent/backend/ingest/statement"
-	"github.com/kairavsheth/money-agent/backend/invest"
 	"github.com/kairavsheth/money-agent/backend/router"
 	"github.com/kairavsheth/money-agent/backend/secrets"
 	"github.com/kairavsheth/money-agent/backend/storage"
@@ -128,15 +127,8 @@ func Email(sys, app *pgxpool.Pool, store storage.Store, secretsKey []byte, log *
 // Docling reads DOCLING_URL (see statement.DoclingFromEnv).
 func Docling() *statement.Docling { return statement.DoclingFromEnv(os.Getenv) }
 
-// amfiURL is where fund NAVs come from each night: AMFI_NAV_URL, else AMFI's public file. "off"
-// turns the job off.
+// amfiURL is where fund NAVs come from each night. The job is off unless AMFI_NAV_URL names a URL
+// (AMFI's public file is invest.AMFIURL): a new network destination needs the owner's approval.
 func amfiURL() string {
-	switch u := os.Getenv("AMFI_NAV_URL"); u {
-	case "":
-		return invest.AMFIURL
-	case "off":
-		return ""
-	default:
-		return u
-	}
+	return os.Getenv("AMFI_NAV_URL")
 }

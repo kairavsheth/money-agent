@@ -234,7 +234,7 @@ Exit check: at least 60% auto-posted with under 2% edited.
 - API: `/invest/contract-notes`, `/invest/cas`, `/invest/holdings`, `/tax/capital-gains`. moneyctl:
   `import-contract-note`, `import-cas`, `confirm-instrument`, `rules-*`, `tax-capital-gains`.
 - Migration 032 and `backend/taxplan`: unit prices (`instrument_price`, from each CAS's closing NAV,
-  AMFI's nightly NAV file and owner-entered prices). Per-member harvesting plan: the most units of each
+  AMFI's NAV file when enabled, and owner-entered prices). Per-member harvesting plan: the most units of each
   holding that can be sold FIFO with no extra tax, and losses that cut the year's tax, every figure from
   the engine. Advance tax: the approved instalment schedule (a draft rule until approved), the next
   instalment and the tax on gains realised so far. The filing pack per legal owner: the capital-gains
@@ -252,6 +252,8 @@ Exit check: at least 60% auto-posted with under 2% edited.
 - Equity fund units come in as a guess about their tax type and block the run until confirmed
   (`confirm-instrument`). No inbox item asks for it yet.
 - Advance-tax reminders give no instalment amount: that needs total income, which isn't recorded.
-- Equity share prices are entered by hand (`set-price`); only fund NAVs are fetched.
+- Equity share prices are entered by hand (`set-price`). The nightly AMFI NAV fetch is off until Kairav
+  approves amfiindia.com as a network destination; it runs only when `AMFI_NAV_URL` is set
+  (`https://www.amfiindia.com/spages/NAVAll.txt`). Until then fund prices come from CAS statements.
 - Not built: the AIS / 26AS cross-check, the family portfolio view, and a books-check cross-check of
   realised gains.

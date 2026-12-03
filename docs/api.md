@@ -172,7 +172,8 @@ Planning (computed for the caller, today in IST):
   "schedule", "speculative", "dividends" (by advance-tax period), "dividend_total_paise", "tds_paise",
   "stt_paise", "open_issues", "warnings"}`.
 - `POST /invest/prices` `{"isin", "as_of": "2026-03-01", "price_paise": "150000"}`: a unit price for
-  planning. Fund NAVs also come from each CAS and from AMFI's daily file.
+  planning. Fund NAVs also come from each CAS, and from AMFI's daily file only when `AMFI_NAV_URL` is
+  set (off by default until Kairav approves the new network destination).
 
 The daily job opens inbox items of kind `tax_harvest` (15 Feb, 1, 15 and 24 March, when there is
 something to take or the plan is blocked) and `advance_tax` (the week before an instalment, when tax on
