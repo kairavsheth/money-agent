@@ -6,6 +6,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.withTimeoutOrNull
 import money.agent.app.data.CaptureDao
 import money.agent.app.data.CaptureRow
+import money.agent.app.data.Settings
 import money.agent.app.nudge.Nudger
 import money.agent.app.sync.SyncEngine
 import money.agent.app.sync.SyncScheduler
@@ -35,11 +36,12 @@ class CaptureProcessor @Inject constructor(
     private val captures: CaptureDao,
     private val engine: SyncEngine,
     private val nudger: Nudger,
+    private val settings: Settings,
 ) {
     suspend fun process(source: Source, sender: String, text: String, receivedAtMillis: Long) {
         val receivedAt = OffsetDateTime.ofInstant(Instant.ofEpochMilli(receivedAtMillis), ZoneId.systemDefault())
         val clientId = CapturePolicy.clientId(source, sender, text, receivedAtMillis)
-        val captured = policy.capture(source, sender, text, receivedAt, clientId) ?: return
+        val captured = policy.capture(source, sender, text, receivedAt, clientId, settings.contextFor(receivedAt.toLocalDate())) ?: return
         val e = captured.event
         val rowId = captures.insert(
             CaptureRow(
@@ -51,6 +53,7 @@ class CaptureProcessor @Inject constructor(
                 receivedAt = e.receivedAt,
                 receivedAtMillis = receivedAtMillis,
                 parsedJson = e.parsed?.let { ApiJson.encodeToString(ParsedTxn.serializer(), it) },
+                contextId = e.contextId,
             ),
         )
         if (rowId <= 0) return // the same alert again (a listener re-post); already handled

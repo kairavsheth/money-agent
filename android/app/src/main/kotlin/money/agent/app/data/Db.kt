@@ -41,6 +41,8 @@ data class CaptureRow(
     val answered: Boolean = false,
     /** P3: details | auto_posted | who_made, from the backend's result. */
     val nudgeKind: String? = null,
+    /** P4: the trip the member had switched on when this arrived. */
+    val contextId: Long? = null,
 ) {
     companion object {
         const val STATE_PENDING = "pending"
@@ -151,7 +153,7 @@ interface AnswerDao {
     fun lastError(): Flow<String?>
 }
 
-@Database(entities = [CaptureRow::class, AnswerRow::class], version = 2, exportSchema = true)
+@Database(entities = [CaptureRow::class, AnswerRow::class], version = 3, exportSchema = true)
 abstract class AppDb : RoomDatabase() {
     abstract fun captures(): CaptureDao
     abstract fun answers(): AnswerDao
@@ -164,6 +166,13 @@ abstract class AppDb : RoomDatabase() {
                 db.execSQL("ALTER TABLE answer ADD COLUMN spentFor TEXT")
                 db.execSQL("ALTER TABLE answer ADD COLUMN spentForMemberId INTEGER")
                 db.execSQL("ALTER TABLE answer ADD COLUMN spentByMemberId INTEGER")
+            }
+        }
+
+        /** P4: the active trip on each capture. */
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE capture ADD COLUMN contextId INTEGER")
             }
         }
     }

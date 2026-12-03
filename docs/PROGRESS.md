@@ -468,11 +468,20 @@ Built (migration 009, packages `backend/dictation`, `backend/floats`, `backend/b
   and dearer → paid early → give-up, deadline stages and roll-forward), and `TestFamilyAPI` for
   access control over the HTTP routes.
 
+Phone side (Android, see docs/android.md): a "Say it" button on Captured, To answer and Plans with
+hold-to-record audio (AAC, 60 s at most, kept and retried when the upload fails), a typed line, and the
+phone's own recogniser only when it runs on the device; the confirm card shows what was read and lets
+the member fix the amount, what and category of a `needs_confirm` reading, or retype one that wasn't
+understood. A Plans tab lists trips (confirm or reject a proposal, start one, end one, and "tag new
+payments", which sends `context_id` with every capture until the trip ends), the trip questions with
+yes/no per entry, reminders (refund and reimbursement follow-ups with a copyable email), money we're
+waiting for (open a refund, reimbursement or return window by hand, cancel), bills, deadlines and cash
+floats (give, return, write off). Checked end to end against a local backend in `E2eTest`.
+
 Not yet:
 
 - Posting a dictated split to Splitwise (the split is recorded as `spent_for: shared` with the
   names; the Splitwise draft is not created).
-- On-device speech recognition fallback and the phone's confirm-card UI.
 - Bill payments matched only on the payer's own accounts; a bill paid by someone else stays missed.
 - A monthly deadline on the 31st drifts to the clamped day after a short month.
 - Not tried on real audio or real bills.

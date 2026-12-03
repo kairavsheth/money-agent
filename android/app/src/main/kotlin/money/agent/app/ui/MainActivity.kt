@@ -15,6 +15,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -24,7 +26,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Card
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -33,7 +39,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -62,6 +67,7 @@ import money.agent.core.ParsedTxn
 import money.agent.core.api.Answer
 import money.agent.core.api.NudgeKind
 import money.agent.core.api.ApiJson
+import money.agent.core.api.MoneyContext
 import java.text.DateFormat
 import java.time.LocalTime
 import java.util.Date
@@ -89,17 +95,28 @@ private fun App(vm: MainViewModel) {
             RegisterScreen(vm, reg?.serverUrl)
         } else {
             var tab by remember { mutableIntStateOf(0) }
-            TabRow(selectedTabIndex = tab) {
-                listOf("Captured", "To answer", "People", "Setup").forEachIndexed { i, t ->
+            var dictating by remember { mutableStateOf(false) }
+            ScrollableTabRow(selectedTabIndex = tab, edgePadding = 8.dp) {
+                listOf("Captured", "To answer", "Plans", "People", "Setup").forEachIndexed { i, t ->
                     Tab(selected = tab == i, onClick = { tab = i }, text = { Text(t) })
                 }
             }
-            when (tab) {
-                0 -> CapturedScreen(vm)
-                1 -> ProposalsScreen(vm)
-                2 -> PeopleScreen(vm)
-                else -> SetupScreen(vm)
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                when (tab) {
+                    0 -> CapturedScreen(vm) { tab = 2 }
+                    1 -> ProposalsScreen(vm)
+                    2 -> PlansScreen(vm)
+                    3 -> PeopleScreen(vm)
+                    else -> SetupScreen(vm)
+                }
+                if (tab <= 2) {
+                    ExtendedFloatingActionButton(
+                        onClick = { dictating = true },
+                        modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp),
+                    ) { Text("Say it") }
+                }
             }
+            if (dictating) DictateSheet(vm) { dictating = false }
         }
         message?.let {
             Text(it, Modifier.fillMaxWidth().clickable { vm.message.value = null }.padding(12.dp), style = MaterialTheme.typography.bodySmall)
@@ -127,7 +144,7 @@ private fun RegisterScreen(vm: MainViewModel, previousUrl: String?) {
 }
 
 @Composable
-private fun CapturedScreen(vm: MainViewModel) {
+private fun CapturedScreen(vm: MainViewModel, openPlans: () -> Unit) {
     val rows by vm.recent.collectAsStateWithLifecycle()
     val pendingEvents by vm.pendingEvents.collectAsStateWithLifecycle()
     val pendingAnswers by vm.pendingAnswers.collectAsStateWithLifecycle()
@@ -147,14 +164,52 @@ private fun CapturedScreen(vm: MainViewModel) {
             OutlinedButton(onClick = { vm.syncNow() }, enabled = !busy) { Text("Sync now") }
         }
         answerError?.let { Text("An answer is waiting: $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+        TripPicker(vm, openPlans)
         HorizontalDivider()
         if (rows.isEmpty()) Text("Nothing captured yet. Bank SMS and UPI app alerts show up here.", Modifier.padding(vertical = 16.dp))
-        LazyColumn {
+        LazyColumn(contentPadding = PaddingValues(bottom = 88.dp)) {
             items(rows, key = { it.id }) { r ->
                 CaptureItem(r) { context.startActivity(ChangeActivity.intent(context, r.id, r.proposalId)) }
                 HorizontalDivider()
             }
         }
+    }
+}
+
+/** Which trip new payments are tagged to; the server tags each capture's entry to it. */
+@Composable
+private fun TripPicker(vm: MainViewModel, openPlans: () -> Unit) {
+    val active by vm.settings.activeContext.collectAsStateWithLifecycle()
+    val plans by vm.plans.collectAsStateWithLifecycle()
+    var open by remember { mutableStateOf(false) }
+    Row(Modifier.fillMaxWidth().padding(bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        FilterChip(
+            selected = active != null,
+            onClick = { open = true; vm.refreshPlans() },
+            label = { Text(active?.let { "Trip: ${it.name}" } ?: "On a trip?") },
+        )
+        if (active != null) TextButton(onClick = { vm.useForCaptures(null) }) { Text("Stop tagging") }
+    }
+    if (open) {
+        val trips = plans.contexts.filter { it.status == MoneyContext.ACTIVE }
+        AlertDialog(
+            onDismissRequest = { open = false },
+            title = { Text("Tag new payments to") },
+            text = {
+                Column {
+                    if (plans.loaded && trips.isEmpty()) Text("No trip is on. Add one on the Plans tab, or confirm one suggested there.")
+                    trips.forEach { c ->
+                        Text(
+                            c.name + (c.endsOn?.let { " (until $it)" } ?: ""),
+                            Modifier.fillMaxWidth().clickable { vm.useForCaptures(c); open = false }.padding(vertical = 10.dp),
+                        )
+                    }
+                    Text("No trip", Modifier.fillMaxWidth().clickable { vm.useForCaptures(null); open = false }.padding(vertical = 10.dp))
+                }
+            },
+            confirmButton = { TextButton(onClick = { open = false; openPlans() }) { Text("Plans") } },
+            dismissButton = { TextButton(onClick = { open = false }) { Text("Close") } },
+        )
     }
 }
 
@@ -191,7 +246,7 @@ private fun ProposalsScreen(vm: MainViewModel) {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(Unit) { lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { vm.refreshProposals() } }
-    LazyColumn(Modifier.padding(horizontal = 16.dp)) {
+    LazyColumn(Modifier.padding(horizontal = 16.dp), contentPadding = PaddingValues(bottom = 88.dp)) {
         if (proposals.isEmpty()) item { Text("Nothing waiting for you.", Modifier.padding(vertical = 16.dp)) }
         items(proposals, key = { it.id }) { p ->
             Card(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {

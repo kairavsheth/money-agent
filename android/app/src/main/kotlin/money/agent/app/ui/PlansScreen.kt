@@ -1,0 +1,475 @@
+package money.agent.app.ui
+
+import android.app.DatePickerDialog
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Card
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.longOrNull
+import money.agent.core.Money
+import money.agent.core.api.Bill
+import money.agent.core.api.Booking
+import money.agent.core.api.CashFloat
+import money.agent.core.api.Deadline
+import money.agent.core.api.InboxItem
+import money.agent.core.api.MoneyContext
+import money.agent.core.api.Obligation
+import java.time.LocalDate
+
+private enum class AddKind { TRIP, EXPECTED, BILL, DEADLINE, CASH }
+
+/** Trips, reminders, money we're waiting for, bills, deadlines and cash handed over (P4). */
+@Composable
+fun PlansScreen(vm: MainViewModel) {
+    val plans by vm.plans.collectAsStateWithLifecycle()
+    val active by vm.settings.activeContext.collectAsStateWithLifecycle()
+    val busy by vm.busy.collectAsStateWithLifecycle()
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(Unit) { lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { vm.refreshPlans() } }
+    var adding by remember { mutableStateOf<AddKind?>(null) }
+    var closing by remember { mutableStateOf<CashFloat?>(null) }
+
+    LazyColumn(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        item {
+            Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    active?.let { "Tagging new payments to ${it.name}" } ?: "Not on a trip",
+                    style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = { vm.refreshPlans() }, enabled = !busy) { Text("Refresh") }
+            }
+            plans.errors.forEach { Text("Couldn't load $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+        }
+
+        reminders(vm, plans)
+
+        section("Trips") { adding = AddKind.TRIP }
+        val trips = plans.contexts
+        if (plans.loaded && trips.isEmpty()) item { Empty("No trips. Bookings in your email and spending away from home suggest them.") }
+        items(trips, key = { "c${it.id}" }) { c -> TripCard(vm, c, active?.id == c.id, plans.bookings.filter { it.contextId == c.id }) }
+        val loose = plans.bookings.filter { b -> b.contextId == null || trips.none { it.id == b.contextId } }
+        if (loose.isNotEmpty()) items(loose, key = { "b${it.id}" }) { b -> BookingLine(b) }
+
+        section("Money we're waiting for") { adding = AddKind.EXPECTED }
+        if (plans.loaded && plans.obligations.isEmpty()) item { Empty("Nothing expected. Failed payments and refunds show up here on their own.") }
+        items(plans.obligations, key = { "o${it.id}" }) { o -> ObligationCard(vm, o) }
+
+        section("Household bills") { adding = AddKind.BILL }
+        if (plans.loaded && plans.bills.isEmpty()) item { Empty("Add electricity, rent or broadband to hear before they're due.") }
+        items(plans.bills, key = { "bill${it.id}" }) { b -> BillLine(vm, b) }
+
+        section("Deadlines") { adding = AddKind.DEADLINE }
+        if (plans.loaded && plans.deadlines.isEmpty()) item { Empty("Insurance renewals, FD maturities, property tax.") }
+        items(plans.deadlines, key = { "d${it.id}" }) { d -> DeadlineLine(vm, d) }
+
+        section("Cash handed over") { adding = AddKind.CASH }
+        if (plans.loaded && plans.floats.isEmpty()) item { Empty("Cash given for the house shows here as it's spent.") }
+        items(plans.floats, key = { "f${it.id}" }) { f -> FloatCard(vm, f) { closing = f } }
+        item { Spacer(Modifier.size(80.dp)) }
+    }
+
+    when (adding) {
+        AddKind.TRIP -> TripDialog({ adding = null }) { n, s, e, b, use -> vm.createTrip(n, s, e, b, use); adding = null }
+        AddKind.EXPECTED -> ExpectDialog({ adding = null }) { k, who, amt, due, ref -> vm.expectMoney(k, who, amt, due, ref); adding = null }
+        AddKind.BILL -> BillDialog({ adding = null }) { k, n, amt, day, words -> vm.addBill(k, n, amt, day, words); adding = null }
+        AddKind.DEADLINE -> DeadlineDialog({ adding = null }) { k, t, due, rec, amt -> vm.addDeadline(k, t, due, rec, amt); adding = null }
+        AddKind.CASH -> CashDialog(vm, { adding = null }) { who, amt -> vm.giveFloat(who, amt); adding = null }
+        null -> {}
+    }
+    closing?.let { f -> CloseCashDialog(f, { closing = null }) { action, note -> vm.closeFloat(f, action, note); closing = null } }
+}
+
+private fun LazyListScope.section(title: String, onAdd: () -> Unit) {
+    item {
+        HorizontalDivider()
+        Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+            TextButton(onClick = onAdd) { Text("Add") }
+        }
+    }
+}
+
+@Composable
+private fun Empty(text: String) = Text(text, style = MaterialTheme.typography.bodySmall)
+
+// ---- Reminders: what the agent wants you to look at ----
+
+private fun LazyListScope.reminders(vm: MainViewModel, plans: MainViewModel.Plans) {
+    // Proposed trips are answered on their trip card below.
+    val list = plans.inbox.filter { it.kind != "context_proposed" }
+    if (list.isEmpty()) return
+    item { Text("Reminders", style = MaterialTheme.typography.titleMedium) }
+    items(list, key = { "i${it.id}" }) { item ->
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(12.dp)) {
+                Text(item.title)
+                val p = item.payload as? JsonObject
+                when (item.kind) {
+                    "context_question" -> ContextQuestion(vm, p, plans.answered)
+                    "refund_overdue", "reimbursement_followup" -> (p?.get("follow_up") as? JsonObject)?.let { FollowUp(it) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ContextQuestion(vm: MainViewModel, p: JsonObject?, answered: Set<String>) {
+    val ctx = p.long("context_id") ?: return
+    val entries = (p?.get("entries") as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
+    val open = entries.filter { e -> e.long("entry_id")?.let { "$ctx:$it" !in answered } == true }
+    if (open.isEmpty()) { Text("All answered.", style = MaterialTheme.typography.bodySmall); return }
+    Text("Were these part of ${p.str("context_name") ?: "the trip"}?", style = MaterialTheme.typography.bodySmall)
+    open.forEach { e ->
+        val id = e.long("entry_id") ?: return@forEach
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(listOfNotNull(e.long("amount_paise")?.let { Money.display(it) }, e.str("date")).joinToString(" · "), style = MaterialTheme.typography.bodyMedium)
+                e.str("narration")?.let { Text(it, style = MaterialTheme.typography.bodySmall, maxLines = 1) }
+            }
+            TextButton(onClick = { vm.tagEntry(ctx, id, true) }) { Text("Yes") }
+            TextButton(onClick = { vm.tagEntry(ctx, id, false) }) { Text("No") }
+        }
+    }
+}
+
+@Composable
+private fun FollowUp(f: JsonObject) {
+    val context = LocalContext.current
+    val subject = f.str("subject").orEmpty()
+    val body = f.str("body").orEmpty()
+    if (body.isNotEmpty()) {
+        OutlinedButton(onClick = { copy(context, "Follow-up email", "$subject\n\n$body") }) { Text("Copy the follow-up email") }
+    }
+    (f["steps"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }?.takeIf { it.isNotEmpty() }?.let { steps ->
+        Text("If there's no answer:", style = MaterialTheme.typography.labelMedium)
+        steps.forEachIndexed { i, s -> Text("${i + 1}. $s", style = MaterialTheme.typography.bodySmall) }
+    }
+}
+
+private fun copy(context: Context, label: String, text: String) {
+    (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText(label, text))
+}
+
+// ---- Trips ----
+
+@Composable
+private fun TripCard(vm: MainViewModel, c: MoneyContext, inUse: Boolean, bookings: List<Booking>) {
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp)) {
+            Text(c.name, style = MaterialTheme.typography.titleSmall)
+            Text(
+                listOfNotNull(dates(c.startsOn, c.endsOn), c.places.takeIf { it.isNotEmpty() }?.joinToString(", "), c.budgetPaise?.let { "budget ${Money.display(it)}" })
+                    .joinToString(" · "),
+                style = MaterialTheme.typography.bodySmall,
+            )
+            if (c.status == MoneyContext.PROPOSED) {
+                Text("Suggested from ${c.proposedFrom ?: "your spending"}. Is this a trip?", style = MaterialTheme.typography.bodySmall)
+                Row {
+                    TextButton(onClick = { vm.contextAction(c.id, c.name, "confirm") }) { Text("Yes, track it") }
+                    TextButton(onClick = { vm.contextAction(c.id, c.name, "reject") }) { Text("Not a trip") }
+                }
+            } else {
+                if (c.summary.isNotBlank()) Text(c.summary)
+                bookings.forEach { BookingLine(it) }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Tag new payments", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                    Switch(inUse, { on -> vm.useForCaptures(if (on) c else null) })
+                }
+                TextButton(onClick = { vm.contextAction(c.id, c.name, "close") }) { Text("End this trip") }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BookingLine(b: Booking) {
+    val route = listOfNotNull(b.origin, b.destination).joinToString(" → ")
+    Text(
+        listOfNotNull(b.kind.replaceFirstChar { it.uppercase() }, b.provider, route.ifBlank { null }, b.startsOn, b.amountPaise?.let { Money.display(it) },
+            b.status?.takeIf { it == "cancelled" }?.let { "cancelled" + (b.refundPaise?.let { r -> ", refund ${Money.display(r)} expected" } ?: "") })
+            .joinToString(" · "),
+        style = MaterialTheme.typography.bodySmall,
+    )
+}
+
+// ---- Obligations, bills, deadlines, cash ----
+
+@Composable
+private fun ObligationCard(vm: MainViewModel, o: Obligation) {
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp)) {
+            Row {
+                Text(o.title.ifBlank { o.counterparty ?: o.kind }, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                o.expectedPaise?.let { Text(Money.display(it), style = MaterialTheme.typography.titleSmall) }
+            }
+            Text(
+                listOfNotNull(KINDS_OBLIGATION[o.kind] ?: o.kind.replace('_', ' '), o.dueBy?.let { "due by $it" }, o.status.takeIf { it == "escalated" }?.let { "overdue" })
+                    .joinToString(" · "),
+                style = MaterialTheme.typography.bodySmall,
+            )
+            if (o.kind in setOf("refund", "reimbursement", "return_window")) {
+                TextButton(onClick = { vm.cancelObligation(o) }) { Text("No longer expected") }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BillLine(vm: MainViewModel, b: Bill) {
+    Column(Modifier.fillMaxWidth()) {
+        Row {
+            Text(b.name, Modifier.weight(1f))
+            b.expectedPaise?.let { Text(Money.display(it)) }
+        }
+        Text(
+            listOfNotNull(b.nextDueOn?.let { "next due $it" }, b.lastPaidOn?.let { "paid $it" + (b.lastPaidPaise?.let { p -> " (${Money.display(p)})" } ?: "") }, "by ${vm.memberName(b.payerMemberId)}")
+                .joinToString(" · "),
+            style = MaterialTheme.typography.bodySmall,
+        )
+    }
+}
+
+@Composable
+private fun DeadlineLine(vm: MainViewModel, d: Deadline) {
+    Column(Modifier.fillMaxWidth()) {
+        Row {
+            Text(d.title, Modifier.weight(1f))
+            d.amountPaise?.let { Text(Money.display(it)) }
+        }
+        Text(
+            listOfNotNull(d.dueOn, d.recurrence.takeIf { it != "none" }?.replace('_', '-'), vm.memberName(d.responsibleMemberId)).joinToString(" · "),
+            style = MaterialTheme.typography.bodySmall,
+        )
+    }
+}
+
+@Composable
+private fun FloatCard(vm: MainViewModel, f: CashFloat, onClose: () -> Unit) {
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp)) {
+            Text("${vm.memberName(f.giverMemberId)} → ${vm.memberName(f.holderMemberId)}", style = MaterialTheme.typography.titleSmall)
+            Text(
+                "${Money.display(f.leftPaise)} left of ${Money.display(f.amountPaise)}" + (if (f.pendingPaise > 0) " · ${Money.display(f.pendingPaise)} waiting to be confirmed" else ""),
+                color = if (f.low) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+            )
+            TextButton(onClick = onClose, enabled = f.pendingPaise == 0L) { Text("Settle it") }
+        }
+    }
+}
+
+// ---- Dialogs ----
+
+@Composable
+private fun TripDialog(onDismiss: () -> Unit, onSave: (String, String?, String?, String, Boolean) -> Unit) {
+    var name by remember { mutableStateOf("") }
+    var start by remember { mutableStateOf<LocalDate?>(LocalDate.now()) }
+    var end by remember { mutableStateOf<LocalDate?>(null) }
+    var budget by remember { mutableStateOf("") }
+    var use by remember { mutableStateOf(true) }
+    FormDialog("New trip", onDismiss, ok = name.isNotBlank() && (budget.isBlank() || Money.parseRupees(budget) != null) && (start == null || end == null || !end!!.isBefore(start)), onOk = {
+        onSave(name, start?.toString(), end?.toString(), budget, use)
+    }) {
+        OutlinedTextField(name, { name = it }, label = { Text("Name, like Goa in December") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        Row {
+            DateButton("From", start) { start = it }
+            Spacer(Modifier.size(8.dp))
+            DateButton("Until", end) { end = it }
+        }
+        AmountField(budget, "Budget (optional)") { budget = it }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Tag new payments to it now", Modifier.weight(1f))
+            Switch(use, { use = it })
+        }
+    }
+}
+
+@Composable
+private fun ExpectDialog(onDismiss: () -> Unit, onSave: (String, String, String, String?, String) -> Unit) {
+    var kind by remember { mutableStateOf("refund") }
+    var who by remember { mutableStateOf("") }
+    var amount by remember { mutableStateOf("") }
+    var due by remember { mutableStateOf<LocalDate?>(LocalDate.now().plusDays(7)) }
+    var ref by remember { mutableStateOf("") }
+    FormDialog(
+        "Money you're waiting for", onDismiss,
+        ok = who.isNotBlank() && (amount.isBlank() || Money.parseRupees(amount) != null) && (kind != "return_window" || due != null),
+        onOk = { onSave(kind, who, amount, due?.toString(), ref) },
+    ) {
+        Chips(KINDS_OBLIGATION.filterKeys { it in setOf("refund", "reimbursement", "return_window") }, kind) { kind = it }
+        OutlinedTextField(who, { who = it }, label = { Text("From (shop, company, person)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        AmountField(amount, "Amount") { amount = it }
+        DateButton(if (kind == "return_window") "Return by" else "Expected by", due) { due = it }
+        OutlinedTextField(ref, { ref = it }, label = { Text("Order or reference number (optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+    }
+}
+
+@Composable
+private fun BillDialog(onDismiss: () -> Unit, onSave: (String, String, String, Int, String) -> Unit) {
+    var kind by remember { mutableStateOf("electricity") }
+    var name by remember { mutableStateOf("Electricity") }
+    var amount by remember { mutableStateOf("") }
+    var day by remember { mutableStateOf("") }
+    var words by remember { mutableStateOf("") }
+    val dueDay = day.toIntOrNull()?.takeIf { it in 1..31 }
+    FormDialog("New bill", onDismiss, ok = name.isNotBlank() && dueDay != null && (amount.isBlank() || Money.parseRupees(amount) != null), onOk = {
+        onSave(kind, name, amount, dueDay ?: 1, words)
+    }) {
+        Chips(KINDS_BILL, kind) { k -> if (name.isBlank() || name == KINDS_BILL[kind]) name = KINDS_BILL[k].orEmpty(); kind = k }
+        OutlinedTextField(name, { name = it }, label = { Text("Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        AmountField(amount, "Usual amount (optional)") { amount = it }
+        OutlinedTextField(
+            day, { day = it.filter(Char::isDigit).take(2) }, label = { Text("Due day of the month") }, singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth(),
+        )
+        OutlinedTextField(words, { words = it }, label = { Text("Words on the payment, like bescom") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+    }
+}
+
+@Composable
+private fun DeadlineDialog(onDismiss: () -> Unit, onSave: (String, String, String, String, String) -> Unit) {
+    var kind by remember { mutableStateOf("insurance_renewal") }
+    var title by remember { mutableStateOf("") }
+    var due by remember { mutableStateOf<LocalDate?>(null) }
+    var rec by remember { mutableStateOf("yearly") }
+    var amount by remember { mutableStateOf("") }
+    FormDialog("New deadline", onDismiss, ok = title.isNotBlank() && due != null && (amount.isBlank() || Money.parseRupees(amount) != null), onOk = {
+        onSave(kind, title, due.toString(), rec, amount)
+    }) {
+        Chips(KINDS_DEADLINE, kind) { kind = it }
+        OutlinedTextField(title, { title = it }, label = { Text("What, like Car insurance") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        DateButton("Due", due) { due = it }
+        Chips(RECURRENCE, rec) { rec = it }
+        AmountField(amount, "Amount (optional)") { amount = it }
+    }
+}
+
+@Composable
+private fun CashDialog(vm: MainViewModel, onDismiss: () -> Unit, onSave: (Long, String) -> Unit) {
+    val members = remember { vm.settings.members }
+    val others = members?.members.orEmpty().filter { it.id != members?.me }.associate { it.id.toString() to it.displayName }
+    var who by remember { mutableStateOf(others.keys.firstOrNull()) }
+    var amount by remember { mutableStateOf("") }
+    FormDialog("Cash you gave for the house", onDismiss, ok = who != null && Money.parseRupees(amount) != null, onOk = {
+        who?.toLongOrNull()?.let { onSave(it, amount) }
+    }) {
+        if (others.isEmpty()) Text("No one else is in the household yet.")
+        Chips(others, who.orEmpty()) { who = it }
+        AmountField(amount, "Amount") { amount = it }
+    }
+}
+
+@Composable
+private fun CloseCashDialog(f: CashFloat, onDismiss: () -> Unit, onSave: (String, String?) -> Unit) {
+    var action by remember { mutableStateOf("return") }
+    var note by remember { mutableStateOf("") }
+    FormDialog("Settle ${Money.display(f.leftPaise)}", onDismiss, ok = action == "return" || note.isNotBlank(), onOk = { onSave(action, note) }) {
+        Chips(mapOf("return" to "Cash came back", "write_off" to "Spent, write it off"), action) { action = it }
+        OutlinedTextField(note, { note = it }, label = { Text(if (action == "write_off") "What it went on" else "Note (optional)") }, modifier = Modifier.fillMaxWidth())
+    }
+}
+
+@Composable
+private fun FormDialog(title: String, onDismiss: () -> Unit, ok: Boolean, onOk: () -> Unit, content: @Composable () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { content() } },
+        confirmButton = { TextButton(onClick = onOk, enabled = ok) { Text("Save") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+@Composable
+private fun Chips(options: Map<String, String>, selected: String, onPick: (String) -> Unit) {
+    Row(Modifier.horizontalScroll(rememberScrollState())) {
+        options.forEach { (k, label) ->
+            FilterChip(selected = k == selected, onClick = { onPick(k) }, label = { Text(label) }, modifier = Modifier.padding(end = 6.dp))
+        }
+    }
+}
+
+@Composable
+private fun AmountField(value: String, label: String, onChange: (String) -> Unit) {
+    OutlinedTextField(
+        value, onChange, label = { Text("$label (₹)") }, singleLine = true,
+        isError = value.isNotBlank() && Money.parseRupees(value) == null,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.fillMaxWidth(),
+    )
+}
+
+@Composable
+private fun DateButton(label: String, date: LocalDate?, onPick: (LocalDate) -> Unit) {
+    val context = LocalContext.current
+    OutlinedButton(onClick = {
+        val d = date ?: LocalDate.now()
+        DatePickerDialog(context, { _, y, m, day -> onPick(LocalDate.of(y, m + 1, day)) }, d.year, d.monthValue - 1, d.dayOfMonth).show()
+    }) { Text("$label ${date?.toString() ?: "—"}") }
+}
+
+private fun dates(from: String?, to: String?): String? = when {
+    from != null && to != null -> "$from to $to"
+    from != null -> "from $from"
+    to != null -> "until $to"
+    else -> null
+}
+
+private fun JsonObject?.str(k: String): String? = (this?.get(k) as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+private fun JsonObject?.long(k: String): Long? = (this?.get(k) as? JsonPrimitive)?.longOrNull
+
+private val KINDS_OBLIGATION = linkedMapOf(
+    "refund" to "Refund", "reimbursement" to "Reimbursement", "return_window" to "Return window",
+    "card_bill" to "Card bill", "subscription" to "Subscription",
+)
+private val KINDS_BILL = linkedMapOf(
+    "electricity" to "Electricity", "gas" to "Gas", "broadband" to "Broadband", "maintenance" to "Maintenance",
+    "rent" to "Rent", "school_fees" to "School fees", "other" to "Other",
+)
+private val KINDS_DEADLINE = linkedMapOf(
+    "insurance_renewal" to "Insurance renewal", "insurance_premium" to "Insurance premium", "fd_maturity" to "FD maturity",
+    "sip" to "SIP", "property_tax" to "Property tax", "vehicle_insurance" to "Vehicle insurance", "puc" to "PUC", "other" to "Other",
+)
+private val RECURRENCE = linkedMapOf(
+    "none" to "Once", "monthly" to "Monthly", "quarterly" to "Quarterly", "half_yearly" to "Half-yearly", "yearly" to "Yearly",
+)
