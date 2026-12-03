@@ -36,6 +36,7 @@ const (
 	KindDigest    = "evening_digest"
 	KindLadder    = "autonomy_ladder"
 	KindParse     = "parse_fallback"
+	KindSWMatch   = "splitwise_match"
 	digestAtIST   = "21:00"
 	ladderAtIST   = "02:00"
 	pollEvery     = 15 * time.Minute
@@ -112,6 +113,10 @@ func (r *Runner) ensureJobs(ctx context.Context) error {
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO job (kind, household_id, scope)
 			SELECT $1, c.household_id, 'member:' || c.member_id FROM splitwise_connection c ON CONFLICT DO NOTHING`, KindSplitwise); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO job (kind, household_id, scope)
+			SELECT DISTINCT $1, c.household_id, '' FROM splitwise_connection c ON CONFLICT DO NOTHING`, KindSWMatch); err != nil {
 			return err
 		}
 		for _, kind := range []string{KindBackup, KindEmail} {
@@ -225,6 +230,14 @@ func (r *Runner) runOne(ctx context.Context, c *claimed) (any, error) {
 			return
 		})
 		return map[string]any{"sync": res, "mismatches": len(mm)}, err
+
+	case KindSWMatch:
+		var res splitwise.MatchResult
+		err := db.InTx(ctx, r.Sys, func(tx pgx.Tx) (err error) {
+			res, err = splitwise.Match(ctx, tx, *c.hh, r.now())
+			return
+		})
+		return res, err
 
 	case KindBooks:
 		hh := *c.hh

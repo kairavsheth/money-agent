@@ -14,6 +14,7 @@ import (
 	"github.com/kairavsheth/money-agent/backend/attrib"
 	"github.com/kairavsheth/money-agent/backend/db"
 	"github.com/kairavsheth/money-agent/backend/ledger"
+	"github.com/kairavsheth/money-agent/backend/splitwise"
 )
 
 type Answer struct {
@@ -160,6 +161,10 @@ func Apply(ctx context.Context, q db.Q, c Caller, a Answer, now time.Time) (Answ
 		}
 	}
 	if res.EntryID, err = Place(ctx, q, pr, catID, "user", a.Note); err != nil {
+		return res, err
+	}
+	// A Splitwise item matched to this entry took part of its money out of the old category.
+	if err := splitwise.Recategorized(ctx, q, c.HouseholdID, *res.EntryID); err != nil {
 		return res, err
 	}
 	if err := Remember(ctx, q, c.HouseholdID, pr.merchant, catID, newStatus == "confirmed", now); err != nil {

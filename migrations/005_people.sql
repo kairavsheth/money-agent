@@ -75,4 +75,16 @@ BEGIN
     || (SELECT string_agg(quote_literal(k), ',') FROM unnest(kinds) AS k) || '))';
 END $$;
 
+-- What the matcher needs from each Splitwise item, kept by Sync. paid_share_paise is NULL for links
+-- synced before P3: they aren't matched until Splitwise sends a newer version.
+ALTER TABLE splitwise_link
+  ADD COLUMN paid_share_paise BIGINT,
+  ADD COLUMN is_payment       BOOLEAN NOT NULL DEFAULT false,
+  ADD COLUMN description      TEXT NOT NULL DEFAULT '',
+  ADD COLUMN expense_date     DATE;
+
+-- The category the reclass took the money from, so a later change of category can redo it.
+ALTER TABLE splitwise_match
+  ADD COLUMN from_account_id BIGINT REFERENCES account(id);
+
 COMMIT;
