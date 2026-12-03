@@ -1,0 +1,22 @@
+CONTRACT NOTE CUM TAX INVOICE
+Zerodha Broking Limited #153/154 4th Cross
+CONTRACT NOTE NO:,,,CNT-26/27-000000008
+Trade Date:,,,14-08-2026
+Name of the Client:,,,ASHA TESTER
+UCC of Client:,,,ZZ1234
+Order No.,Order Time.,Trade No.,Trade Time,Security/Contract Description,Buy(B) / Sell(S),Quantity,Exchange,Gross Rate / Trade Price Per Unit (Rs),Brokerage per Unit (Rs),Net Rate per Unit (Rs),Closing Rate per Unit,Net Total (Before Levies) (Rs),Remarks
+Equity
+1000000000000011,14:04:58,5932100,14:04:58,ASIANPAINT-EQ/INE021A01026,S,5,NSE,3076.9,0,0,,15384.5,
+1729000000000012,14:09:08,26068100,14:09:08,JSWINFRA-B/INE880J01026,B,50,BSE,323.75,0,0,,-16187.5,
+
+,,,,,,,NCL-Cash,,,NET TOTAL
+Pay in/Pay out obligation (₹),,,,,,,-803,,,-803
+Taxable value of Supply (Brokerage) (₹),,,,,,,-0.01,,,-0.01
+Exchange transaction charges (₹),,,,,,,-1.08,,,-1.08
+Clearing charges (₹),,,,,,,0,,,0
+"CGST (@9% of Brok, SEBI, Trans & Clearing Charges) (₹)",,,,,,,0,,,0
+"IGST (@18% of Brok, SEBI, Trans & Clearing charges) (₹)",,,,,,,-0.2,,,-0.2
+Securities transaction tax (₹),,,,,,,-32,,,-32
+SEBI turnover fees (₹),,,,,,,-0.03,,,-0.03
+Stamp duty (₹),,,,,,,-2,,,-2
+Net amount receivable/(payable) by client (₹),,,,,,,-838.32,,,-838.32
