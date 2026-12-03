@@ -32,7 +32,7 @@ Exit check: one month of ledger matches the bank statement and Splitwise balance
 
 ### Not yet / deferred
 
-- CAS import (needs the lots work of P5; pending the owner's decision).
+- CAS import: moved to P5 by the owner on 2026-12-03, where lots and capital gains are built.
 - PDF and XLS statements; bank-specific profiles (pending which banks and cards are in use).
 - Realised capital gains cross-check in the books check (no lots or disposals exist before P5).
 - Member-to-member balances in `GET /balances` (attribution lands in P3).

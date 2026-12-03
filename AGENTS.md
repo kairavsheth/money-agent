@@ -272,12 +272,12 @@ Seeds in `schema.sql` are unverified drafts that cannot be activated until real 
 
 | Phase | Build | Exit check |
 | --- | --- | --- |
-| P0 Foundation | Backend skeleton, migration 001 (spec's data-model and household tables, row-level security), invites, account registry, statement + CAS import, Splitwise read sync, balance assertions, nightly Beancount books check | One month of ledger matches the bank statement and Splitwise balances |
+| P0 Foundation | Backend skeleton, migration 001 (spec's data-model and household tables, row-level security), invites, account registry, bank and card statement import, Splitwise read sync, balance assertions, nightly Beancount books check | One month of ledger matches the bank statement and Splitwise balances |
 | P1 Capture and nudge | Android capture with sender templates written from scratch, redactor, nudges with actions, sync, device auth | 2 weeks: at least 95% of debits captured, no duplicates, redaction tests green |
 | P2 Learning | Gate, merchant memory, LLM fallback, email intake, evening digest | At least 60% auto-posted with under 2% edited |
 | P3 People and pay | Contacts and UPI IDs, pay/settle links, Splitwise matching, attribution and routing across phones, family settlements and household transfer pairing | UPI flow verified in each UPI app the owner uses; every Splitwise item matched or explained; one month of household balances agreed by every member |
 | P4 Context | Dictation, contexts and trips, bookings, refunds, card bills, subscriptions, cash floats, household bill ownership, family deadline calendar | One real trip tagged at least 90% correctly; no refund missed |
-| P5 Investments and tax | Lots, multi-broker gains, harvesting nudges for each member, family portfolio, advance tax, filing pack per legal owner | Last FY matches broker P&L to the paisa or each diff is explained |
+| P5 Investments and tax | CAS import (moved from P0 on 2026-12-03), lots, multi-broker gains, harvesting nudges for each member, family portfolio, advance tax, filing pack per legal owner | Last FY matches broker P&L to the paisa or each diff is explained |
 | P6 Accounting export (last stage, or a separate project) | Quarterly Tally export on the home machine: mapping review, voucher batches the owner approves and imports | Tally trial balance matches the checked Beancount books for the quarter |
 
 ## Later (not scheduled)
