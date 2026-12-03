@@ -383,8 +383,8 @@ Built (`backend/oblig`, migration 007, tick job `obligations`, `GET/POST /obliga
 
 Not yet:
 
-- Bookings / cancellation emails and return pickups opening refunds (the bookings thread); email
-  bodies are not run through `Detect`.
+- Return pickups opening refunds; email bodies are not run through `Detect` (booking cancellations
+  open refunds through `backend/booking`, below).
 - The borderline band (LLM proposes, member confirms): ambiguous matches simply stay open.
 - Trial-ending alerts; return-window reminders before expiry; partial refunds.
 - The redactor turns `dd-mm-yyyy` dates and 8+ digit references in message text into `XX1234`, so a
