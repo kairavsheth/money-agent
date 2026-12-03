@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/kairavsheth/money-agent/backend/capture"
+	"github.com/kairavsheth/money-agent/backend/contexts"
 	"github.com/kairavsheth/money-agent/backend/db"
 	"github.com/kairavsheth/money-agent/backend/floats"
 	"github.com/kairavsheth/money-agent/backend/inbox"
@@ -864,14 +865,18 @@ func (s *Service) context(ctx context.Context, tx pgx.Tx, c capture.Caller, id i
 	if starts != nil && ends != nil && ends.Before(*starts) {
 		ends = nil
 	}
-	var cid int64
-	if err := tx.QueryRow(ctx, `INSERT INTO context (household_id, kind, name, starts_on, ends_on, status, proposed_from, created_by_member_id)
-		VALUES ($1, 'trip', $2, $3, $4, 'proposed', 'dictation', $5) RETURNING id`,
-		c.HouseholdID, in.Place, starts, ends, c.MemberID).Scan(&cid); err != nil {
+	// contexts.Create proposes it (and asks in the inbox); the key makes a resend propose nothing new.
+	me := c.MemberID
+	key := fmt.Sprintf("dictation:%d", id)
+	cid, _, err := contexts.Create(ctx, tx, c.HouseholdID, contexts.New{Kind: "trip", Name: in.Place, StartsOn: starts, EndsOn: ends,
+		ProposedFrom: "dictation", MemberIDs: []int64{me}, Places: []string{in.Place}, ProposalKey: key, CreatedBy: &me})
+	if err != nil {
 		return Response{}, err
 	}
-	if _, err := tx.Exec(ctx, `INSERT INTO context_member (context_id, member_id) VALUES ($1, $2)`, cid, c.MemberID); err != nil {
-		return Response{}, err
+	if cid == 0 {
+		if err := tx.QueryRow(ctx, `SELECT id FROM context WHERE household_id = $1 AND proposal_key = $2`, c.HouseholdID, key).Scan(&cid); err != nil {
+			return Response{}, err
+		}
 	}
 	if _, err := tx.Exec(ctx, `UPDATE dictation SET context_id = $2 WHERE id = $1`, id, cid); err != nil {
 		return Response{}, err

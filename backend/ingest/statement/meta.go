@@ -253,3 +253,102 @@ func parseCount(s string) (int64, bool) {
 	}
 	return n, seen
 }
+
+// Dues are what a card statement asks to be paid: by when, the minimum and the total. Any may be
+// missing.
+type Dues struct {
+	DueDate    *time.Time
+	MinimumDue *int64 // paise
+	TotalDue   *int64 // paise
+}
+
+var (
+	dueDateLabelRe  = regexp.MustCompile(`(?i)\b(?:payment\s+)?due\s+(?:date|by)\b`)
+	minDueLabelRe   = regexp.MustCompile(`(?i)\bmin(?:imum|\.)?\s*(?:amount\s+|amt\.?\s+|payment\s+)?(?:due|payable)\b`)
+	totalDueLabelRe = regexp.MustCompile(`(?i)\btotal\s+(?:amount\s+|amt\.?\s+)?(?:due|dues|payable)\b`)
+	// What may sit between a label and its value on one line: separators, then a currency.
+	dueGapRe    = regexp.MustCompile(`^[^A-Za-z0-9₹]{0,8}(?:(?i:rs\.?|inr|₹)\s*)?`)
+	dueAmountRe = regexp.MustCompile(`^[0-9][0-9,]*(?:\.[0-9]{1,2})?`)
+)
+
+// extractDues reads a card statement's payment due date, minimum due and total due: written as
+// "Payment Due Date : 05/06/2026" on one line (any separator, or the file's delimiter, between label
+// and value), or as a label row with the values in the same positions on the next non-empty row.
+func extractDues(lines []string, delim string) Dues {
+	var d Dues
+	setDate := func(s string) {
+		if d.DueDate != nil {
+			return
+		}
+		if loc := periodDateRe.FindStringIndex(s); loc != nil && loc[0] == 0 {
+			if t, ok := parseDate(s[:loc[1]]); ok {
+				d.DueDate = &t
+			}
+		}
+	}
+	setAmount := func(slot **int64, s string) {
+		if *slot != nil {
+			return
+		}
+		if m := dueAmountRe.FindString(s); m != "" {
+			if v, _, ok := ParseAmount(m); ok && v >= 0 {
+				*slot = &v
+			}
+		}
+	}
+	value := func(s string) string { return s[len(dueGapRe.FindString(s)):] }
+	after := func(re *regexp.Regexp, line string) (string, bool) {
+		loc := re.FindStringIndex(line)
+		if loc == nil {
+			return "", false
+		}
+		return value(line[loc[1]:]), true
+	}
+	for i, line := range lines {
+		// One line: label, then value.
+		if rest, ok := after(dueDateLabelRe, line); ok {
+			setDate(rest)
+		}
+		if rest, ok := after(minDueLabelRe, line); ok {
+			setAmount(&d.MinimumDue, rest)
+		}
+		if rest, ok := after(totalDueLabelRe, line); ok {
+			setAmount(&d.TotalDue, rest)
+		}
+		// A label row: the values sit in the same positions on the next non-empty row.
+		labels := segments(line, delim)
+		has := false
+		for _, l := range labels {
+			if dueDateLabelRe.MatchString(l) || minDueLabelRe.MatchString(l) || totalDueLabelRe.MatchString(l) {
+				has = true
+				break
+			}
+		}
+		if !has || len(labels) < 2 {
+			continue
+		}
+		j := i + 1
+		for j < len(lines) && strings.TrimSpace(lines[j]) == "" {
+			j++
+		}
+		if j >= len(lines) {
+			continue
+		}
+		values := segments(lines[j], delim)
+		if len(values) != len(labels) {
+			continue
+		}
+		for k, l := range labels {
+			v := value(strings.TrimSpace(values[k]))
+			switch {
+			case dueDateLabelRe.MatchString(l):
+				setDate(v)
+			case minDueLabelRe.MatchString(l):
+				setAmount(&d.MinimumDue, v)
+			case totalDueLabelRe.MatchString(l):
+				setAmount(&d.TotalDue, v)
+			}
+		}
+	}
+	return d
+}

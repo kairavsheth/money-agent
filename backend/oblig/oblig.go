@@ -88,3 +88,11 @@ func Cancel(ctx context.Context, q db.Q, hh, id int64) error {
 		WHERE household_id = $1 AND id = $2 AND status IN ('open','escalated')`, hh, id)
 	return err
 }
+
+// Inbox kinds obligations escalate to (migration 007).
+const (
+	KindCardBillDue       = "card_bill_due"          // 5 and 1 days before, overdue, only the minimum paid
+	KindSubscriptionAlert = "subscription_alert"     // missed charge, price change
+	KindRefundOverdue     = "refund_overdue"         // with a drafted follow-up email and dispute steps
+	KindReimbursement     = "reimbursement_followup" // weekly once due
+)

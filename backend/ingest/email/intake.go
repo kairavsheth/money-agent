@@ -35,6 +35,7 @@ import (
 	"github.com/kairavsheth/money-agent/backend/inbox"
 	"github.com/kairavsheth/money-agent/backend/ingest"
 	"github.com/kairavsheth/money-agent/backend/ingest/statement"
+	"github.com/kairavsheth/money-agent/backend/oblig"
 	"github.com/kairavsheth/money-agent/backend/secrets"
 	"github.com/kairavsheth/money-agent/backend/storage"
 )
@@ -476,6 +477,15 @@ func (in *Intake) process(ctx context.Context, a attachment, hint string, opt Op
 	}
 	if err := in.setStatus(ctx, a, "imported", detail, regID, &res.ImportID); err != nil {
 		return err
+	}
+	// A card statement's bill (and payments of the last one); the obligations tick retries a failure.
+	if !res.AlreadyDone {
+		if err := db.InTx(ctx, in.Sys, func(tx pgx.Tx) error {
+			_, err := oblig.AfterStatement(ctx, tx, a.household, time.Now())
+			return err
+		}); err != nil {
+			return err
+		}
 	}
 	// Anything the member was asked about this attachment is now settled.
 	_, err = in.Sys.Exec(ctx, `UPDATE inbox_item SET status = 'resolved', resolved_at = now()

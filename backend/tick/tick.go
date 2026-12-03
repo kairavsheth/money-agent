@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"time"
 
@@ -16,18 +17,23 @@ import (
 	"github.com/kairavsheth/money-agent/backend/attrib"
 	"github.com/kairavsheth/money-agent/backend/backup"
 	"github.com/kairavsheth/money-agent/backend/bills"
+	"github.com/kairavsheth/money-agent/backend/booking"
 	"github.com/kairavsheth/money-agent/backend/books"
 	"github.com/kairavsheth/money-agent/backend/capture"
+	"github.com/kairavsheth/money-agent/backend/contexts"
 	"github.com/kairavsheth/money-agent/backend/db"
 	"github.com/kairavsheth/money-agent/backend/deadlines"
 	"github.com/kairavsheth/money-agent/backend/floats"
 	"github.com/kairavsheth/money-agent/backend/gate"
 	"github.com/kairavsheth/money-agent/backend/ingest/email"
+	"github.com/kairavsheth/money-agent/backend/invest"
 	"github.com/kairavsheth/money-agent/backend/ledger"
+	"github.com/kairavsheth/money-agent/backend/oblig"
 	"github.com/kairavsheth/money-agent/backend/parsers"
 	"github.com/kairavsheth/money-agent/backend/settle"
 	"github.com/kairavsheth/money-agent/backend/splitwise"
 	"github.com/kairavsheth/money-agent/backend/storage"
+	"github.com/kairavsheth/money-agent/backend/taxplan"
 )
 
 var IST = time.FixedZone("IST", 5*3600+1800)
@@ -42,11 +48,18 @@ const (
 	KindDigest    = "evening_digest"
 	KindLadder    = "autonomy_ladder"
 	KindParse     = "parse_fallback"
+	KindTax       = "tax_reminders"
+	KindPrices    = "amfi_prices"
+	taxAtIST      = "09:30"
+	pricesAtIST   = "23:30"
 	KindPeople    = "people"
 	KindSWMatch   = "splitwise_match"
+	KindOblig     = "obligations"
+	KindContexts  = "contexts"
 	// KindFamily: cash floats running low, household bills (due / missed / dearer) and the family
 	// deadline calendar.
 	KindFamily    = "family_reminders"
+	bookingBatch  = 50
 	digestAtIST   = "21:00"
 	ladderAtIST   = "02:00"
 	pollEvery     = 15 * time.Minute
@@ -67,12 +80,16 @@ type Runner struct {
 	BackupKey []byte // nil: backups are reported as not configured
 	Splitwise func(c splitwise.Connection) (*splitwise.Client, error)
 	LLM       parsers.LLM   // nil: unparsed events wait for templates only
+	Bookings  booking.LLM   // nil: booking emails are read by the templates only
 	Email     *email.Intake // nil: no email intake job
 	Now       func() time.Time
 	Budget    time.Duration
 	// Shadows runs the model router's queued shadow calls until the deadline (router.RunShadows).
 	// Nil: no shadow job is scheduled.
 	Shadows func(ctx context.Context, deadline time.Time) (any, error)
+	// AMFIURL is where fund NAVs are fetched from each night (invest.AMFIURL); empty: no price job.
+	AMFIURL    string
+	HTTPClient *http.Client
 }
 
 // JobResult is one job's outcome in the /tick response.
@@ -124,10 +141,18 @@ func (r *Runner) ensureJobs(ctx context.Context) error {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO job (kind, household_id, scope)
+			SELECT $1, h.id, '' FROM household h ON CONFLICT DO NOTHING`, KindOblig); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO job (kind, household_id, scope)
+			SELECT $1, h.id, '' FROM household h ON CONFLICT DO NOTHING`, KindContexts); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO job (kind, household_id, scope)
 			SELECT $1, h.id, '' FROM household h ON CONFLICT DO NOTHING`, KindFamily); err != nil {
 			return err
 		}
-		for _, k := range []string{KindDigest, KindLadder} {
+		for _, k := range []string{KindDigest, KindLadder, KindTax} {
 			if _, err := tx.Exec(ctx, `INSERT INTO job (kind, household_id, scope, next_run_at)
 				SELECT $1, h.id, '', $2 FROM household h ON CONFLICT DO NOTHING`, k, r.next(k, r.now())); err != nil {
 				return err
@@ -141,8 +166,8 @@ func (r *Runner) ensureJobs(ctx context.Context) error {
 			SELECT DISTINCT $1, c.household_id, '' FROM splitwise_connection c ON CONFLICT DO NOTHING`, KindSWMatch); err != nil {
 			return err
 		}
-		for _, kind := range []string{KindBackup, KindEmail, KindShadow} {
-			if (kind == KindEmail && r.Email == nil) || (kind == KindShadow && r.Shadows == nil) {
+		for _, kind := range []string{KindBackup, KindEmail, KindShadow, KindPrices} {
+			if (kind == KindEmail && r.Email == nil) || (kind == KindShadow && r.Shadows == nil) || (kind == KindPrices && r.AMFIURL == "") {
 				continue
 			}
 			if _, err := tx.Exec(ctx, `INSERT INTO job (kind, household_id, scope) SELECT $1, NULL, ''
@@ -182,6 +207,10 @@ func (r *Runner) next(kind string, t time.Time) time.Time {
 		return nextDaily(t, digestAtIST)
 	case KindLadder:
 		return nextDaily(t, ladderAtIST)
+	case KindTax:
+		return nextDaily(t, taxAtIST)
+	case KindPrices:
+		return nextDaily(t, pricesAtIST)
 	default:
 		return t.Add(pollEvery)
 	}
@@ -259,6 +288,20 @@ func (r *Runner) runOne(ctx context.Context, c *claimed) (any, error) {
 			return
 		})
 		return map[string]any{"sync": res, "mismatches": len(mm)}, err
+
+	case KindContexts:
+		// Bookings first (a model may be called: outside any transaction), then proposals, tags and
+		// budget alerts.
+		bk, err := booking.Process(ctx, r.Sys, *c.hh, r.Bookings, bookingBatch)
+		if err != nil {
+			return map[string]any{"bookings": bk}, err
+		}
+		var res contexts.RunResult
+		err = db.InTx(ctx, r.Sys, func(tx pgx.Tx) (err error) {
+			res, err = contexts.Run(ctx, tx, *c.hh, r.now())
+			return
+		})
+		return map[string]any{"bookings": bk, "contexts": res}, err
 
 	case KindSWMatch:
 		var res splitwise.MatchResult
@@ -356,6 +399,15 @@ func (r *Runner) runOne(ctx context.Context, c *claimed) (any, error) {
 		})
 		return map[string]any{"transfers_paired": paired, "entries_attributed": attributed, "settle_ups": suggested}, err
 
+	case KindOblig:
+		// Subscriptions detected, entries matched, card bills opened, then escalations.
+		var res oblig.RunResult
+		err := db.InTx(ctx, r.Sys, func(tx pgx.Tx) (err error) {
+			res, err = oblig.Run(ctx, tx, *c.hh, r.now())
+			return
+		})
+		return res, err
+
 	case KindFamily:
 		var low int
 		var b bills.Result
@@ -382,6 +434,30 @@ func (r *Runner) runOne(ctx context.Context, c *claimed) (any, error) {
 			return
 		})
 		return map[string]any{"ladder": did}, err
+
+	case KindTax:
+		var res *taxplan.RemindResult
+		err := db.InTx(ctx, r.Sys, func(tx pgx.Tx) (err error) {
+			res, err = taxplan.Remind(ctx, tx, *c.hh, r.now())
+			return
+		})
+		return res, err
+
+	case KindPrices:
+		client := r.HTTPClient
+		if client == nil {
+			client = &http.Client{Timeout: time.Minute}
+		}
+		data, err := invest.FetchAMFI(ctx, client, r.AMFIURL)
+		if err != nil {
+			return nil, err
+		}
+		var n int
+		err = db.InTx(ctx, r.Sys, func(tx pgx.Tx) (err error) {
+			n, err = invest.RecordAMFI(ctx, tx, data)
+			return
+		})
+		return map[string]any{"prices": n}, err
 
 	case KindBackup:
 		if r.BackupKey == nil {

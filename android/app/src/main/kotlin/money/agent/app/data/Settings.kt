@@ -7,6 +7,8 @@ import kotlinx.coroutines.flow.StateFlow
 import money.agent.core.QuietHours
 import money.agent.core.api.ApiJson
 import money.agent.core.api.Categories
+import money.agent.core.api.Members
+import money.agent.core.templates.ServedTemplates
 import java.time.LocalTime
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -68,6 +70,41 @@ class Settings @Inject constructor(@ApplicationContext context: Context) {
     var categories: Categories?
         get() = prefs.getString("categories", null)?.let { runCatching { ApiJson.decodeFromString(Categories.serializer(), it) }.getOrNull() }
         set(v) { prefs.edit().putString("categories", v?.let { ApiJson.encodeToString(Categories.serializer(), it) }).apply() }
+
+    /**
+     * Questions this phone has already asked, as "proposal:kind" (a proposal can be asked twice:
+     * "who made this?" to the manager, then the details to the spender); newest last, bounded.
+     */
+    @Synchronized
+    fun markProposalNudged(id: Long, kind: String?) {
+        val key = "$id:${kind ?: "details"}"
+        val keys = nudgedProposals().toMutableList()
+        if (key in keys) return
+        keys += key
+        prefs.edit().putString("nudged_questions", keys.takeLast(500).joinToString(",")).apply()
+    }
+
+    fun wasProposalNudged(id: Long, kind: String?): Boolean = "$id:${kind ?: "details"}" in nudgedProposals()
+
+    private fun nudgedProposals(): List<String> =
+        prefs.getString("nudged_questions", "").orEmpty().split(',').filter { it.isNotEmpty() }
+
+    /** GET /templates, refreshed daily. */
+    var servedTemplates: ServedTemplates?
+        get() = prefs.getString("served_templates", null)?.let { runCatching { ApiJson.decodeFromString(ServedTemplates.serializer(), it) }.getOrNull() }
+        set(v) { prefs.edit().putString("served_templates", v?.let { ApiJson.encodeToString(ServedTemplates.serializer(), it) }).apply() }
+
+    /** GET /members, for "who made this?" and for naming people in balances. */
+    var members: Members?
+        get() = prefs.getString("members", null)?.let { runCatching { ApiJson.decodeFromString(Members.serializer(), it) }.getOrNull() }
+        set(v) {
+            prefs.edit()
+                .putString("members", v?.let { ApiJson.encodeToString(Members.serializer(), it) })
+                .putLong("members_at", System.currentTimeMillis())
+                .apply()
+        }
+
+    val membersFetchedMillis: Long get() = prefs.getLong("members_at", 0)
 
     var lastSyncMillis: Long
         get() = prefs.getLong("last_sync", 0)

@@ -3,7 +3,7 @@
 // about spending, or a context ("in Goa till Sunday").
 //
 // Deterministic first: Parse reads the common English and Hinglish shapes. Only when it is unsure
-// does the router's dictation_intent task (Qwen3, then Haiku) read the transcript, and a model's
+// does the router's dictation_intent task read the transcript, and a model's
 // reading always comes back to the phone to confirm. Amounts are read from the transcript in code;
 // a model only copies the words that say the amount.
 package dictation

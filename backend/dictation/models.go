@@ -13,9 +13,9 @@ import (
 // Models is the model side of dictation. Nil means deterministic only: audio can't be transcribed
 // and an unsure reading goes back to the phone as it is.
 type Models interface {
-	// Transcribe turns audio into text (dictation_transcribe: Whisper).
+	// Transcribe turns audio into text (router task dictation_transcribe).
 	Transcribe(ctx context.Context, hh, dictationID int64, audio []byte, mime string) (string, error)
-	// Intent reads a transcript the parser is unsure of (dictation_intent: Qwen3, then Haiku).
+	// Intent reads a transcript the parser is unsure of (router task dictation_intent).
 	Intent(ctx context.Context, hh, dictationID int64, transcript string, now time.Time) (*Intent, error)
 	// Label records the member's confirmed (or edited) reading of a model's answer.
 	Label(ctx context.Context, hh, dictationID int64, transcript string, in Intent, edited bool, member int64) error
