@@ -74,6 +74,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /templates", s.system(s.templates))
 	mux.HandleFunc("POST /heartbeat", s.system(s.heartbeat))
 	mux.HandleFunc("POST /devices/fcm", s.system(s.fcmToken))
+	mux.HandleFunc("GET /contacts", s.system(s.listContacts))
+	mux.HandleFunc("POST /contacts", s.system(s.linkContacts))
 	mux.HandleFunc("POST /tick", s.tick)
 	mux.HandleFunc("POST /ingest/email", s.ingestEmail)
 	mux.HandleFunc("POST /email/attachments/{id}/import", s.importAttachment)

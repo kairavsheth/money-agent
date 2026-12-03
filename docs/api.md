@@ -132,3 +132,47 @@ optional) retries it. Answer `200 {"id", "file_name", "status", "import": {...},
 `status` is `imported`, `locked`, `unmatched` or `unreadable`. Choosing an account whose number differs
 from the statement's is `400` and changes nothing. Only the member the email was sent to may answer;
 anyone else gets `404`.
+
+## Contacts
+
+Phones link only the contacts the member picks, and never send a phone number: `phone_sha256` is the
+lowercase hex SHA-256 of the number (64 characters; anything else is `400`). Contacts are per member;
+nobody else in the household sees them.
+
+`POST /contacts`, 1 to 500 contacts:
+
+```json
+{"contacts": [{"name": "Priya Shah", "phone_sha256": "3f1c...e9", "vpas": ["priya.s@okhdfc"], "splitwise_user_id": 200}]}
+```
+
+Keyed by `phone_sha256`: sending a contact again renames it, sets the Splitwise user if given and adds
+UPI IDs (nothing is removed). UPI IDs sent here are confirmed. One the server learned from a payment
+(below) keeps its `learned_from` and becomes confirmed when the phone sends it. Answer
+`200 {"contacts": [...]}` with the contacts as stored, in the order sent.
+
+`GET /contacts`: the member's contacts by name, confirmed UPI IDs first:
+
+```json
+{"contacts": [{"id": 4, "name": "Priya Shah", "phone_sha256": "3f1c...e9", "splitwise_user_id": 200,
+  "vpas": [{"vpa": "priya.s@okhdfc", "learned_from": "manual", "confirmed": true},
+           {"vpa": "9800000001@ybl", "learned_from": "sms", "confirmed": false}]}]}
+```
+
+`learned_from` is `manual` (sent by the phone), `sms` or `notification` (learned from a confirmed UPI
+debit to someone with the same name as exactly one of the member's contacts; unconfirmed until the
+member sends it back), or `splitwise`. The app shows unconfirmed IDs for the member to accept before
+paying to them.
+
+Pay and settle links are built on the phone as
+`upi://pay?pa=<vpa>&pn=<name>&am=<rupees.paise>&cu=INR&tn=<note>` (values percent-encoded, spaces as
+`%20`; no `am` when the payer should type the amount). The backend's `upi.Link` builds the same string
+for links it sends.
+
+## Splitwise matching (inbox)
+
+Splitwise items the member paid, and settle-ups they paid or received, are matched to the bank or card
+entry that moved the money. One no entry explains three days after its date shows in `GET /inbox` as
+kind `splitwise_unmatched`, titled like "₹3,400 Dinner on Splitwise has no matching payment", with
+`payload` `{splitwise_link_id, splitwise_expense_id, amount_paise, date, description, payment,
+candidates: [{entry_id, date, amount_paise, narration, score}]}` (up to five near misses). It resolves
+on its own when a match is found later; dismissing it is how the member says it is explained.
