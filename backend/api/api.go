@@ -20,10 +20,12 @@ import (
 
 	"github.com/kairavsheth/money-agent/backend/auth"
 	"github.com/kairavsheth/money-agent/backend/db"
+	"github.com/kairavsheth/money-agent/backend/dictation"
 	"github.com/kairavsheth/money-agent/backend/household"
 	"github.com/kairavsheth/money-agent/backend/ingest"
 	"github.com/kairavsheth/money-agent/backend/ingest/email"
 	"github.com/kairavsheth/money-agent/backend/ingest/statement"
+	"github.com/kairavsheth/money-agent/backend/oblig"
 	"github.com/kairavsheth/money-agent/backend/secrets"
 	"github.com/kairavsheth/money-agent/backend/tick"
 )
@@ -43,8 +45,10 @@ type Server struct {
 	Email *email.Intake
 	// EmailSecret is the secret the Worker signs requests with (EMAIL_INGEST_SECRET).
 	EmailSecret []byte
-	Now         func() time.Time
-	Log         *slog.Logger
+	// Dictation reads what members say (POST /dictation); nil: deterministic only, no audio kept.
+	Dictation *dictation.Service
+	Now       func() time.Time
+	Log       *slog.Logger
 }
 
 func (s *Server) now() time.Time {
@@ -81,6 +85,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /ingest/email", s.ingestEmail)
 	mux.HandleFunc("POST /email/attachments/{id}/import", s.importAttachment)
 	s.investRoutes(mux)
+	s.obligationRoutes(mux)
+	s.contextRoutes(mux)
+	s.familyRoutes(mux)
 	return mux
 }
 
@@ -301,6 +308,13 @@ func (s *Server) importStatement(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.fail(w, err)
 		return
+	}
+	// A card statement's bill (and payments of the last one); the obligations tick retries a failure.
+	if err := db.InTx(ctx, s.Sys, func(tx pgx.Tx) error {
+		_, err := oblig.AfterStatement(ctx, tx, c.HouseholdID, s.now())
+		return err
+	}); err != nil && s.Log != nil {
+		s.Log.Error("card bill after statement import", "err", err)
 	}
 	writeJSON(w, 201, res)
 }

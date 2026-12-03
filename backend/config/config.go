@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/kairavsheth/money-agent/backend/backup"
+	"github.com/kairavsheth/money-agent/backend/booking"
 	"github.com/kairavsheth/money-agent/backend/books"
 	"github.com/kairavsheth/money-agent/backend/db"
 	"github.com/kairavsheth/money-agent/backend/ingest/email"
@@ -71,7 +72,8 @@ func Runner(e Env, sys, app *pgxpool.Pool, log *slog.Logger) *tick.Runner {
 		r.Shadows = func(ctx context.Context, deadline time.Time) (any, error) {
 			return rt.RunShadows(ctx, 50, deadline)
 		}
-		r.LLM = &router.SMSParser{R: rt} // unparsed messages: sms_parse (Qwen3, then Haiku)
+		r.LLM = &router.SMSParser{R: rt}       // unparsed messages: sms_parse (Qwen3, then Haiku)
+		r.Bookings = &booking.RouterLLM{R: rt} // booking emails the templates can't read: email_extract
 	}
 	if EmailSecret() != nil {
 		skey, err := SecretsKey()

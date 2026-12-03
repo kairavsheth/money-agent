@@ -346,9 +346,20 @@ func ImportStatement(ctx context.Context, q db.Q, req ImportRequest) (ImportResu
 	if err != nil {
 		return res, err
 	}
+	// A card statement's dues open a card bill obligation (oblig.CardBills); the total due falls back
+	// to the closing balance (what the card is owed).
+	var dues statement.Dues
+	if kind == "card" {
+		dues = st.Dues
+		if dues.TotalDue == nil && closing != nil && *closing >= 0 {
+			dues.TotalDue = closing
+		}
+	}
 	_, err = q.Exec(ctx, `INSERT INTO statement_import (id, household_id, registry_id, raw_event_id, profile, period_from, period_to,
-		rows_total, rows_new, imported_by_member_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
-		id, req.HouseholdID, req.RegistryID, fileEvent, "auto:"+st.Layout, res.PeriodFrom, res.PeriodTo, res.RowsTotal, res.RowsNew, req.MemberID)
+		rows_total, rows_new, imported_by_member_id, due_date, minimum_due_paise, total_due_paise)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+		id, req.HouseholdID, req.RegistryID, fileEvent, "auto:"+st.Layout, res.PeriodFrom, res.PeriodTo, res.RowsTotal, res.RowsNew, req.MemberID,
+		dues.DueDate, dues.MinimumDue, dues.TotalDue)
 	res.ImportID = id
 	return res, err
 }

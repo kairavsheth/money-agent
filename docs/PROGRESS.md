@@ -339,3 +339,140 @@ Exit check: at least 60% auto-posted with under 2% edited.
   'confirmed'`); the borderline LLM step from the spec.
 - Learning UPI IDs from Splitwise friends (`learned_from = 'splitwise'`).
 - Matching for non-INR Splitwise items (still an `unsupported_currency` inbox item).
+
+## P4 Context (in progress)
+
+Exit check: one real trip tagged at least 90% correctly; no refund missed.
+
+### Obligations engine
+
+Built (`backend/oblig`, migration 007, tick job `obligations`, `GET/POST /obligations`,
+`POST /obligations/{id}/close|cancel`; see docs/api.md):
+
+- Matching (`oblig.Match`): the matcher JSON (`direction`, `registry_id`, `counterparty_words`,
+  `merchant_key`, `reference`, `amount_tolerance_pct`, `open_ended`, `window_days`, `recurrence`, `mode`,
+  `minimum_paise`) is scored with backend/match (amount, date window, text). A link needs the
+  obligation's clear best (`match.Pick`) to also be the entry's clear best among all open obligations;
+  ambiguity stays open for a person. Text evidence is required whenever the matcher has any; without it
+  only an exact amount on the named account counts. One entry settles at most one obligation (unique
+  index on `obligation_match.entry_id`). Refunds and reimbursements close on the matching credit (late
+  ones too); subscriptions record each charge and roll to the next period; settlements are left to
+  settle-ups.
+- Refunds from messages: `oblig.Detect` (keywords and patterns, table-tested on synthetic SMS) runs on
+  every captured SMS or notification, parsed or not. A failed or declined payment opens a refund only
+  when money left the account (or a refund is promised): due in 7 calendar days. "Refund initiated" /
+  "will be refunded": 7 working days (Mon-Fri, no holiday calendar). A second message about the same
+  refund (same reference, or same amount and merchant) extends the existing one; the same raw event
+  never opens two. "Has been credited/reversed" opens nothing (the credit closes the refund).
+- Card bills: the statement parser now reads Payment Due Date, Minimum Amount Due and Total Due (one
+  line or label row + value row; table-tested); the import stores them on `statement_import`. After a
+  statement import (API upload and email intake) and on each tick, `oblig.AfterStatement` settles open
+  bills with payments into the card (credit postings, household transfers included; partial payments
+  add up) and opens the new bill for the card's manager, superseding an older open bill of that card.
+  Inbox `card_bill_due` at 5 and 1 days before, "overdue" (escalated) after, and "paid only the minimum"
+  when payments reach the minimum but not the total.
+- Subscriptions: from the ledger (same merchant key, else narration words; ≥3 charges a month or a year
+  apart; each within 10% of the latest; still running) and from mandate / AutoPay / standing-instruction
+  messages. `subscription_alert` for a charge missing 5 days after its date (the obligation rolls on) and
+  for a price change over 2% (the new price is kept).
+- Escalation: refunds past due → escalated + `refund_overdue` with a drafted follow-up email (subject,
+  body naming merchant, amount, date, reference) and dispute steps (merchant, bank dispute/chargeback,
+  UPI complaint, grievance officer, RBI Ombudsman); reimbursements → `reimbursement_followup` every ISO
+  week once due.
+- Every inbox item and obligation carries a dedupe key; the tick job is idempotent (tests re-run it).
+
+Not yet:
+
+- Return pickups opening refunds; email bodies are not run through `Detect` (booking cancellations
+  open refunds through `backend/booking`, below).
+- The borderline band (LLM proposes, member confirms): ambiguous matches simply stay open.
+- Trial-ending alerts; return-window reminders before expiry; partial refunds.
+- The redactor turns `dd-mm-yyyy` dates and 8+ digit references in message text into `XX1234`, so a
+  mandate's numeric next-debit date is lost (a date written `05 Dec 2026` survives) and a refund's
+  reference only comes through when the phone's template parsed it.
+- A merchant refund credited to a card counts toward that card's bill once no refund obligation claims
+  it (refunds are matched first).
+
+### Contexts, trips and bookings
+
+Built:
+
+- `backend/booking`: booking emails (email intake's `alert` and `other` emails; intake currently stores every
+  non-statement email as `alert`) are read once each by the `contexts` tick job (`booking_email_check` marks
+  them). Deterministic templates first: labelled fields of the common confirmation shapes for flights,
+  trains, buses and hotels (reference, provider = the sender's display name, dates, origin/destination or the
+  hotel's city, amount, cancellation terms), read from the redacted text (so a 10-digit train PNR is its last
+  4). 12 synthetic confirmations (3 per kind), 4 cancellations and negatives in `extract_test.go`. Only when
+  no template reads it and the email is `other` or talks about a reservation, the `email_extract` task reads
+  it (`booking.RouterLLM`); every value is x-literal, the router enforces the task's confidence floor, and the
+  amount is re-checked against the text in code. No router: templates only.
+- Bookings are one per (kind, reference). A cancellation marks the booking cancelled and opens a refund
+  obligation via `oblig.Open` (dedupe `refund:booking:<id>`; expected = refund stated, else booking amount;
+  due = date stated, else "within N (working) days", else 7 days; matcher `{direction: credit,
+  counterparty_words, amount_paise}`). A cancellation for a booking never seen creates it, cancelled.
+- `backend/contexts`: proposals from bookings (overlapping bookings merged into one trip; home = where the
+  first journey starts, excluded from places; a lone one-way journey is open-ended), from new Splitwise
+  groups (by `splitwise_link.group_id`; first item within 30 days; groups aren't stored by sync, so the name
+  is "Splitwise group N"), and from spending in another city (home = most frequent city of the member's
+  captured debits over 60 days; ≥2 consecutive days elsewhere). A booking or group over an existing trip's
+  dates joins it. Each proposal opens a `context_proposed` inbox item; confirm/reject via the API; a rejected
+  proposal is never proposed again (`context.proposal_key`).
+- Tagging (job `contexts`, every 15 minutes, and on confirm): members' debits in the window, tagged by the
+  agent when the Splitwise item they paid is in the context's group, the phone's place city is one of the
+  context's places, or the narration/payee names one; skipped when the phone was elsewhere; otherwise one
+  batched `context_question` per (context, member) with up to 10 entries. Member tags (`set_by user`) and
+  "not part of this" (`txn_context_excluded`) are never changed by the agent. Household transfers,
+  reversed entries and other members' accounts are never tagged. Synthetic trip test: 9 of 10 trip spends
+  tagged, the tenth asked, no home spend tagged.
+- Capture: `context_id` on `POST /events`, kept only for an active context of the household; the entry is
+  tagged when posted (`capture.Place`).
+- Budget burn on `GET /contexts/{id}` (member-visible spend, %, days left, "70% spent, 3 days left") and
+  `context_budget` inbox items at 80% and 100% (once each).
+- Closing a reimbursable context opens a reimbursement obligation for everything tagged (`reimb:context:<id>`).
+- API: `GET/POST /contexts`, `GET/PATCH /contexts/{id}`, `POST /contexts/{id}/confirm|reject|close`,
+  `POST/DELETE /contexts/{id}/tag`, `GET /bookings` (docs/api.md). Migration `008_contexts.sql`.
+
+Not yet:
+
+- City names are compared as written: a booking to "Goa" and a phone place in "Panaji" don't match; places
+  with a real city need the phone's place clusters to carry the same name, or the member edits `places`.
+- Calendar and dictation proposals; auto-closing a trip after it ends; un-proposing a trip whose bookings are
+  all cancelled; a refund matched to a credit (the obligation matcher is another thread's).
+- Spend counts every tagged entry's amount (a refund tagged by a member is not netted).
+- The P4 exit check (one real trip tagged ≥90% correctly) needs a real trip.
+
+### Dictation, cash floats, bills and the family calendar
+
+Built (migration 009, packages `backend/dictation`, `backend/floats`, `backend/bills`,
+`backend/deadlines`, routes in `backend/api/family.go`, tick job `family_reminders`; see docs/api.md):
+
+- Dictation: `POST /dictation` (transcript or audio), `GET /dictation/{id}`,
+  `POST /dictation/{id}/confirm`. Deterministic English/Hinglish parser (38 table cases plus an
+  amounts table: digits, `1,250.50`, `2k`, `1.5 lakh`, English and Hindi number words; relative and
+  named dates in IST), then the router task `dictation_intent` only when the parser can't read it
+  (literal-copy schema; amounts and dates converted in code). A model reading or a low-confidence
+  parse always comes back as `needs_confirm`. Outcomes: expense proposal through `capture.Propose`
+  (channel `dictation`, raw event source `dictation`; an SMS for the same spend later dedupes
+  against it), linking an existing SMS proposal when no source was said, float, refund obligation
+  (`oblig.Open`), inbox reminder, question answered deterministically from what the member may see,
+  proposed trip context (`contexts.Create`). Confirmed readings are written as router labels.
+- Cash floats: `Assets:Cash:Float:<holder>`, funding from the giver's wallet or an account they use,
+  top-ups, draw-down by dictated cash spends, `float_low` (<10% left or negative), close by return
+  or write-off (note required).
+- Household bills: CRUD with creator/payer/admin rights (RLS); `bill_due` 3 days before, payment
+  matching with backend/match (text must name the bill), `bill_missed`, give-up after 15 days,
+  `bill_jump` above 20%.
+- Family deadlines: CRUD with creator/responsible/admin rights; 30/7/1-day `deadline_due`, a later
+  stage resolving the earlier, roll-forward of recurring events, one-offs marked done.
+- Tests: parser tables, DB tests per package (draw-down and close, bill nudge → missed → paid late
+  and dearer → paid early → give-up, deadline stages and roll-forward), and `TestFamilyAPI` for
+  access control over the HTTP routes.
+
+Not yet:
+
+- Posting a dictated split to Splitwise (the split is recorded as `spent_for: shared` with the
+  names; the Splitwise draft is not created).
+- On-device speech recognition fallback and the phone's confirm-card UI.
+- Bill payments matched only on the payer's own accounts; a bill paid by someone else stays missed.
+- A monthly deadline on the 31st drifts to the clamped day after a short month.
+- Not tried on real audio or real bills.

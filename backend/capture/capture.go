@@ -25,10 +25,12 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/kairavsheth/money-agent/backend/attrib"
+	"github.com/kairavsheth/money-agent/backend/contexts"
 	"github.com/kairavsheth/money-agent/backend/db"
 	"github.com/kairavsheth/money-agent/backend/gate"
 	"github.com/kairavsheth/money-agent/backend/inbox"
 	"github.com/kairavsheth/money-agent/backend/ingest"
+	"github.com/kairavsheth/money-agent/backend/oblig"
 )
 
 var IST = time.FixedZone("IST", 5*3600+1800)
@@ -54,6 +56,9 @@ type Event struct {
 	Parsed       *Parsed   `json:"parsed"`
 	ReceivedAt   time.Time `json:"received_at"`
 	PlaceID      *int64    `json:"place_id,omitempty"`
+	// ContextID is the active context (trip) the phone had on; ignored unless it is an active
+	// context of the member's household.
+	ContextID *int64 `json:"context_id,omitempty"`
 }
 
 type Result struct {
@@ -136,6 +141,17 @@ func ingestOne(ctx context.Context, q db.Q, c Caller, ev Event) (Result, error) 
 	if err != nil {
 		return res, err
 	}
+	// A failed payment, an initiated refund or a mandate opens an obligation (parsed or not).
+	msg := oblig.Message{HouseholdID: c.HouseholdID, MemberID: c.MemberID, RawEventID: evID, Text: text, ReceivedAt: ev.ReceivedAt}
+	if p := ev.Parsed; p != nil {
+		msg.AmountPaise, msg.Counterparty, msg.VPA, msg.Reference = p.AmountPaise, p.Counterparty, p.VPA, p.Reference
+		if msg.RegistryID, _, err = findRegistry(ctx, q, c.HouseholdID, ev.Sender, *p); err != nil {
+			return res, err
+		}
+	}
+	if _, _, err := oblig.FromMessage(ctx, q, msg); err != nil {
+		return res, fmt.Errorf("obligation: %w", err)
+	}
 	if ev.Parsed == nil {
 		// Kept for the server's templates and then the LLM fallback (parsers.Fallback).
 		if _, err := q.Exec(ctx, `INSERT INTO parse_attempt (raw_event_id, household_id, member_id, device_id)
@@ -147,6 +163,15 @@ func ingestOne(ctx context.Context, q db.Q, c Caller, ev Event) (Result, error) 
 	}
 	src := Source{RawEventID: evID, Sender: ev.Sender, ReceivedAt: ev.ReceivedAt, PlaceID: ev.PlaceID,
 		DeviceID: &c.DeviceID, DocKind: docKind(*ev.Parsed), Channel: ev.Source}
+	if ev.ContextID != nil {
+		ok, err := contexts.ActiveForCapture(ctx, q, c.HouseholdID, *ev.ContextID)
+		if err != nil {
+			return res, err
+		}
+		if ok {
+			src.ContextID = ev.ContextID
+		}
+	}
 	if id, err := strconv.ParseInt(ev.Parsed.Template, 10, 64); err == nil {
 		var active bool
 		if err := q.QueryRow(ctx, `SELECT status = 'active' FROM parser_template WHERE id = $1`, id).Scan(&active); err == nil && active {
@@ -164,14 +189,21 @@ type Source struct {
 	Sender     string
 	ReceivedAt time.Time
 	PlaceID    *int64
+	ContextID  *int64 // an active context the phone named (tagged when the entry is posted)
 	DeviceID   *int64
 	DocKind    string // bank_txn | card_txn | upi: the gate may hold a kind to stricter terms
 	// ParserID is the active template that read the text; DraftedTemplateID the candidate an LLM
 	// parse drafted. The member's answer counts for or against that template.
 	ParserID, DraftedTemplateID *int64
-	// Channel is how it arrived (sms | notification | email): a payment app's notification names
-	// the phone, so the member, that paid.
+	// Channel is how it arrived (sms | notification | email | dictation): a payment app's
+	// notification names the phone, so the member, that paid; so does the member's own dictation.
 	Channel string
+	// RegistryID names the paying account when the source already knows it (a dictated cash spend
+	// from a float or wallet); otherwise the account is found from the parsed last 4 digits or VPA.
+	RegistryID *int64
+	// SpentFor is what the member said the money was for (member | family | shared), taken as an
+	// answer when the spender is the member who said it.
+	SpentFor string
 }
 
 // DocKind is the parser_template kind of a parsed transaction.
@@ -205,8 +237,15 @@ func Propose(ctx context.Context, q db.Q, c Caller, src Source, p Parsed, confid
 		occurred = *p.OccurredAt
 	}
 
-	regID, accID, err := findRegistry(ctx, q, c.HouseholdID, src.Sender, p)
-	if err != nil {
+	var regID, accID *int64
+	var err error
+	if src.RegistryID != nil {
+		regID = src.RegistryID
+		if err := q.QueryRow(ctx, `SELECT account_id FROM account_registry WHERE id = $1 AND household_id = $2`,
+			*regID, c.HouseholdID).Scan(&accID); err != nil {
+			return res, fmt.Errorf("registry account %d: %w", *regID, err)
+		}
+	} else if regID, accID, err = findRegistry(ctx, q, c.HouseholdID, src.Sender, p); err != nil {
 		return res, err
 	}
 	if regID == nil && p.AccountLast4 != "" {
@@ -265,12 +304,12 @@ func Propose(ctx context.Context, q db.Q, c Caller, src Source, p Parsed, confid
 	var pid int64
 	err = q.QueryRow(ctx, `INSERT INTO txn_proposal (household_id, member_id, raw_event_id, dedupe_key, occurred_on, occurred_at,
 		amount_paise, direction, counterparty, merchant_key, suggested_account_id, confidence, registry_id, reference, device_id, place_id,
-		parser_id, drafted_template_id)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$16,$12,$13,$14,$15,$17,$18)
+		parser_id, drafted_template_id, context_id)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$16,$12,$13,$14,$15,$17,$18,$19)
 		ON CONFLICT (household_id, dedupe_key) DO NOTHING RETURNING id`,
 		c.HouseholdID, c.MemberID, evID, key, occurred.In(IST).Format("2006-01-02"), occurred, p.AmountPaise, p.Direction,
 		cpArg, mkArg, suggested, regID, refArg, src.DeviceID, src.PlaceID, confidence,
-		src.ParserID, src.DraftedTemplateID).Scan(&pid)
+		src.ParserID, src.DraftedTemplateID, src.ContextID).Scan(&pid)
 	if errors.Is(err, pgx.ErrNoRows) {
 		res.Status = "duplicate"
 		q.QueryRow(ctx, `SELECT id FROM txn_proposal WHERE household_id = $1 AND dedupe_key = $2`, c.HouseholdID, key).Scan(&res.ProposalID)
@@ -306,6 +345,14 @@ func Propose(ctx context.Context, q db.Q, c Caller, src Source, p Parsed, confid
 		f, err := attrib.Infer(ctx, q, c.HouseholdID, acct, attrib.Signals{PhoneMember: c.MemberID, Channel: src.Channel, MerchantKey: merchant})
 		if err != nil {
 			return res, err
+		}
+		if src.SpentFor != "" && f.SpentBy != nil && *f.SpentBy == c.MemberID {
+			f.SpentFor, f.SpentForMember = src.SpentFor, nil
+			if src.SpentFor == "member" {
+				m := c.MemberID
+				f.SpentForMember = &m
+			}
+			f.Inferred["spent_for"] = attrib.Asked
 		}
 		if err := saveFacts(ctx, q, pid, f); err != nil {
 			return res, err
