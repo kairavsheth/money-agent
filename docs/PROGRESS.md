@@ -392,3 +392,51 @@ Not yet:
   reference only comes through when the phone's template parsed it.
 - A merchant refund credited to a card counts toward that card's bill once no refund obligation claims
   it (refunds are matched first).
+
+### Contexts, trips and bookings
+
+Built:
+
+- `backend/booking`: booking emails (email intake's `alert` and `other` emails; intake currently stores every
+  non-statement email as `alert`) are read once each by the `contexts` tick job (`booking_email_check` marks
+  them). Deterministic templates first: labelled fields of the common confirmation shapes for flights,
+  trains, buses and hotels (reference, provider = the sender's display name, dates, origin/destination or the
+  hotel's city, amount, cancellation terms), read from the redacted text (so a 10-digit train PNR is its last
+  4). 12 synthetic confirmations (3 per kind), 4 cancellations and negatives in `extract_test.go`. Only when
+  no template reads it and the email is `other` or talks about a reservation, the `email_extract` task reads
+  it (`booking.RouterLLM`); every value is x-literal, the router enforces the task's confidence floor, and the
+  amount is re-checked against the text in code. No router: templates only.
+- Bookings are one per (kind, reference). A cancellation marks the booking cancelled and opens a refund
+  obligation via `oblig.Open` (dedupe `refund:booking:<id>`; expected = refund stated, else booking amount;
+  due = date stated, else "within N (working) days", else 7 days; matcher `{direction: credit,
+  counterparty_words, amount_paise}`). A cancellation for a booking never seen creates it, cancelled.
+- `backend/contexts`: proposals from bookings (overlapping bookings merged into one trip; home = where the
+  first journey starts, excluded from places; a lone one-way journey is open-ended), from new Splitwise
+  groups (by `splitwise_link.group_id`; first item within 30 days; groups aren't stored by sync, so the name
+  is "Splitwise group N"), and from spending in another city (home = most frequent city of the member's
+  captured debits over 60 days; ≥2 consecutive days elsewhere). A booking or group over an existing trip's
+  dates joins it. Each proposal opens a `context_proposed` inbox item; confirm/reject via the API; a rejected
+  proposal is never proposed again (`context.proposal_key`).
+- Tagging (job `contexts`, every 15 minutes, and on confirm): members' debits in the window, tagged by the
+  agent when the Splitwise item they paid is in the context's group, the phone's place city is one of the
+  context's places, or the narration/payee names one; skipped when the phone was elsewhere; otherwise one
+  batched `context_question` per (context, member) with up to 10 entries. Member tags (`set_by user`) and
+  "not part of this" (`txn_context_excluded`) are never changed by the agent. Household transfers,
+  reversed entries and other members' accounts are never tagged. Synthetic trip test: 9 of 10 trip spends
+  tagged, the tenth asked, no home spend tagged.
+- Capture: `context_id` on `POST /events`, kept only for an active context of the household; the entry is
+  tagged when posted (`capture.Place`).
+- Budget burn on `GET /contexts/{id}` (member-visible spend, %, days left, "70% spent, 3 days left") and
+  `context_budget` inbox items at 80% and 100% (once each).
+- Closing a reimbursable context opens a reimbursement obligation for everything tagged (`reimb:context:<id>`).
+- API: `GET/POST /contexts`, `GET/PATCH /contexts/{id}`, `POST /contexts/{id}/confirm|reject|close`,
+  `POST/DELETE /contexts/{id}/tag`, `GET /bookings` (docs/api.md). Migration `008_contexts.sql`.
+
+Not yet:
+
+- City names are compared as written: a booking to "Goa" and a phone place in "Panaji" don't match; places
+  with a real city need the phone's place clusters to carry the same name, or the member edits `places`.
+- Calendar and dictation proposals; auto-closing a trip after it ends; un-proposing a trip whose bookings are
+  all cancelled; a refund matched to a credit (the obligation matcher is another thread's).
+- Spend counts every tagged entry's amount (a refund tagged by a member is not netted).
+- The P4 exit check (one real trip tagged ≥90% correctly) needs a real trip.

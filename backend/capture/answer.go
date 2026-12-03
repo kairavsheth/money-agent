@@ -13,6 +13,7 @@ import (
 
 	"github.com/kairavsheth/money-agent/backend/attrib"
 	"github.com/kairavsheth/money-agent/backend/contacts"
+	"github.com/kairavsheth/money-agent/backend/contexts"
 	"github.com/kairavsheth/money-agent/backend/db"
 	"github.com/kairavsheth/money-agent/backend/ledger"
 	"github.com/kairavsheth/money-agent/backend/splitwise"
@@ -236,8 +237,11 @@ func Place(ctx context.Context, q db.Q, pr proposalRow, catID int64, createdBy, 
 			}
 		}
 	}
-	_, err := q.Exec(ctx, `UPDATE txn_proposal SET category_account_id = $2, entry_id = $3 WHERE id = $1`, pr.id, catID, *entryID)
-	return entryID, err
+	if _, err := q.Exec(ctx, `UPDATE txn_proposal SET category_account_id = $2, entry_id = $3 WHERE id = $1`, pr.id, catID, *entryID); err != nil {
+		return nil, err
+	}
+	// The phone named the active context (trip) it was in: the posted entry belongs to it.
+	return entryID, contexts.TagFromProposal(ctx, q, pr.id, *entryID)
 }
 
 // Remember updates merchant memory: a confirmation counts toward auto-posting; a change is an

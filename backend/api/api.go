@@ -83,6 +83,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /email/attachments/{id}/import", s.importAttachment)
 	s.investRoutes(mux)
 	s.obligationRoutes(mux)
+	s.contextRoutes(mux)
 	return mux
 }
 
