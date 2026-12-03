@@ -70,6 +70,7 @@ func Runner(e Env, sys, app *pgxpool.Pool, log *slog.Logger) *tick.Runner {
 		r.Shadows = func(ctx context.Context, deadline time.Time) (any, error) {
 			return rt.RunShadows(ctx, 50, deadline)
 		}
+		r.LLM = &router.SMSParser{R: rt} // unparsed messages: sms_parse (Qwen3, then Haiku)
 	}
 	if EmailSecret() != nil {
 		skey, err := SecretsKey()

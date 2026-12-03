@@ -172,9 +172,14 @@ Exit check: at least 60% auto-posted with under 2% edited.
   (Brier). 5% shadow calls run from `/tick`; promotion after 200 examples at or above the floor
   (automatic for context/text, owner approval for money), demotion below the floor. Workers AI and
   Anthropic clients, enabled by their keys; tests use fake providers.
+- SMS fallback through the router: `router.SMSParser` implements `parsers.LLM` on the `sms_parse` task
+  (Qwen3, then Haiku), wired into `/tick` when a provider key is set. Values come back as printed and are
+  literal-checked; the amount becomes paise in code. `router.SMSLabel` builds the label for `Record`.
 
 ### Model router: not yet
 
+- Calling `Record` when a member confirms or edits a model-parsed proposal (the answers flow), so models
+  are scored on real confirmations.
 - Live smoke test of both providers once keys exist: Workers AI's `response_format` json_schema on
   Qwen3 and gpt-oss, and Claude structured outputs, are tested only against canned responses.
 - Tool-use (multi-turn) calls for the agent loop; `Run` is single-shot structured output.
