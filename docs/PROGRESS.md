@@ -241,6 +241,11 @@ Exit check: at least 60% auto-posted with under 2% edited.
   schedule with sections from the cited rate rules, dividends by advance-tax period, TDS, STT and the
   open items that may change it, stored as an `itr_summary` run. A daily `/tick` job opens the
   reminders; `GET /tax/harvest`, `GET /tax/advance-tax`, `POST /tax/filing-pack`, `POST /invest/prices`.
+- Migration 033 and the exit check: a broker's realised P&L report (`backend/invest/pnlreport`, found
+  by column names, any broker, every sheet and section) compared sale by sale with the computed
+  disposals (`taxplan.ReconcileBroker`). Each difference either matches a known difference in method
+  to the paisa, or opens a `broker_pnl_mismatch` inbox item (usually a missing or extra contract
+  note). `POST /tax/broker-pnl`, moneyctl `broker-pnl`.
 
 ### Not yet / unverified
 
@@ -255,6 +260,9 @@ Exit check: at least 60% auto-posted with under 2% edited.
 - Equity share prices are entered by hand (`set-price`). The nightly AMFI NAV fetch is off until Kairav
   approves amfiindia.com as a network destination; it runs only when `AMFI_NAV_URL` is set
   (`https://www.amfiindia.com/spages/NAVAll.txt`). Until then fund prices come from CAS statements.
+- The P5 exit check (last FY matching the broker's P&L) is built and tested on synthetic reports
+  only; it needs a run on Kairav's real report for last year. Report layouts are recognised by
+  column names from memory of Zerodha / Groww style downloads, not checked on real files.
 - Not built: the AIS / 26AS cross-check, the family portfolio view, and a books-check cross-check of
   realised gains.
 

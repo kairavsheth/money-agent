@@ -27,6 +27,7 @@ import (
 	"github.com/kairavsheth/money-agent/backend/invest"
 	"github.com/kairavsheth/money-agent/backend/invest/cas"
 	"github.com/kairavsheth/money-agent/backend/invest/contractnote"
+	"github.com/kairavsheth/money-agent/backend/invest/pnlreport"
 	"github.com/kairavsheth/money-agent/backend/ledger"
 	"github.com/kairavsheth/money-agent/backend/migrate"
 	"github.com/kairavsheth/money-agent/backend/rules"
@@ -68,6 +69,7 @@ const usage = `moneyctl <command> [flags]
   harvest-plan -member ID [-date D]          gains that can be taken tax-free, and losses that cut tax
   advance-tax -member ID [-date D]           next instalment and the tax on gains realised so far
   filing-pack -member ID -fy 2025-26 [-csv FILE]
+  broker-pnl -member ID [-account ID] -fy 2025-26 -file REPORT
                                              the year-end pack (stored as a tax run)
   add-email-route -member ID -address ADDR   mail sent to ADDR (via the Email Worker) belongs to this member
   check-assertions -household ID             open "missing transaction" items for balance gaps
@@ -515,6 +517,30 @@ func run(ctx context.Context, cmd string, fs *flag.FlagSet, args []string) error
 			}
 			out(p)
 			return nil
+		})
+
+	case "broker-pnl":
+		member := fs.Int64("member", 0, "")
+		account := fs.Int64("account", 0, "demat account (registry id); 0 compares all the owner's sales")
+		fy := fs.String("fy", "", "financial year, e.g. 2025-26")
+		file := fs.String("file", "", "the broker's realised P&L report (csv, xlsx or xls)")
+		fs.Parse(args)
+		data, err := os.ReadFile(*file)
+		if err != nil {
+			return err
+		}
+		rep, err := pnlreport.Parse(*file, data)
+		if err != nil {
+			return err
+		}
+		hh, owner, _, _, err := investContext(ctx, sys, *member, *account, "", "", nil)
+		if err != nil {
+			return err
+		}
+		return db.InTx(ctx, sys, func(tx pgx.Tx) error {
+			r, err := taxplan.ReconcileBroker(ctx, tx, hh, owner, *account, *fy, rep)
+			out(r)
+			return err
 		})
 
 	case "add-email-route":
