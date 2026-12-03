@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/kairavsheth/money-agent/backend/auth"
 	"github.com/kairavsheth/money-agent/backend/db"
 	"github.com/kairavsheth/money-agent/backend/ledger"
 )
@@ -101,8 +102,14 @@ type Device struct {
 // RegisterDevice redeems an invite code and binds a phone's Ed25519 public key to one member.
 // It runs as the system: the phone has no identity yet.
 func RegisterDevice(ctx context.Context, tx pgx.Tx, code string, publicKey []byte, label string, fcmToken *string) (Device, error) {
-	if len(publicKey) != 32 {
-		return Device{}, fmt.Errorf("%w: public_key must be a 32-byte Ed25519 key", ErrInvalid)
+	return RegisterDeviceKey(ctx, tx, code, "ed25519", publicKey, label, fcmToken)
+}
+
+// RegisterDeviceKey is RegisterDevice for either key type: "ed25519" (32 raw bytes) or "p256" (the
+// 65-byte uncompressed point of an Android Keystore key).
+func RegisterDeviceKey(ctx context.Context, tx pgx.Tx, code, alg string, publicKey []byte, label string, fcmToken *string) (Device, error) {
+	if err := auth.CheckKey(alg, publicKey); err != nil {
+		return Device{}, fmt.Errorf("%w: %v", ErrInvalid, err)
 	}
 	var (
 		inviteID, hh int64
@@ -125,8 +132,8 @@ func RegisterDevice(ctx context.Context, tx pgx.Tx, code string, publicKey []byt
 		hh, *name, *role).Scan(&d.MemberID); err != nil {
 		return Device{}, err
 	}
-	if err := tx.QueryRow(ctx, `INSERT INTO member_device (household_id, member_id, label, public_key, fcm_token)
-		VALUES ($1, $2, $3, $4, $5) RETURNING id`, hh, d.MemberID, label, publicKey, fcmToken).Scan(&d.DeviceID); err != nil {
+	if err := tx.QueryRow(ctx, `INSERT INTO member_device (household_id, member_id, label, public_key, fcm_token, key_alg)
+		VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`, hh, d.MemberID, label, publicKey, fcmToken, alg).Scan(&d.DeviceID); err != nil {
 		return Device{}, err
 	}
 	_, err = tx.Exec(ctx, `UPDATE invite SET used_at = now(), used_by_device_id = $2 WHERE id = $1`, inviteID, d.DeviceID)

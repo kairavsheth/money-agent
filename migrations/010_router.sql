@@ -99,10 +99,27 @@ REVOKE ALL ON model_call, model_eval, labelled_example, model_shadow FROM money_
 
 -- Inbox items the router opens: an ask when every candidate failed on a money task (nothing is
 -- guessed), and a request to approve promoting a model on a money task.
-ALTER TABLE inbox_item DROP CONSTRAINT inbox_item_kind_check;
--- The list includes the gate's kinds from 004 (gate_disabled, gate_widened, digest), which runs first.
-ALTER TABLE inbox_item ADD CONSTRAINT inbox_item_kind_check CHECK (kind IN ('missing_transaction','books_mismatch',
-  'registry_prompt','splitwise_mismatch','unsupported_currency','sync_error','gate_disabled','gate_widened','digest',
-  'model_ask','model_promotion'));
+-- Appended to whatever the constraint allows by now, so other migrations' kinds are kept.
+DO $$
+DECLARE
+  def TEXT;
+  kinds TEXT[];
+BEGIN
+  SELECT pg_get_constraintdef(oid) INTO def FROM pg_constraint
+    WHERE conrelid = 'inbox_item'::regclass AND contype = 'c' AND pg_get_constraintdef(oid) LIKE '%kind%';
+  -- The definition lists kinds either quoted (ARRAY['a'::text, ...]) or as an array literal ('{a,b}').
+  IF def LIKE '%{%' THEN
+    kinds := string_to_array(substring(def from '\{([a-z_,]*)\}'), ',');
+  ELSE
+    SELECT array_agg(DISTINCT m[1]) INTO kinds FROM regexp_matches(def, '''([a-z_]+)''', 'g') AS m;
+  END IF;
+  kinds := kinds || ARRAY['model_ask','model_promotion'];
+  SELECT array_agg(DISTINCT k ORDER BY k) INTO kinds FROM unnest(kinds) AS k;
+  EXECUTE (SELECT 'ALTER TABLE inbox_item DROP CONSTRAINT ' || quote_ident(conname) FROM pg_constraint
+    WHERE conrelid = 'inbox_item'::regclass AND contype = 'c' AND pg_get_constraintdef(oid) LIKE '%kind%');
+  -- Written as an IN list so the definition keeps quoted kinds, which later migrations can read.
+  EXECUTE 'ALTER TABLE inbox_item ADD CONSTRAINT inbox_item_kind_check CHECK (kind IN ('
+    || (SELECT string_agg(quote_literal(k), ', ') FROM unnest(kinds) AS k) || '))';
+END $$;
 
 COMMIT;

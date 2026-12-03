@@ -15,7 +15,9 @@ import (
 
 	"github.com/kairavsheth/money-agent/backend/backup"
 	"github.com/kairavsheth/money-agent/backend/books"
+	"github.com/kairavsheth/money-agent/backend/capture"
 	"github.com/kairavsheth/money-agent/backend/db"
+	"github.com/kairavsheth/money-agent/backend/ingest/email"
 	"github.com/kairavsheth/money-agent/backend/ledger"
 	"github.com/kairavsheth/money-agent/backend/splitwise"
 	"github.com/kairavsheth/money-agent/backend/storage"
@@ -28,6 +30,8 @@ const (
 	KindBooks     = "books_check"
 	KindBackup    = "backup"
 	KindShadow    = "model_shadow"
+	KindEmail     = "email_intake"
+	KindHeartbeat = "heartbeat_watch"
 	pollEvery     = 15 * time.Minute
 	lease         = 10 * time.Minute
 	defaultBudget = 4 * time.Minute
@@ -44,6 +48,7 @@ type Runner struct {
 	SysDSN    string // for pg_dump
 	BackupKey []byte // nil: backups are reported as not configured
 	Splitwise func(c splitwise.Connection) (*splitwise.Client, error)
+	Email     *email.Intake // nil: no email intake job
 	Now       func() time.Time
 	Budget    time.Duration
 	// Shadows runs the model router's queued shadow calls until the deadline (router.RunShadows).
@@ -88,17 +93,23 @@ func (r *Runner) ensureJobs(ctx context.Context) error {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO job (kind, household_id, scope)
+			SELECT $1, h.id, '' FROM household h ON CONFLICT DO NOTHING`, KindHeartbeat); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO job (kind, household_id, scope)
 			SELECT $1, c.household_id, 'member:' || c.member_id FROM splitwise_connection c ON CONFLICT DO NOTHING`, KindSplitwise); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `INSERT INTO job (kind, household_id, scope) SELECT $1, NULL, ''
-			WHERE NOT EXISTS (SELECT 1 FROM job WHERE kind = $1)`, KindBackup)
-		if err != nil || r.Shadows == nil {
-			return err
+		for _, kind := range []string{KindBackup, KindEmail, KindShadow} {
+			if (kind == KindEmail && r.Email == nil) || (kind == KindShadow && r.Shadows == nil) {
+				continue
+			}
+			if _, err := tx.Exec(ctx, `INSERT INTO job (kind, household_id, scope) SELECT $1, NULL, ''
+				WHERE NOT EXISTS (SELECT 1 FROM job WHERE kind = $1)`, kind); err != nil {
+				return err
+			}
 		}
-		_, err = tx.Exec(ctx, `INSERT INTO job (kind, household_id, scope) SELECT $1, NULL, ''
-			WHERE NOT EXISTS (SELECT 1 FROM job WHERE kind = $1)`, KindShadow)
-		return err
+		return nil
 	})
 }
 
@@ -243,6 +254,31 @@ func (r *Runner) runOne(ctx context.Context, c *claimed) (any, error) {
 			}
 		}
 		return map[string]any{"missing_transactions": len(gaps), "books_checked": len(reps), "books_clean": ok}, err
+
+	case KindEmail:
+		if r.Email == nil {
+			return nil, fmt.Errorf("email intake is not configured")
+		}
+		// A quarter of the budget for parked mail, then up to half for statements waiting on docling
+		// or on member details.
+		budget := r.Budget
+		if budget == 0 {
+			budget = defaultBudget
+		}
+		drained, err := r.Email.DrainPending(ctx, time.Now().Add(budget/4))
+		if err != nil {
+			return map[string]any{"parked_received": drained}, err
+		}
+		done, err := r.Email.ProcessPending(ctx, time.Now().Add(budget/2))
+		return map[string]any{"parked_received": drained, "statements_retried": done}, err
+
+	case KindHeartbeat:
+		var n int
+		err := db.InTx(ctx, r.Sys, func(tx pgx.Tx) (err error) {
+			n, err = capture.CheckHeartbeats(ctx, tx, *c.hh, r.now())
+			return
+		})
+		return map[string]any{"quiet_phones": n}, err
 
 	case KindBackup:
 		if r.BackupKey == nil {

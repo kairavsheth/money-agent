@@ -118,6 +118,7 @@ type ImportResult struct {
 	Source       string     `json:"source,omitempty"` // for a PDF: "pdf-text" or "docling"
 	RowsTotal    int        `json:"rows_total"`
 	RowsNew      int        `json:"rows_new"`
+	RowsLinked   int        `json:"rows_linked"` // lines already posted from a captured SMS or notification
 	PeriodFrom   *time.Time `json:"period_from,omitempty"`
 	PeriodTo     *time.Time `json:"period_to,omitempty"`
 	Assertions   int        `json:"assertions"`
@@ -283,6 +284,15 @@ func ImportStatement(ctx context.Context, q db.Q, req ImportRequest) (ImportResu
 		if evID == 0 {
 			continue // already posted from an earlier statement
 		}
+		// A payment the phone captured and the member already posted: link the line, don't post it twice.
+		linked, err := linkCaptured(ctx, q, req, accID, r, evID)
+		if err != nil {
+			return res, fmt.Errorf("line %d: %w", r.Line, err)
+		}
+		if linked {
+			res.RowsLinked++
+			continue
+		}
 		counter := expAcc
 		if r.Paise > 0 {
 			counter = incAcc
@@ -291,9 +301,18 @@ func ImportStatement(ctx context.Context, q db.Q, req ImportRequest) (ImportResu
 		if narr == "" {
 			narr = "Statement line"
 		}
-		if _, err := ledger.Post(ctx, q, ledger.Entry{HouseholdID: req.HouseholdID, Date: r.Date, Narration: narr,
+		entryID, err := ledger.Post(ctx, q, ledger.Entry{HouseholdID: req.HouseholdID, Date: r.Date, Narration: narr,
 			RawEventID: &evID, CreatedBy: "system",
-			Postings: []ledger.Posting{{AccountID: accID, Paise: r.Paise}, {AccountID: counter, Paise: -r.Paise}}}); err != nil {
+			Postings: []ledger.Posting{{AccountID: accID, Paise: r.Paise}, {AccountID: counter, Paise: -r.Paise}}})
+		if err != nil {
+			return res, fmt.Errorf("line %d: %w", r.Line, err)
+		}
+		// A capture still waiting for its answer now categorises this entry when answered.
+		if _, err := q.Exec(ctx, `UPDATE txn_proposal SET entry_id = $1 WHERE id = (
+			SELECT id FROM txn_proposal WHERE household_id = $2 AND registry_id = $3 AND status = 'pending'
+			  AND entry_id IS NULL AND amount_paise = $4 AND direction = $5 AND occurred_on BETWEEN $6::date - 3 AND $6::date + 3
+			ORDER BY abs(occurred_on - $6::date), id LIMIT 1)`,
+			entryID, req.HouseholdID, req.RegistryID, abs(r.Paise), direction(r.Paise), r.Date); err != nil {
 			return res, fmt.Errorf("line %d: %w", r.Line, err)
 		}
 		res.RowsNew++
@@ -367,4 +386,38 @@ func assertBalance(ctx context.Context, q db.Q, hh, accID int64, asOf time.Time,
 	_, err := q.Exec(ctx, `INSERT INTO balance_assertion (household_id, account_id, as_of, balance_paise, source, raw_event_id)
 		VALUES ($1, $2, $3, $4, 'statement', $5) ON CONFLICT DO NOTHING`, hh, accID, asOf, paise, rawEvent)
 	return err
+}
+
+func direction(paise int64) string {
+	if paise < 0 {
+		return "debit"
+	}
+	return "credit"
+}
+
+// linkCaptured finds an entry the member already posted from a capture for this line: same account
+// and amount within three days, not yet claimed by another statement line, the reference deciding
+// between candidates. It records the line as confirming that entry.
+func linkCaptured(ctx context.Context, q db.Q, req ImportRequest, accID int64, r Row, evID int64) (bool, error) {
+	var entryID int64
+	err := q.QueryRow(ctx, `SELECT e.id FROM txn_proposal p
+		JOIN journal_entry e ON e.id = p.entry_id
+		JOIN posting po ON po.entry_id = e.id AND po.account_id = $3 AND po.amount_paise = $4
+		WHERE p.household_id = $1 AND p.registry_id = $2 AND p.status IN ('confirmed','edited','auto_posted')
+		  AND p.occurred_on BETWEEN $5::date - 3 AND $5::date + 3
+		  AND e.raw_event_id = p.raw_event_id
+		  AND NOT EXISTS (SELECT 1 FROM raw_event_entry x WHERE x.entry_id = e.id AND x.kind = 'statement_line')
+		ORDER BY (p.reference IS NOT NULL AND (upper($6) LIKE '%' || p.reference || '%' OR upper($7) = p.reference)) DESC,
+		  abs(p.occurred_on - $5::date), e.id
+		LIMIT 1`, req.HouseholdID, req.RegistryID, accID, r.Paise, r.Date,
+		strings.ToUpper(strings.ReplaceAll(r.Description, " ", "")), strings.ToUpper(r.Ref)).Scan(&entryID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	_, err = q.Exec(ctx, `INSERT INTO raw_event_entry (raw_event_id, entry_id, household_id, kind) VALUES ($1, $2, $3, 'statement_line')`,
+		evID, entryID, req.HouseholdID)
+	return err == nil, err
 }

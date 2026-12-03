@@ -15,6 +15,7 @@ import (
 	"github.com/kairavsheth/money-agent/backend/backup"
 	"github.com/kairavsheth/money-agent/backend/books"
 	"github.com/kairavsheth/money-agent/backend/db"
+	"github.com/kairavsheth/money-agent/backend/ingest/email"
 	"github.com/kairavsheth/money-agent/backend/ingest/statement"
 	"github.com/kairavsheth/money-agent/backend/router"
 	"github.com/kairavsheth/money-agent/backend/secrets"
@@ -70,6 +71,13 @@ func Runner(e Env, sys, app *pgxpool.Pool, log *slog.Logger) *tick.Runner {
 			return rt.RunShadows(ctx, 50, deadline)
 		}
 	}
+	if EmailSecret() != nil {
+		skey, err := SecretsKey()
+		if err != nil {
+			log.Error("SECRETS_KEY ignored", "err", err)
+		}
+		r.Email = Email(sys, app, r.Store, skey, log)
+	}
 	if k := os.Getenv("BACKUP_KEY"); k != "" {
 		key, err := backup.ParseKey(k)
 		if err != nil {
@@ -94,6 +102,24 @@ func SecretsKey() ([]byte, error) {
 // Router builds the model router from the environment (see router.FromEnv).
 func Router(sys *pgxpool.Pool, log *slog.Logger) (*router.Router, error) {
 	return router.FromEnv(os.Getenv, sys, log)
+}
+
+// EmailSecret reads EMAIL_INGEST_SECRET, which the Cloudflare Email Worker signs requests with.
+// Unset turns /ingest/email off.
+func EmailSecret() []byte {
+	if s := strings.TrimSpace(os.Getenv("EMAIL_INGEST_SECRET")); s != "" {
+		return []byte(s)
+	}
+	return nil
+}
+
+// Email builds the email intake. It shares the runner's store (R2, where the Worker parks mail).
+func Email(sys, app *pgxpool.Pool, store storage.Store, secretsKey []byte, log *slog.Logger) *email.Intake {
+	st, ok := store.(email.Store)
+	if !ok || app == nil {
+		return nil
+	}
+	return &email.Intake{Sys: sys, App: app, Store: st, SecretsKey: secretsKey, Docling: Docling(), Log: log}
 }
 
 // Docling reads DOCLING_URL (see statement.DoclingFromEnv).

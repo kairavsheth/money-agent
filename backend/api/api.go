@@ -22,6 +22,7 @@ import (
 	"github.com/kairavsheth/money-agent/backend/db"
 	"github.com/kairavsheth/money-agent/backend/household"
 	"github.com/kairavsheth/money-agent/backend/ingest"
+	"github.com/kairavsheth/money-agent/backend/ingest/email"
 	"github.com/kairavsheth/money-agent/backend/ingest/statement"
 	"github.com/kairavsheth/money-agent/backend/secrets"
 	"github.com/kairavsheth/money-agent/backend/tick"
@@ -38,8 +39,12 @@ type Server struct {
 	// the upload.
 	SecretsKey []byte
 	Docling    *statement.Docling // nil: no fallback for PDFs whose text layer misreads
-	Now        func() time.Time
-	Log        *slog.Logger
+	// Email takes mail from the Cloudflare Email Worker; nil turns /ingest/email off.
+	Email *email.Intake
+	// EmailSecret is the secret the Worker signs requests with (EMAIL_INGEST_SECRET).
+	EmailSecret []byte
+	Now         func() time.Time
+	Log         *slog.Logger
 }
 
 func (s *Server) now() time.Time {
@@ -62,7 +67,15 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /statements", s.importStatement)
 	mux.HandleFunc("GET /inbox", s.member(s.inbox))
 	mux.HandleFunc("GET /balances", s.member(s.balances))
+	mux.HandleFunc("POST /events", s.system(s.events))
+	mux.HandleFunc("POST /answers", s.system(s.answers))
+	mux.HandleFunc("GET /proposals", s.system(s.proposals))
+	mux.HandleFunc("GET /categories", s.system(s.categories))
+	mux.HandleFunc("POST /heartbeat", s.system(s.heartbeat))
+	mux.HandleFunc("POST /devices/fcm", s.system(s.fcmToken))
 	mux.HandleFunc("POST /tick", s.tick)
+	mux.HandleFunc("POST /ingest/email", s.ingestEmail)
+	mux.HandleFunc("POST /email/attachments/{id}/import", s.importAttachment)
 	return mux
 }
 
@@ -95,7 +108,11 @@ func (s *Server) fail(w http.ResponseWriter, err error) {
 		writeJSON(w, 400, map[string]string{"error": err.Error()})
 	case errors.Is(err, household.ErrConflict):
 		writeJSON(w, 409, map[string]string{"error": err.Error()})
-	case errors.Is(err, ingest.ErrNotVisible), errors.Is(err, pgx.ErrNoRows):
+	case errors.Is(err, email.ErrUnknownRecipient):
+		writeJSON(w, 422, map[string]string{"error": "unknown recipient"})
+	case errors.Is(err, email.ErrNotEmail):
+		writeJSON(w, 400, map[string]string{"error": err.Error()})
+	case errors.Is(err, ingest.ErrNotVisible), errors.Is(err, pgx.ErrNoRows), errors.Is(err, email.ErrNotFound):
 		writeJSON(w, 404, map[string]string{"error": "not found"})
 	default:
 		if s.Log != nil {
@@ -150,7 +167,8 @@ func pathID(r *http.Request) (int64, error) {
 func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		InviteCode string  `json:"invite_code"`
-		PublicKey  string  `json:"public_key"` // base64 Ed25519
+		PublicKey  string  `json:"public_key"` // base64: Ed25519 raw key, or P-256 uncompressed point
+		KeyAlg     string  `json:"key_alg"`    // "ed25519" (default) or "p256"
 		Label      string  `json:"label"`
 		FCMToken   *string `json:"fcm_token"`
 	}
@@ -158,14 +176,20 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
+	if req.KeyAlg == "" {
+		req.KeyAlg = "ed25519"
+	}
 	pub, err := base64.StdEncoding.DecodeString(req.PublicKey)
-	if err != nil || len(pub) != 32 {
-		s.fail(w, bad("public_key must be a base64 Ed25519 public key"))
+	if err == nil {
+		err = auth.CheckKey(req.KeyAlg, pub)
+	}
+	if err != nil {
+		s.fail(w, bad("public_key: "+err.Error()))
 		return
 	}
 	var d household.Device
 	err = db.InTx(r.Context(), s.Sys, func(tx pgx.Tx) (err error) {
-		d, err = household.RegisterDevice(r.Context(), tx, req.InviteCode, pub, req.Label, req.FCMToken)
+		d, err = household.RegisterDeviceKey(r.Context(), tx, req.InviteCode, req.KeyAlg, pub, req.Label, req.FCMToken)
 		return
 	})
 	if err != nil {
