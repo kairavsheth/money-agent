@@ -19,7 +19,7 @@ tasks:
     quality_floor: 0.98
     min_confidence: 0.8
     score_fields: [is_transaction, amount, direction, account_last4, reference]
-    candidates: [qwen3-30b-a3b, claude-haiku-5-5]
+    candidates: [qwen3-30b-a3b, claude-haiku-5-5, bedrock-claude-haiku-5-5]
 
   - id: category                  # after merchant memory and the nearest confirmed example
     needs: [json_schema]
@@ -29,7 +29,7 @@ tasks:
     quality_floor: 0.90
     min_confidence: 0.6
     score_fields: [category]
-    candidates: [qwen3-30b-a3b, claude-haiku-5-5]
+    candidates: [qwen3-30b-a3b, claude-haiku-5-5, bedrock-claude-haiku-5-5]
 
   - id: embed_text                # similar-merchant lookup and semantic search
     needs: [embeddings]
@@ -56,7 +56,7 @@ tasks:
     quality_floor: 0.95
     min_confidence: 0.75
     score_fields: [intent, amount, counterparty, date]
-    candidates: [qwen3-30b-a3b, claude-haiku-5-5]
+    candidates: [qwen3-30b-a3b, claude-haiku-5-5, bedrock-claude-haiku-5-5]
 
   - id: match_borderline          # Splitwise / refund / settlement pairs between thresholds
     needs: [json_schema]
@@ -66,7 +66,7 @@ tasks:
     quality_floor: 0.95
     min_confidence: 0.8
     score_fields: [match]
-    candidates: [claude-haiku-5-5]
+    candidates: [claude-haiku-5-5, bedrock-claude-haiku-5-5]
 
   - id: email_extract             # booking and bill emails the templates don't recognise
     needs: [json_schema, long_context]
@@ -75,7 +75,7 @@ tasks:
     max_tokens: 1200
     quality_floor: 0.95
     min_confidence: 0.75
-    candidates: [claude-haiku-5-5, claude-sonnet-5-5]
+    candidates: [claude-haiku-5-5, bedrock-claude-haiku-5-5, claude-sonnet-5-5, bedrock-claude-sonnet-5-5]
 
   - id: agent_daily               # daily agent pass and evening digest
     needs: [json_schema]
@@ -85,7 +85,7 @@ tasks:
     max_tokens: 2000
     quality_floor: 0.80
     shadow_rate: 0
-    candidates: [claude-haiku-5-5]
+    candidates: [claude-haiku-5-5, bedrock-claude-haiku-5-5]
 
   - id: chat
     needs: [json_schema]
@@ -95,7 +95,7 @@ tasks:
     max_tokens: 1500
     quality_floor: 0.80
     shadow_rate: 0
-    candidates: [claude-haiku-5-5, claude-sonnet-5-5]
+    candidates: [claude-haiku-5-5, bedrock-claude-haiku-5-5, claude-sonnet-5-5, bedrock-claude-sonnet-5-5]
 
   - id: chat_deep                 # "think harder" or multi-step questions
     needs: [json_schema, reasoning]
@@ -105,7 +105,7 @@ tasks:
     max_tokens: 4000
     quality_floor: 0.80
     shadow_rate: 0
-    candidates: [claude-sonnet-5-5]
+    candidates: [claude-sonnet-5-5, bedrock-claude-sonnet-5-5]
 
   - id: weekly_review
     needs: [json_schema, long_context]
@@ -115,10 +115,11 @@ tasks:
     max_tokens: 4000
     quality_floor: 0.80
     shadow_rate: 0
-    candidates: [claude-sonnet-5-5]
+    candidates: [claude-sonnet-5-5, bedrock-claude-sonnet-5-5]
 
   # Fixed assignments (AGENTS.md): tax-rule extraction is Sonnet; the independent check is a model
-  # from a different family. Neither steps up to another model nor is re-ranked.
+  # from a different family. Neither steps up to another model nor is re-ranked; the Bedrock entry
+  # is the same Sonnet from another provider, tried only when the Claude API one can't answer.
   - id: tax_rule_extract
     needs: [json_schema, long_context]
     risk: money
@@ -128,7 +129,7 @@ tasks:
     quality_floor: 0.99
     shadow_rate: 0
     fixed: true
-    candidates: [claude-sonnet-5-5]
+    candidates: [claude-sonnet-5-5, bedrock-claude-sonnet-5-5]
 
   - id: tax_rule_check
     needs: [json_schema, long_context]
@@ -150,7 +151,7 @@ tasks:
     quality_floor: 0.95
     shadow_rate: 0
     fixed: true
-    candidates: [claude-sonnet-5-5]
+    candidates: [claude-sonnet-5-5, bedrock-claude-sonnet-5-5]
 
   - id: tally_mapping             # P6 account-to-ledger proposals; the owner approves each line
     needs: [json_schema]
@@ -161,4 +162,4 @@ tasks:
     quality_floor: 0.95
     shadow_rate: 0
     fixed: true
-    candidates: [claude-sonnet-5-5]
+    candidates: [claude-sonnet-5-5, bedrock-claude-sonnet-5-5]

@@ -14,6 +14,8 @@ import (
 //
 //	ANTHROPIC_API_KEY                         Claude (Haiku, Sonnet)
 //	WORKERS_AI_ACCOUNT_ID, WORKERS_AI_TOKEN   Cloudflare Workers AI (Qwen3, embeddings, Whisper, gpt-oss)
+//	BEDROCK_API_KEY, or                       Amazon Bedrock (Claude Haiku, Sonnet); BEDROCK_REGION
+//	BEDROCK_ACCESS_KEY_ID + BEDROCK_SECRET_ACCESS_KEY (+ BEDROCK_SESSION_TOKEN)   defaults to ap-south-1
 func FromEnv(getenv func(string) string, sys *pgxpool.Pool, log *slog.Logger) (*Router, error) {
 	cfg, err := DefaultConfig()
 	if err != nil {
@@ -27,5 +29,26 @@ func FromEnv(getenv func(string) string, sys *pgxpool.Pool, log *slog.Logger) (*
 	if a, t := getenv("WORKERS_AI_ACCOUNT_ID"), getenv("WORKERS_AI_TOKEN"); a != "" && t != "" {
 		providers["workers_ai"] = &WorkersAI{AccountID: a, Token: t, BaseURL: getenv("WORKERS_AI_BASE_URL"), HTTP: hc}
 	}
+	if b := bedrockFromEnv(getenv, hc); b != nil {
+		providers["bedrock"] = b
+	}
 	return &Router{Cfg: cfg, Sys: sys, Providers: providers, Log: log}, nil
+}
+
+// bedrockFromEnv returns the Bedrock client, or nil when neither an API key nor a full access-key
+// pair is set. The variables are BEDROCK_-prefixed so they never mix with other AWS-SDK users.
+func bedrockFromEnv(getenv func(string) string, hc *http.Client) *Bedrock {
+	b := &Bedrock{
+		Region:          getenv("BEDROCK_REGION"),
+		APIKey:          getenv("BEDROCK_API_KEY"),
+		AccessKeyID:     getenv("BEDROCK_ACCESS_KEY_ID"),
+		SecretAccessKey: getenv("BEDROCK_SECRET_ACCESS_KEY"),
+		SessionToken:    getenv("BEDROCK_SESSION_TOKEN"),
+		BaseURL:         getenv("BEDROCK_BASE_URL"),
+		HTTP:            hc,
+	}
+	if b.APIKey == "" && (b.AccessKeyID == "" || b.SecretAccessKey == "") {
+		return nil
+	}
+	return b
 }
