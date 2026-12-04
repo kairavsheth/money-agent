@@ -82,6 +82,7 @@ func DetectSubscriptions(ctx context.Context, q db.Q, hh int64, now time.Time) (
 		  AND NOT EXISTS (SELECT 1 FROM journal_entry rv WHERE rv.reverses_id = e.id)
 		  AND NOT EXISTS (SELECT 1 FROM obligation_match m WHERE m.entry_id = e.id)
 		  AND NOT EXISTS (SELECT 1 FROM household_transfer x WHERE x.out_entry_id = e.id)
+		  AND NOT EXISTS (SELECT 1 FROM investment_settlement inv WHERE inv.entry_id = e.id)
 		ORDER BY e.entry_date, e.id`, hh, t.AddDate(-3, 0, 0))
 	if err != nil {
 		return 0, err

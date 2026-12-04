@@ -156,8 +156,8 @@ func TestContractNotesFIFOAndLateTrades(t *testing.T) {
 	if b["Expenses:Investments:Asha:STT"] != 1000+2250+600 {
 		t.Fatalf("STT %v", b)
 	}
-	// Clearing: what the three notes say is owed to and by the broker.
-	if b["Assets:Clearing:Brokers:Asha:Synthbroker"] != -103000+220750-61600 {
+	// The broker's funds account: what the three notes say is owed to and by the broker.
+	if b["Assets:Broker:Synth-Broker:ZZ1234:Funds"] != -103000+220750-61600 {
 		t.Fatalf("clearing %v", b)
 	}
 

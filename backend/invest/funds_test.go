@@ -1,0 +1,270 @@
+package invest_test
+
+import (
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/kairavsheth/money-agent/backend/db"
+	"github.com/kairavsheth/money-agent/backend/household"
+	"github.com/kairavsheth/money-agent/backend/invest"
+	"github.com/kairavsheth/money-agent/backend/invest/cas"
+	"github.com/kairavsheth/money-agent/backend/ledger"
+)
+
+// bankEntry posts one bank line against an uncategorised account: + money in, - money out.
+func (f *fixture) bankEntry(bank household.Account, day, narration string, paise int64) int64 {
+	f.t.Helper()
+	var id int64
+	f.must(db.InTx(f.ctx, f.d.Sys, func(tx pgx.Tx) error {
+		var acc int64
+		if err := tx.QueryRow(f.ctx, `SELECT account_id FROM account_registry WHERE id = $1`, bank.ID).Scan(&acc); err != nil {
+			return err
+		}
+		other, err := ledger.EnsureAccount(f.ctx, tx, f.hh, "Expenses:Uncategorised", "expense", nil)
+		if err != nil {
+			return err
+		}
+		id, err = ledger.Post(f.ctx, tx, ledger.Entry{HouseholdID: f.hh, Date: date(day), Narration: narration, CreatedBy: "system",
+			Postings: []ledger.Posting{{AccountID: acc, Paise: paise}, {AccountID: other, Paise: -paise}}})
+		return err
+	}))
+	return id
+}
+
+func (f *fixture) bank(last4 string) household.Account {
+	f.t.Helper()
+	var bank household.Account
+	f.must(db.AsMember(f.ctx, f.d.App, f.hh, f.asha, func(tx pgx.Tx) (err error) {
+		bank, err = household.CreateAccount(f.ctx, tx, f.hh, f.asha, household.Account{Kind: "bank", Institution: "Synthetic Bank", Last4: &last4})
+		return
+	}))
+	return bank
+}
+
+func (f *fixture) funds(on string) *invest.FundsResult {
+	f.t.Helper()
+	var r *invest.FundsResult
+	f.must(db.InTx(f.ctx, f.d.Sys, func(tx pgx.Tx) (err error) {
+		r, err = invest.ReconcileFunds(f.ctx, tx, f.hh, date(on).Add(6*time.Hour))
+		return
+	}))
+	return r
+}
+
+// mail stores an email as intake would (its redacted text and headers).
+func (f *fixture) mail(n int, from, subject, body, day string) {
+	f.t.Helper()
+	f.must(db.InTx(f.ctx, f.d.Sys, func(tx pgx.Tx) error {
+		id, err := db.NextID(f.ctx, tx, "raw_event")
+		if err != nil {
+			return err
+		}
+		sent := date(day).Add(10 * time.Hour)
+		if _, err := tx.Exec(f.ctx, `INSERT INTO raw_event (id, household_id, member_id, source, source_ref, received_at, sender,
+			body_redacted, content_sha256) VALUES ($1, $2, $3, 'email', $4, $5, $6, $7, $8)`,
+			id, f.hh, f.asha, fmt.Sprintf("msgid:test-%d", n), sent, from, subject+"\n\n"+body, fmt.Sprintf("%064d", n)); err != nil {
+			return err
+		}
+		_, err = tx.Exec(f.ctx, `INSERT INTO email_message (raw_event_id, household_id, member_id, envelope_from, envelope_to,
+			header_from, subject, sent_at, object_key, size_bytes, kind) VALUES ($1, $2, $3, 'x@example.invalid', 'asha@example.invalid',
+			$4, $5, $6, 'mail/raw/x', 1, 'alert')`, id, f.hh, f.asha, from, subject, sent)
+		return err
+	}))
+}
+
+func (f *fixture) title(kind string) []string {
+	f.t.Helper()
+	rows, err := f.d.Sys.Query(f.ctx, `SELECT title FROM inbox_item WHERE kind = $1 AND status = 'open' ORDER BY id`, kind)
+	f.must(err)
+	out, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	f.must(err)
+	return out
+}
+
+func TestBrokerFundsAccount(t *testing.T) {
+	f := setup(t)
+	bank := f.bank("2210")
+	// The client prefunds the account, trades on 2 and 10 Nov, and withdraws twice.
+	f.bankEntry(bank, "2026-11-01", "UPI/synthbroker.zz1234@axis/ADD FUNDS", -2000000)
+	f.importNotes("a.xml", note("CN-1", "2026-11-02", "buy", 10, 100000, 2000, 1000))
+	f.importNotes("b.xml", note("CN-2", "2026-11-02", "buy", 5, 100000, 2000, 500))
+	f.importNotes("c.xml", note("CN-3", "2026-11-10", "sell", 5, 120000, 2000, 600))
+	f.bankEntry(bank, "2026-11-03", "NEFT SOMEONE ELSE", -1505500)         // a day's notes' amount, not a broker
+	f.bankEntry(bank, "2026-11-12", "NEFT CR SYNTH BROKER LTD", 300000)    // a payout no email announced
+	f.bankEntry(bank, "2026-11-21", "NEFT CR N12345678 CLIENT AC", 500000) // announced below, names no broker
+	f.bankEntry(bank, "2026-11-21", "UPI GROCER", -500000)
+
+	// Notes post to the funds account, never the bank.
+	acct := "Assets:Broker:Synth-Broker:ZZ1234:Funds"
+	if n := f.scalar(`SELECT count(*) FROM broker_funds f JOIN account_registry r ON r.id = f.registry_id
+		JOIN account a ON a.id = r.account_id WHERE r.kind = 'wallet' AND a.name = $1 AND f.client_code = 'ZZ1234'`, acct); n != 1 {
+		t.Fatalf("funds account %d", n)
+	}
+	f.mail(1, "Synth Broker <payouts@synthbroker.example>", "Funds withdrawal processed",
+		"Dear Client (ZZ1234), your withdrawal of Rs. 5,000.00 has been transferred to your bank account XXXXXX2210 on 20-11-2026.", "2026-11-20")
+	f.mail(2, "Synth Broker <payouts@synthbroker.example>", "Funds withdrawal processed",
+		"Dear Client (ZZ1234), your withdrawal of Rs. 1,000.00 has been transferred to your bank account XXXXXX2210 on 24-11-2026.", "2026-11-24")
+	f.mail(3, "Synthetic Bank <alerts@syntheticbank.example>", "Account credited",
+		"Rs 5,000.00 credited to a/c XX2210 on 21-11-26 by NEFT from SYNTH BROKER LTD", "2026-11-21")
+	var st invest.PayoutStats
+	var err error
+	if st, err = invest.ReadPayoutEmails(f.ctx, f.d.Sys, f.hh, nil, date("2026-11-28"), 50); err != nil || st.Payouts != 2 || st.Checked != 3 {
+		t.Fatalf("payout emails %+v %v", st, err)
+	}
+
+	r := f.funds("2026-11-30")
+	// Pay-in by name, the announced credit by its email, the unannounced one by name.
+	if r.BrokerTransfers != 3 || r.PayoutsMatched != 1 || r.PayoutItems != 1 || r.BrokerTxnItems != 1 {
+		t.Fatalf("%+v", r)
+	}
+	b := f.balances()
+	if b[acct] != -1003000-502500+597400+2000000-300000-500000 {
+		t.Fatalf("funds balance %d", b[acct])
+	}
+	// Only the two lines that aren't the broker's are left as spending.
+	if b["Expenses:Uncategorised"] != 1505500+500000 {
+		t.Fatalf("uncategorised %d", b["Expenses:Uncategorised"])
+	}
+	if got := f.title("payout_unmatched"); len(got) != 1 || got[0] != "synth broker says it paid ₹1000.00 to the account ending 2210 on 24 Nov 2026; no such credit is in the bank entries" {
+		t.Fatalf("payout item %q", got)
+	}
+	if got := f.title("broker_txn_unmatched"); len(got) != 1 || got[0] != "₹3000.00 from Synth Broker (ZZ1234) reached the bank on 12 Nov 2026 with no payout email" {
+		t.Fatalf("broker item %q", got)
+	}
+	if r := f.funds("2026-12-01"); r.BrokerTransfers+r.PayoutsMatched+r.PayoutItems+r.BrokerTxnItems+r.Resolved != 0 {
+		t.Fatalf("again %+v", r)
+	}
+
+	// The late credit arrives: matched to its email, and the item resolves.
+	f.bankEntry(bank, "2026-11-26", "IMPS CR SYNTH BROKER", 100000)
+	if r := f.funds("2026-12-02"); r.PayoutsMatched != 1 || r.Resolved != 1 {
+		t.Fatalf("late %+v", r)
+	}
+
+	// Funds statements: one agrees with the books, one is ₹100 apart.
+	stmt := func(file, on string, closing int64) *invest.FundsStatementResult {
+		var res *invest.FundsStatementResult
+		reg := f.scalar(`SELECT registry_id FROM broker_funds`)
+		f.must(db.InTx(f.ctx, f.d.Sys, func(tx pgx.Tx) (err error) {
+			res, err = invest.ImportFundsStatement(f.ctx, tx, invest.FundsStatementRequest{HouseholdID: f.hh, ImporterID: f.asha,
+				FundsRegistryID: reg, FileName: file, Data: []byte(file), AsOf: date(on), ClosingPaise: closing})
+			return
+		}))
+		return res
+	}
+	if res := stmt("nov.pdf", "2026-11-30", 191900); res.Mismatch || res.BooksPaise != 191900 {
+		t.Fatalf("nov %+v", res)
+	}
+	if res := stmt("mid.pdf", "2026-11-15", 801900); !res.Mismatch || res.BooksPaise != 791900 {
+		t.Fatalf("mid %+v", res)
+	}
+	if got := f.title("funds_mismatch"); len(got) != 1 || got[0] != "Synth Broker (ZZ1234) says your funds were ₹8019.00 on 15 Nov 2026; the books say ₹7919.00, ₹100.00 apart" {
+		t.Fatalf("funds item %q", got)
+	}
+	// A missing ₹100 receipt from the broker that day explains it.
+	f.must(db.InTx(f.ctx, f.d.Sys, func(tx pgx.Tx) error {
+		acc := f.scalar(`SELECT id FROM account WHERE name = $1`, acct)
+		inc, err := ledger.EnsureAccount(f.ctx, tx, f.hh, "Income:Interest", "income", nil)
+		if err != nil {
+			return err
+		}
+		_, err = ledger.Post(f.ctx, tx, ledger.Entry{HouseholdID: f.hh, Date: date("2026-11-14"), Narration: "interest on funds",
+			CreatedBy: "system", Postings: []ledger.Posting{{AccountID: acc, Paise: 10000}, {AccountID: inc, Paise: -10000}}})
+		return err
+	}))
+	f.funds("2026-12-03")
+	if got := f.title("funds_mismatch"); len(got) != 1 {
+		// the November statement now disagrees by the same ₹100, the mid-month one agrees
+		t.Fatalf("after %q", got)
+	}
+	if n := f.scalar(`SELECT count(*) FROM inbox_item WHERE kind = 'funds_mismatch' AND status = 'resolved'`); n != 1 {
+		t.Fatalf("resolved %d", n)
+	}
+}
+
+func TestMutualFundsSettleWithTheBank(t *testing.T) {
+	f := setup(t)
+	bank := f.bank("2210")
+	f.bankEntry(bank, "2026-10-01", "OPENING SALARY", 10000000)
+	const fund = "INF000Z01011" // synthetic
+	day := func(s string) time.Time { return date(s) }
+	st := &cas.Statement{Kind: cas.KindCAMSDetailed, PeriodFrom: day("2026-11-01"), PeriodTo: day("2026-11-30"), PAN: "ABCDE1234F",
+		Folios: []cas.Folio{{AMC: "Synthetic Mutual Fund", FolioNo: "1234567/89", PAN: "ABCDE1234F", Schemes: []cas.Scheme{{
+			Name: "Synthetic Flexi Cap Fund - Direct Growth", ISIN: fund, RTA: "CAMS", Closing: 1500000, CloseDate: day("2026-11-30"),
+			Transactions: []cas.Txn{
+				{Date: day("2026-11-03"), Description: "Purchase-SIP", Kind: cas.KindPurchaseSIP, AmountPaise: 499975, Units: 1000000, NAV: 499975},
+				{Date: day("2026-11-03"), Description: "*** Stamp Duty ***", Kind: cas.KindStampDuty, AmountPaise: 25},
+				{Date: day("2026-11-10"), Description: "Purchase", Kind: cas.KindPurchase, AmountPaise: 1000000, Units: 1000000, NAV: 1000000},
+				{Date: day("2026-11-20"), Description: "Redemption", Kind: cas.KindRedemption, AmountPaise: -520000, Units: -500000, NAV: 1040000},
+			}}}}}}
+	f.must(db.InTx(f.ctx, f.d.Sys, func(tx pgx.Tx) error {
+		_, err := invest.ImportCAS(f.ctx, tx, invest.CASRequest{HouseholdID: f.hh, ImporterID: f.asha, OwnerID: f.asha,
+			OwnerPAN: "ABCDE1234F", FileName: "cas.pdf", Data: []byte("cas"), Statement: st})
+		return err
+	}))
+	if n := f.scalar(`SELECT count(*) FROM fund_settlement`); n != 3 {
+		t.Fatalf("settlements %d", n)
+	}
+	f.bankEntry(bank, "2026-11-04", "ACH D- BSE LIMITED SYNTHETIC MF SIP", -500000) // the SIP with its stamp duty
+	f.bankEntry(bank, "2026-11-11", "CAKE SHOP", -1000000)                          // same amount as the lump sum, not a fund
+	f.bankEntry(bank, "2026-11-22", "NEFT CR CAMS SYNTHETIC MUTUAL FUND REDEMPTION", 520000)
+	f.bankEntry(bank, "2026-11-22", "UPI/synthbroker@axis", 520000) // no broker account here: left alone
+
+	r := f.funds("2026-11-30")
+	if r.FundsMatched != 2 || r.MFItems != 1 || r.BrokerTransfers != 0 {
+		t.Fatalf("%+v", r)
+	}
+	if got := f.title("mf_settlement_unmatched"); len(got) != 1 ||
+		got[0] != "No bank entry for ₹10000.00 paid for the purchase in Synthetic Mutual Fund folio 1234567/89 on 10 Nov 2026" {
+		t.Fatalf("item %q", got)
+	}
+	b := f.balances()
+	if c := b["Assets:Clearing:Funds:Asha:Synthetic-Mutual-Fund"]; c != -1000000 {
+		t.Fatalf("fund clearing %d", c)
+	}
+	if n := f.scalar(`SELECT count(*) FROM broker_funds`); n != 0 {
+		t.Fatalf("mutual funds made a broker funds account")
+	}
+	// The lump sum's bank line arrives a day late and names the registrar.
+	f.bankEntry(bank, "2026-11-12", "NACH KFIN TECH SYNTHETIC", -1000000)
+	if r := f.funds("2026-12-01"); r.FundsMatched != 1 || r.Resolved != 1 {
+		t.Fatalf("late %+v", r)
+	}
+}
+func TestDematHoldings(t *testing.T) {
+	f := setup(t)
+	f.importNotes("a.xml", note("CN-1", "2026-11-02", "buy", 15, 100000, 2000, 1000))
+	f.importNotes("b.xml", note("CN-2", "2026-11-10", "sell", 5, 120000, 2000, 600))
+	hold := func(file, on string, hs ...invest.DematHolding) *invest.DematHoldingsResult {
+		t.Helper()
+		var r *invest.DematHoldingsResult
+		f.must(db.InTx(f.ctx, f.d.Sys, func(tx pgx.Tx) (err error) {
+			r, err = invest.ImportDematHoldings(f.ctx, tx, invest.DematHoldingsRequest{HouseholdID: f.hh, ImporterID: f.asha,
+				RegistryID: f.demat.ID, FileName: file, Data: []byte(file), AsOf: date(on), DPName: "SYNTH BROKER LIMITED", Holdings: hs})
+			return
+		}))
+		return r
+	}
+	// 10 units agree; a security with no trades here is a mismatch.
+	r := hold("nov.pdf", "2026-11-30", invest.DematHolding{ISIN: isin, Name: "SYNTHETIC CO LTD", Qty: "10"},
+		invest.DematHolding{ISIN: "INE000Z01025", Name: "OTHER CO LTD", Qty: "7"})
+	if r.Holdings != 2 || r.Mismatches != 1 {
+		t.Fatalf("%+v", r)
+	}
+	if r := hold("nov.pdf", "2026-11-30"); !r.AlreadyDone {
+		t.Fatalf("again %+v", r)
+	}
+	// A statement that no longer lists the shares the trades say are held.
+	r = hold("dec.pdf", "2026-12-31")
+	if r.Mismatches != 1 {
+		t.Fatalf("dec %+v", r)
+	}
+	var title string
+	f.must(f.d.Sys.QueryRow(f.ctx, `SELECT title FROM inbox_item WHERE kind = 'holdings_mismatch' AND payload->>'as_of' = '2026-12-31'`).Scan(&title))
+	if title != "Synth Broker demat 1234: the statement shows 0 units of SYNTHCO on 31 Dec 2026, the records 10" {
+		t.Fatalf("title %q", title)
+	}
+}

@@ -14,6 +14,7 @@ import (
 	"github.com/kairavsheth/money-agent/backend/db"
 	"github.com/kairavsheth/money-agent/backend/ingest/statement"
 	"github.com/kairavsheth/money-agent/backend/invest"
+	"github.com/kairavsheth/money-agent/backend/invest/brokermail"
 	"github.com/kairavsheth/money-agent/backend/invest/cas"
 	"github.com/kairavsheth/money-agent/backend/invest/contractnote"
 	"github.com/kairavsheth/money-agent/backend/invest/dcas"
@@ -34,11 +35,15 @@ var (
 		"karvy.com", "mfcentral.com"}
 )
 
-// investKind says which investment document an attachment is: "contract_note", "cas" or "".
+// investKind says which investment document an attachment is: "contract_note", "cas", "funds" (a
+// broker's funds or ledger statement) or "".
 func investKind(a attachment, data []byte) string {
 	words := a.fileName + " " + a.subject
 	if contractNoteWords.MatchString(words) || bytes.Contains(data[:min(len(data), 512)], []byte("<contract_note")) {
 		return "contract_note"
+	}
+	if brokermail.IsFundsStatement(a.fileName, a.subject) && !casWords.MatchString(a.fileName) {
+		return "funds"
 	}
 	if casWords.MatchString(words) {
 		return "cas"
@@ -238,6 +243,10 @@ func (in *Intake) processInvest(ctx context.Context, a attachment, data []byte, 
 			return in.fail(ctx, a, "unreadable", "couldn't read the contract note: "+err.Error(), "")
 		}
 		return in.importNotes(ctx, a, data, f, opt)
+	}
+
+	if kind == "funds" {
+		return in.importFunds(ctx, a, data, passwords, hint)
 	}
 
 	// A registrar's other mail (a purchase confirmation, a newsletter) comes from the same senders:
@@ -502,4 +511,106 @@ func (in *Intake) imported(ctx context.Context, a attachment, detail map[string]
 	_, err := in.Sys.Exec(ctx, `UPDATE inbox_item SET status = 'resolved', resolved_at = now()
 		WHERE household_id = $1 AND status = 'open' AND dedupe_key LIKE $2`, a.household, fmt.Sprintf("email_att:%d:%%", a.id))
 	return err
+}
+
+// importFunds records a broker's funds statement against the funds account it is for: the one with
+// the client code it prints, else the recipient's only funds account with the broker that sent it.
+func (in *Intake) importFunds(ctx context.Context, a attachment, data []byte, passwords []string, hint string) error {
+	text := data
+	switch ext := strings.ToLower(path.Ext(a.fileName)); {
+	case statement.IsPDF(data):
+		var err error
+		if text, _, err = in.Tools.PDFText(ctx, data, passwords); errors.Is(err, statement.ErrLocked) {
+			return in.fail(ctx, a, "locked", in.lockedReason(), hint)
+		} else if err != nil {
+			return in.fail(ctx, a, "unreadable", "couldn't read the funds statement: "+err.Error(), "")
+		}
+	case ext == ".xlsx" || ext == ".xls":
+		sheets, err := contractnote.ReadSheets(a.fileName, data)
+		if err != nil {
+			return in.fail(ctx, a, "unreadable", "couldn't read the funds statement: "+err.Error(), "")
+		}
+		var b strings.Builder
+		for _, sh := range sheets {
+			for _, row := range sh.Rows {
+				b.WriteString(strings.Join(row, "\t") + "\n")
+			}
+		}
+		text = []byte(b.String())
+	}
+	f, err := brokermail.ParseFunds(string(text))
+	if err != nil {
+		return in.fail(ctx, a, "unreadable", "couldn't find the closing balance and its date in the funds statement", "")
+	}
+	type fundsAcc struct {
+		candidate
+		code, broker string
+	}
+	var accts []fundsAcc
+	err = db.AsMember(ctx, in.App, a.household, a.member, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT r.id, r.kind, r.institution, COALESCE(r.last4, ''), f.client_code, f.broker
+			FROM account_registry r JOIN broker_funds f ON f.registry_id = r.id WHERE can_manage_registry(r.id) ORDER BY r.id`)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var x fundsAcc
+			if err := rows.Scan(&x.RegistryID, &x.Kind, &x.Institution, &x.Last4, &x.code, &x.broker); err != nil {
+				rows.Close()
+				return err
+			}
+			accts = append(accts, x)
+		}
+		rows.Close()
+		return rows.Err()
+	})
+	if err != nil {
+		return err
+	}
+	var pick []fundsAcc
+	if f.ClientCode != "" {
+		for _, x := range accts {
+			if strings.EqualFold(x.code, f.ClientCode) {
+				pick = append(pick, x)
+			}
+		}
+	}
+	if len(pick) == 0 {
+		names := strings.ToLower(f.Broker + " " + a.headerFrom)
+		for _, x := range accts {
+			if x.broker != "" && strings.Contains(names, x.broker) {
+				pick = append(pick, x)
+			}
+		}
+	}
+	if len(pick) != 1 {
+		cands := make([]candidate, len(accts))
+		for i, x := range accts {
+			cands[i] = x.candidate
+		}
+		reason := "no broker funds account matches the statement; one is made with the broker's first contract note"
+		if len(pick) > 1 {
+			reason = "several broker funds accounts could be the statement's"
+		}
+		return in.fail(ctx, a, "unmatched", reason, "", cands...)
+	}
+	reg := pick[0].RegistryID
+	var res *invest.FundsStatementResult
+	err = db.InTx(ctx, in.Sys, func(tx pgx.Tx) (err error) {
+		res, err = invest.ImportFundsStatement(ctx, tx, invest.FundsStatementRequest{HouseholdID: a.household, ImporterID: a.member,
+			FundsRegistryID: reg, FileName: a.fileName, Data: data, AsOf: f.AsOf, ClosingPaise: f.ClosingPaise})
+		return
+	})
+	switch {
+	case errors.Is(err, invest.ErrBadDocument), errors.Is(err, invest.ErrNotVisible):
+		return in.fail(ctx, a, "unreadable", err.Error(), "")
+	case err != nil:
+		return err
+	}
+	detail := map[string]any{"document": "funds_statement", "as_of": res.AsOf, "statement_paise": res.ClosingPaise,
+		"books_paise": res.BooksPaise, "mismatch": res.Mismatch}
+	if res.AlreadyDone {
+		detail["already_imported"] = true
+	}
+	return in.imported(ctx, a, detail, &reg)
 }

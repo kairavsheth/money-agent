@@ -175,6 +175,7 @@ func candidates(ctx context.Context, q db.Q, hh int64, l pending) ([]candidate, 
 		  AND NOT EXISTS (SELECT 1 FROM journal_entry rv WHERE rv.reverses_id = e.id)
 		  AND NOT EXISTS (SELECT 1 FROM splitwise_match m WHERE m.bank_entry_id = e.id)
 		  AND NOT EXISTS (SELECT 1 FROM household_transfer t WHERE t.out_entry_id = e.id OR t.in_entry_id = e.id)
+		  AND NOT EXISTS (SELECT 1 FROM investment_settlement inv WHERE inv.entry_id = e.id)
 		  AND (SELECT count(*) FROM posting p2 WHERE p2.entry_id = e.id) = 2
 		  AND (SELECT count(*) FROM posting p3 JOIN account_registry r3 ON r3.account_id = p3.account_id
 		       WHERE p3.entry_id = e.id) = 1

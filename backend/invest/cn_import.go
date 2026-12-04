@@ -117,7 +117,13 @@ func ImportContractNotes(ctx context.Context, q db.Q, req ContractNoteRequest) (
 	if broker == "" {
 		broker = contractnote.BrokerSlug(institution)
 	}
-	pool, err := dematPool(ctx, q, req.HouseholdID, req.RegistryID, ownerID, accID, institution, last4, broker)
+	var clientCode string
+	for _, n := range f.Notes {
+		if clientCode = strings.TrimSpace(n.ClientCode); clientCode != "" {
+			break
+		}
+	}
+	pool, err := dematPool(ctx, q, req.HouseholdID, req.RegistryID, ownerID, accID, institution, last4, broker, clientCode)
 	if err != nil {
 		return nil, err
 	}
@@ -246,8 +252,10 @@ func ImportContractNotes(ctx context.Context, q db.Q, req ContractNoteRequest) (
 }
 
 // dematPool is the holding pool of one demat account of the registry, created on first use.
-func dematPool(ctx context.Context, q db.Q, hh, regID, ownerID, accID int64, institution string, last4 *string, broker string) (*Pool, error) {
-	owner, err := ownerComponent(ctx, q, hh, ownerID)
+// dematPool is a demat account's holding pool. Its net (what notes leave owed to or by the broker)
+// posts to the broker's funds account for the client code (see fundsAccount), never to the bank.
+func dematPool(ctx context.Context, q db.Q, hh, regID, ownerID, accID int64, institution string, last4 *string, broker, clientCode string) (*Pool, error) {
+	funds, err := fundsAccount(ctx, q, hh, regID, ownerID, institution, last4, broker, clientCode)
 	if err != nil {
 		return nil, err
 	}
@@ -256,8 +264,7 @@ func dematPool(ctx context.Context, q db.Q, hh, regID, ownerID, accID int64, ins
 		label += " " + *last4
 	}
 	return ensurePool(ctx, q, poolSpec{HouseholdID: hh, OwnerID: ownerID, Kind: "demat",
-		Key: fmt.Sprintf("registry:%d", regID), Label: label, RegistryID: &regID, AccountID: accID,
-		Clearing: "Brokers:" + owner + ":" + ledger.Component(broker)})
+		Key: fmt.Sprintf("registry:%d", regID), Label: label, RegistryID: &regID, AccountID: accID, ClearingID: funds.AccountID})
 }
 
 func mergePostings(ps []ledger.Posting) []ledger.Posting {

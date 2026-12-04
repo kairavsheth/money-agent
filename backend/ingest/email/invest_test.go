@@ -4,11 +4,13 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/kairavsheth/money-agent/backend/db"
 	"github.com/kairavsheth/money-agent/backend/household"
+	"github.com/kairavsheth/money-agent/backend/invest"
 )
 
 // A synthetic contract note in a broker's XML export: two sales for client code ZZ1234.
@@ -96,6 +98,33 @@ func TestInvestmentDocumentsFromEmail(t *testing.T) {
 	// is -40 against 0: another.
 	if n := w.count(`SELECT count(*) FROM inbox_item WHERE kind = 'holdings_mismatch' AND status = 'open'`); n != 2 {
 		t.Fatalf("mismatches %d", n)
+	}
+
+	// The broker's quarterly funds statement is checked against the funds account the note made.
+	funds := "Client Code,ZZ1234\nDate,Particulars,Debit,Credit,Balance\n" +
+		"01-07-2026,Opening Balance,,,0.00\n30-09-2026,Closing Balance,,,\"12,345.00\"\n"
+	res = w.receive("kairav@mail.example.in", buildMail("noreply@zerodha.example", "Quarterly settlement of running account",
+		textPart("Your funds statement is attached.\r\n"),
+		filePart("Funds_Statement_ZZ1234.csv", "text/csv", []byte(funds))))
+	if len(res.Attachments) != 1 || res.Attachments[0].Status != "imported" {
+		t.Fatalf("funds statement: %+v", res.Attachments)
+	}
+	if n := w.count(`SELECT count(*) FROM funds_statement WHERE as_of = '2026-09-30' AND closing_paise = 1234500`); n != 1 {
+		t.Fatalf("funds statements %d", n)
+	}
+	if n := w.count(`SELECT count(*) FROM inbox_item WHERE kind = 'funds_mismatch' AND status = 'open'`); n != 1 {
+		t.Fatalf("funds mismatches %d", n)
+	}
+
+	// A payout email (no attachment) is read by the daily run.
+	w.receive("kairav@mail.example.in", buildMail("Zerodha <no-reply@zerodha.example>", "Funds withdrawal processed",
+		textPart("Dear Client (ZZ1234),\r\nYour withdrawal request of Rs. 25,000.00 has been processed. The amount has been "+
+			"transferred to your bank account XXXXXX2210 on 13-11-2026.\r\n")))
+	st, err := invest.ReadPayoutEmails(ctx, w.d.Sys, w.hh, nil, time.Date(2025, 12, 10, 0, 0, 0, 0, time.UTC), 50) // the mails are dated 1 Dec 2025
+	w.must(err)
+	if st.Payouts != 1 || w.count(`SELECT count(*) FROM broker_payout WHERE amount_paise = 2500000 AND bank_last4 = '2210'
+		AND client_code = 'ZZ1234' AND funds_registry_id IS NOT NULL`) != 1 {
+		t.Fatalf("payout %+v", st)
 	}
 
 	// A contract note for an account that isn't in the registry asks which account it is.
