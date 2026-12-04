@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -37,14 +38,12 @@ func TestBedrockCall(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var gotPath, gotAuth string
 			var gotBody map[string]any
-			srv := serve(t, tc.status, tc.resp, func(r *http.Request, body map[string]any) {
+			inner := serve(t, tc.status, tc.resp, func(r *http.Request, body map[string]any) {
 				gotPath, gotAuth, gotBody = r.URL.EscapedPath(), r.Header.Get("Authorization"), body
 			})
+			inner.Close()
+			srv := httptest.NewServer(withHeader(inner.Config.Handler, "x-amzn-ErrorType", tc.header))
 			defer srv.Close()
-			// The handler sets x-amzn-ErrorType through a wrapper server below when needed.
-			if tc.header != "" {
-				srv.Config.Handler = withHeader(srv.Config.Handler, "x-amzn-ErrorType", tc.header)
-			}
 			b := &Bedrock{AccessKeyID: "AKIDEXAMPLE", SecretAccessKey: "secret", BaseURL: srv.URL,
 				now: func() time.Time { return time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC) }}
 			schema := json.RawMessage(`{"type":"object","properties":{"a":{"type":"string","maxLength":5}},"required":["a"],"additionalProperties":false}`)
@@ -86,7 +85,9 @@ func TestBedrockCall(t *testing.T) {
 
 func withHeader(h http.Handler, k, v string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set(k, v)
+		if v != "" {
+			w.Header().Set(k, v)
+		}
 		h.ServeHTTP(w, r)
 	})
 }
@@ -94,7 +95,9 @@ func withHeader(h http.Handler, k, v string) http.Handler {
 func TestBedrockAPIKeyAndEscaping(t *testing.T) {
 	var gotPath, gotAuth string
 	srv := serve(t, 200, `{"output":{"message":{"content":[{"text":"{\"a\":\"x\"}"}]}},"stopReason":"end_turn","usage":{}}`,
-		func(r *http.Request, _ map[string]any) { gotPath, gotAuth = r.URL.EscapedPath(), r.Header.Get("Authorization") })
+		func(r *http.Request, _ map[string]any) {
+			gotPath, gotAuth = r.URL.EscapedPath(), r.Header.Get("Authorization")
+		})
 	defer srv.Close()
 	b := &Bedrock{APIKey: "bedrock-key", BaseURL: srv.URL}
 	if _, err := b.Call(context.Background(), Request{Model: Model{Endpoint: "anthropic.claude-x-v1:0"}, Kind: KindJSON,
