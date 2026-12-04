@@ -224,8 +224,8 @@ Planning (computed for the caller, today in IST):
   whole rupees. Each unexplained one opens a `broker_pnl_mismatch` inbox item; a later check that no
   longer shows it resolves the item.
 - `POST /invest/prices` `{"isin", "as_of": "2026-03-01", "price_paise": "150000"}`: a unit price for
-  planning. Fund NAVs also come from each CAS, and from AMFI's daily file only when `AMFI_NAV_URL` is
-  set (off by default until Kairav approves the new network destination).
+  planning. Fund NAVs also come from each CAS, and from AMFI's daily file each night (`AMFI_NAV_URL`
+  overrides the URL; `off` turns the job off).
 
 The daily job opens inbox items of kind `tax_harvest` (15 Feb, 1, 15 and 24 March, when there is
 something to take or the plan is blocked) and `advance_tax` (the week before an instalment, when tax on
