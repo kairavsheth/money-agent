@@ -14,7 +14,8 @@ import (
 	"github.com/kairavsheth/money-agent/backend/contexts"
 )
 
-// contextRoutes: contexts (trips, events, clubs, projects) and the bookings read from email.
+// contextRoutes: contexts (any budgeted context: a trip, an event, a club activity, a project or
+// renovation, or anything else) and the bookings read from email.
 // Reads run under the member's row-level security; changes run on the system pool (they open inbox
 // items and obligations) after checking the caller is a member of the context or the admin.
 func (s *Server) contextRoutes(mux *http.ServeMux) {
@@ -99,6 +100,8 @@ func (s *Server) createContext(ctx context.Context, tx pgx.Tx, c capture.Caller,
 		SplitwiseGroupID *int64   `json:"splitwise_group_id"`
 		MemberIDs        []int64  `json:"member_ids"`
 		Places           []string `json:"places"`
+		MatchTerms       []string `json:"match_terms"`
+		CategoryIDs      []int64  `json:"category_account_ids"`
 	}
 	if err := decode(r, &req); err != nil {
 		return 0, nil, err
@@ -117,12 +120,15 @@ func (s *Server) createContext(ctx context.Context, tx pgx.Tx, c capture.Caller,
 	if req.BudgetPaise != nil && *req.BudgetPaise == 0 {
 		req.BudgetPaise = nil
 	}
+	if req.Kind == "" {
+		req.Kind = "other"
+	}
 	me := c.MemberID
 	// Made by a member, so it is active at once: there is nothing to confirm.
 	id, _, err := contexts.Create(ctx, tx, c.HouseholdID, contexts.New{Kind: req.Kind, Name: req.Name, StartsOn: start,
 		EndsOn: end, BudgetPaise: req.BudgetPaise, Reimbursable: req.Reimbursable, ReimbursedBy: req.ReimbursedBy,
 		ProposedFrom: "manual", SplitwiseGroupID: req.SplitwiseGroupID, MemberIDs: req.MemberIDs, Places: req.Places,
-		Status: "active", CreatedBy: &me})
+		MatchTerms: req.MatchTerms, CategoryIDs: req.CategoryIDs, Status: "active", CreatedBy: &me})
 	if err != nil {
 		return 0, nil, err
 	}

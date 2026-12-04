@@ -1,9 +1,10 @@
-// Package contexts keeps contexts (spec, Context model): trips, events, club activities and
-// projects, with a date range, places, people, a linked Splitwise group, a budget and a reimbursable
-// flag. A context is proposed from a booking, a new Splitwise group or spending clustered in another
-// city (or created by hand), becomes active only when a member confirms it, and then has the debits
-// in its window tagged (txn_context) when a location signal says they belong to it; when only the
-// date fits, the member is asked.
+// Package contexts keeps contexts (spec, Context model): any budgeted context, such as a trip, an
+// event (a wedding, a party), a club activity, a project or renovation, or anything else, with a date
+// range, places, people, a linked Splitwise group, vendor or payee terms, linked categories, a budget
+// and a reimbursable flag. A context is proposed from a booking, a new Splitwise group or spending
+// clustered in another city (or created by hand or by dictation), becomes active only when a member
+// confirms it, and then has the debits in its window tagged (txn_context) when a signal says they
+// belong to it (Decide); when a weaker one does, the member is asked.
 //
 // Tags are the agent's context lane: they can be undone, and a member's own tag or "not part of
 // this" is never changed by the agent.
@@ -15,6 +16,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 
@@ -63,6 +65,9 @@ type Context struct {
 	CreatedBy        *int64   `json:"created_by_member_id"`
 	MemberIDs        []int64  `json:"member_ids"`
 	Places           []string `json:"places"`
+	MatchTerms       []string `json:"match_terms"`
+	CategoryIDs      []int64  `json:"category_account_ids"`
+	LearnedTerms     []string `json:"learned_terms"` // payee words and merchant keys learned from the members' own tags
 	// Spending the caller can see.
 	SpentPaise int64  `json:"spent_paise"`
 	PctSpent   *int64 `json:"pct_spent"`
@@ -182,7 +187,8 @@ func list(ctx context.Context, q db.Q, hh int64, where string, args ...any) ([]C
 		c.status, c.budget_paise, c.reimbursable, c.reimbursed_by, c.proposed_from, c.splitwise_group_id, c.created_by_member_id,
 		COALESCE((SELECT array_agg(m.member_id ORDER BY m.member_id) FROM context_member m WHERE m.context_id = c.id AND m.member_id IS NOT NULL), '{}'),
 		COALESCE((SELECT array_agg(coalesce(p.city, p.label) ORDER BY p.id) FROM context_place cp JOIN place p ON p.id = cp.place_id
-		          WHERE cp.context_id = c.id AND coalesce(p.city, p.label) IS NOT NULL), '{}')
+		          WHERE cp.context_id = c.id AND coalesce(p.city, p.label) IS NOT NULL), '{}'),
+		c.match_terms, c.category_account_ids
 		FROM context c WHERE c.household_id = $1 `+where+` ORDER BY c.starts_on DESC NULLS LAST, c.id DESC LIMIT 200`,
 		append([]any{hh}, args...)...)
 	if err != nil {
@@ -191,7 +197,8 @@ func list(ctx context.Context, q db.Q, hh int64, where string, args ...any) ([]C
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (Context, error) {
 		var c Context
 		err := r.Scan(&c.ID, &c.Kind, &c.Name, &c.StartsOn, &c.EndsOn, &c.Status, &c.BudgetPaise, &c.Reimbursable,
-			&c.ReimbursedBy, &c.ProposedFrom, &c.SplitwiseGroupID, &c.CreatedBy, &c.MemberIDs, &c.Places)
+			&c.ReimbursedBy, &c.ProposedFrom, &c.SplitwiseGroupID, &c.CreatedBy, &c.MemberIDs, &c.Places,
+			&c.MatchTerms, &c.CategoryIDs)
 		return c, err
 	})
 }
@@ -210,6 +217,11 @@ func fill(ctx context.Context, q db.Q, c *Context, today time.Time) error {
 		c.DaysLeft = &d
 	}
 	c.Summary = Summary(c.SpentPaise, c.BudgetPaise, c.DaysLeft)
+	l, err := Learn(ctx, q, c.ID)
+	if err != nil {
+		return err
+	}
+	c.LearnedTerms = append(append([]string{}, l.Words...), l.MerchantKeys...)
 	return nil
 }
 
@@ -225,6 +237,8 @@ type New struct {
 	SplitwiseGroupID *int64
 	MemberIDs        []int64
 	Places           []string // city names
+	MatchTerms       []string // vendor or payee words
+	CategoryIDs      []int64  // linked category accounts
 	Status           string   // proposed (default) | active
 	ProposalKey      string   // proposals: the same key is never proposed twice
 	CreatedBy        *int64
@@ -241,7 +255,7 @@ func dayArg(t *time.Time) any {
 // already used returns id 0 and false. q must be the owner role.
 func Create(ctx context.Context, q db.Q, hh int64, n New) (int64, bool, error) {
 	if n.Kind == "" {
-		n.Kind = "trip"
+		n.Kind = "other"
 	}
 	if n.Status == "" {
 		n.Status = "proposed"
@@ -249,10 +263,16 @@ func Create(ctx context.Context, q db.Q, hh int64, n New) (int64, bool, error) {
 	if strings.TrimSpace(n.Name) == "" || len(n.Name) > 120 {
 		return 0, false, fmt.Errorf("%w: name is required (at most 120 characters)", ErrInvalid)
 	}
-	switch n.Kind {
-	case "trip", "event", "club", "project":
-	default:
-		return 0, false, fmt.Errorf("%w: kind must be trip, event, club or project", ErrInvalid)
+	if err := checkKind(n.Kind); err != nil {
+		return 0, false, err
+	}
+	terms, err := cleanTerms(n.MatchTerms)
+	if err != nil {
+		return 0, false, err
+	}
+	cats, err := checkCategories(ctx, q, hh, n.CategoryIDs)
+	if err != nil {
+		return 0, false, err
 	}
 	if n.StartsOn != nil && n.EndsOn != nil && n.EndsOn.Before(*n.StartsOn) {
 		return 0, false, fmt.Errorf("%w: ends_on is before starts_on", ErrInvalid)
@@ -274,12 +294,12 @@ func Create(ctx context.Context, q db.Q, hh int64, n New) (int64, bool, error) {
 		by = &n.ReimbursedBy
 	}
 	var id int64
-	err := q.QueryRow(ctx, `INSERT INTO context (household_id, kind, name, starts_on, ends_on, status, splitwise_group_id,
-		budget_paise, reimbursable, reimbursed_by, proposed_from, created_by_member_id, proposal_key)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+	err = q.QueryRow(ctx, `INSERT INTO context (household_id, kind, name, starts_on, ends_on, status, splitwise_group_id,
+		budget_paise, reimbursable, reimbursed_by, proposed_from, created_by_member_id, proposal_key, match_terms, category_account_ids)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
 		ON CONFLICT (household_id, proposal_key) WHERE proposal_key IS NOT NULL DO NOTHING RETURNING id`,
 		hh, n.Kind, strings.TrimSpace(n.Name), dayArg(n.StartsOn), dayArg(n.EndsOn), n.Status, n.SplitwiseGroupID,
-		n.BudgetPaise, n.Reimbursable, by, n.ProposedFrom, n.CreatedBy, key).Scan(&id)
+		n.BudgetPaise, n.Reimbursable, by, n.ProposedFrom, n.CreatedBy, key, terms, cats).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, false, nil
 	}
@@ -298,6 +318,74 @@ func Create(ctx context.Context, q db.Q, hh int64, n New) (int64, bool, error) {
 		}
 	}
 	return id, true, nil
+}
+
+// Kinds a context may be.
+var Kinds = []string{"trip", "event", "club", "project", "other"}
+
+func checkKind(k string) error {
+	for _, x := range Kinds {
+		if k == x {
+			return nil
+		}
+	}
+	return fmt.Errorf("%w: kind must be trip, event, club, project or other", ErrInvalid)
+}
+
+// Limits on a context's match terms (and linked categories).
+const (
+	MaxTerms   = 20
+	MinTermLen = 2
+	MaxTermLen = 40
+)
+
+// cleanTerms trims the terms, drops repeats (ignoring case) and checks the limits.
+func cleanTerms(terms []string) ([]string, error) {
+	out := []string{}
+	seen := map[string]bool{}
+	for _, t := range terms {
+		t = strings.Join(strings.Fields(t), " ")
+		if n := utf8.RuneCountInString(t); n < MinTermLen || n > MaxTermLen {
+			return nil, fmt.Errorf("%w: match_terms must be %d to %d characters each", ErrInvalid, MinTermLen, MaxTermLen)
+		}
+		if k := strings.ToLower(t); !seen[k] {
+			seen[k] = true
+			out = append(out, t)
+		}
+	}
+	if len(out) > MaxTerms {
+		return nil, fmt.Errorf("%w: at most %d match_terms", ErrInvalid, MaxTerms)
+	}
+	return out, nil
+}
+
+// checkCategories checks every id is a category of the household: an Expenses: or Income: account
+// (as capture names categories) that is not a registered bank, card or wallet account.
+func checkCategories(ctx context.Context, q db.Q, hh int64, ids []int64) ([]int64, error) {
+	out := []int64{}
+	seen := map[int64]bool{}
+	for _, id := range ids {
+		if !seen[id] {
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	if len(out) == 0 {
+		return out, nil
+	}
+	if len(out) > MaxTerms {
+		return nil, fmt.Errorf("%w: at most %d category_account_ids", ErrInvalid, MaxTerms)
+	}
+	var n int
+	if err := q.QueryRow(ctx, `SELECT count(*) FROM account a WHERE a.id = ANY($1) AND a.household_id = $2
+		AND a.kind IN ('expense','income') AND NOT EXISTS (SELECT 1 FROM account_registry r WHERE r.account_id = a.id)`,
+		out, hh).Scan(&n); err != nil {
+		return nil, err
+	}
+	if n != len(out) {
+		return nil, fmt.Errorf("%w: category_account_ids must be categories of the household", ErrInvalid)
+	}
+	return out, nil
 }
 
 func checkMembers(ctx context.Context, q db.Q, hh int64, ids []int64) error {
@@ -519,6 +607,9 @@ func reimburse(ctx context.Context, q db.Q, hh, member, id int64, now time.Time)
 // Patch changes a context; nil fields are left alone. A budget of 0 removes it.
 type Patch struct {
 	Name         *string   `json:"name"`
+	Kind         *string   `json:"kind"`
+	MatchTerms   *[]string `json:"match_terms"`
+	CategoryIDs  *[]int64  `json:"category_account_ids"`
 	StartsOn     *string   `json:"starts_on"`
 	EndsOn       *string   `json:"ends_on"`
 	BudgetPaise  *int64    `json:"budget_paise"`
@@ -553,6 +644,32 @@ func Update(ctx context.Context, q db.Q, hh, member, id int64, p Patch) error {
 			return fmt.Errorf("%w: name is required (at most 120 characters)", ErrInvalid)
 		}
 		if _, err := q.Exec(ctx, `UPDATE context SET name = $2 WHERE id = $1`, id, strings.TrimSpace(*p.Name)); err != nil {
+			return err
+		}
+	}
+	if p.Kind != nil {
+		if err := checkKind(*p.Kind); err != nil {
+			return err
+		}
+		if _, err := q.Exec(ctx, `UPDATE context SET kind = $2 WHERE id = $1`, id, *p.Kind); err != nil {
+			return err
+		}
+	}
+	if p.MatchTerms != nil {
+		terms, err := cleanTerms(*p.MatchTerms)
+		if err != nil {
+			return err
+		}
+		if _, err := q.Exec(ctx, `UPDATE context SET match_terms = $2 WHERE id = $1`, id, terms); err != nil {
+			return err
+		}
+	}
+	if p.CategoryIDs != nil {
+		cats, err := checkCategories(ctx, q, hh, *p.CategoryIDs)
+		if err != nil {
+			return err
+		}
+		if _, err := q.Exec(ctx, `UPDATE context SET category_account_ids = $2 WHERE id = $1`, id, cats); err != nil {
 			return err
 		}
 	}

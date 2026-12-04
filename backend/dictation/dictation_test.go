@@ -349,6 +349,15 @@ func TestRemindersAndContext(t *testing.T) {
 		AND proposed_from = 'dictation' AND ends_on = '2026-12-06'`) != 1 {
 		t.Fatalf("context %+v", r)
 	}
+	r = e.say(e.kairav, "start a project for the kitchen renovation, budget 2 lakh")
+	if r.Outcome != dictation.OutContext || e.count(`SELECT count(*) FROM context c WHERE c.name = 'Kitchen Renovation'
+		AND c.kind = 'project' AND c.budget_paise = 20000000 AND c.status = 'proposed' AND c.proposed_from = 'dictation'
+		AND NOT EXISTS (SELECT 1 FROM context_place p WHERE p.context_id = c.id)`) != 1 {
+		t.Fatalf("budgeted context %+v", r)
+	}
+	if e.count(`SELECT count(*) FROM txn_proposal`) != 0 {
+		t.Fatal("a budget became an expense")
+	}
 	r = e.say(e.kairav, "blah blah")
 	if r.Status != "not_understood" {
 		t.Fatalf("%+v", r)

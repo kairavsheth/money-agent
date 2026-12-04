@@ -123,6 +123,12 @@ func date(s string) time.Time {
 // captured is a debit the phone saw (with the place it was at), answered so it is posted.
 func (e *env) captured(member int64, day string, paise int64, payee, city string, ctxID *int64) int64 {
 	e.t.Helper()
+	return e.capturedAs(member, day, paise, payee, city, ctxID, "Expenses:Travel:Misc")
+}
+
+// capturedAs is captured, answered with a category.
+func (e *env) capturedAs(member int64, day string, paise int64, payee, city string, ctxID *int64, category string) int64 {
+	e.t.Helper()
 	e.seq++
 	at := time.Date(date(day).Year(), date(day).Month(), date(day).Day(), 13, 0, 0, 0, capture.IST)
 	last4, dev := "2210", e.kDev
@@ -148,7 +154,7 @@ func (e *env) captured(member int64, day string, paise int64, payee, city string
 			return fmt.Errorf("no proposal: %+v", res[0])
 		}
 		ans, err := capture.Apply(e.ctx, tx, c, capture.Answer{ProposalID: *res[0].ProposalID, Action: "change",
-			Category: "Expenses:Travel:Misc"}, at.Add(time.Hour))
+			Category: category}, at.Add(time.Hour))
 		if err != nil {
 			return err
 		}

@@ -27,6 +27,9 @@ func TestParse(t *testing.T) {
 		qcat       string
 		place      string
 		ends       string
+		name       string
+		kind       string
+		budget     int64
 		unsure     bool // confidence below Sure
 		unsureFree bool // only checked when true: confidence at or above Sure
 	}
@@ -76,7 +79,21 @@ func TestParse(t *testing.T) {
 		{"aaj kitna kharcha hua", want{intent: Question, scope: "today", unsureFree: true}},
 		// Contexts.
 		{"in Goa till Sunday with the ACM folks", want{intent: Context, place: "Goa", ends: "2026-12-06", unsureFree: true}},
-		{"going to Pune from Friday to Sunday", want{intent: Context, place: "Pune", ends: "2026-12-06"}},
+		{"going to Pune from Friday to Sunday", want{intent: Context, place: "Pune", ends: "2026-12-06", kind: "trip"}},
+		// Budgeted contexts that aren't travel: the amount is the budget, never an expense.
+		{"wedding budget 5 lakh", want{intent: Context, paise: 50000000, name: "Wedding", kind: "event", budget: 50000000, unsureFree: true}},
+		{"start a project for the kitchen renovation, budget 2 lakh", want{intent: Context, paise: 20000000, name: "Kitchen Renovation",
+			kind: "project", budget: 20000000, unsureFree: true}},
+		{"Diwali party budget 30k", want{intent: Context, paise: 3000000, name: "Diwali Party", kind: "event", budget: 3000000, unsureFree: true}},
+		{"ganpati puja ka budget 25 hazaar", want{intent: Context, paise: 2500000, name: "Ganpati Puja", kind: "event", budget: 2500000, unsureFree: true}},
+		{"budget 50k for the bathroom repair", want{intent: Context, paise: 5000000, name: "Bathroom Repair", kind: "project", budget: 5000000, unsureFree: true}},
+		{"home interior project budget ₹3,00,000", want{intent: Context, paise: 30000000, name: "Home Interior Project", kind: "project", budget: 30000000, unsureFree: true}},
+		{"set a budget of 15000 for Riya's birthday party till 20 Dec", want{intent: Context, paise: 1500000, name: "Riya's Birthday Party",
+			kind: "event", budget: 1500000, ends: "2026-12-20", unsureFree: true}},
+		{"club fest budget 40k", want{intent: Context, paise: 4000000, name: "Club Fest", kind: "other", budget: 4000000, unsureFree: true}},
+		// Spent from a budget, or no amount: not a new context.
+		{"spent 5k from the party budget", want{intent: Expense, paise: 500000}},
+		{"wedding budget", want{intent: Unknown, unsure: true}},
 		// Not understood.
 		{"hello there", want{intent: Unknown, unsure: true}},
 		{"", want{intent: Unknown, unsure: true}},
@@ -134,6 +151,13 @@ func TestParse(t *testing.T) {
 		if w.ends != "" {
 			check("ends", got.EndsOn, w.ends)
 		}
+		if w.name != "" {
+			check("name", got.Name, w.name)
+		}
+		if w.kind != "" {
+			check("context kind", got.ContextKind, w.kind)
+		}
+		check("budget", got.BudgetPaise, w.budget)
 		if w.unsure && got.Confidence >= Sure {
 			t.Errorf("%q: confidence %.2f, want unsure (parse %+v)", c.text, got.Confidence, got)
 		}
