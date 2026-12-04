@@ -4,31 +4,44 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"regexp"
 	"sort"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/kairavsheth/money-agent/backend/db"
 	"github.com/kairavsheth/money-agent/backend/inbox"
+	"github.com/kairavsheth/money-agent/backend/match"
 	"github.com/kairavsheth/money-agent/backend/splitwise"
 )
 
-// MaxQuestion is how many entries one "was this part of the trip?" item lists.
+// MaxQuestion is how many entries one "was this part of <context>?" item lists.
 const MaxQuestion = 10
 
-// Signals a candidate debit carries.
+// Candidate is a debit inside a context's window and the signals it carries.
 type Candidate struct {
 	EntryID     int64
 	Date        time.Time
 	Narration   string
 	Counterpart string // the captured payment's counterparty
+	MerchantKey string // the captured payment's merchant key (capture.MerchantKey)
 	PlaceCity   string // where the phone was, if it said
 	GroupID     *int64 // the Splitwise group of the item matched to it
+	CategoryID  *int64 // its category: the proposal's, else the entry's expense account
 	AmountPaise int64
 	AskMember   int64 // the context member whose debit it is
+}
+
+// Rules are what a context gives tagging to go on.
+type Rules struct {
+	Group        *int64   // linked Splitwise group
+	Terms        []string // vendor or payee words: the member's match_terms and words learned from their tags
+	MerchantKeys []string // merchant keys of payees the member tagged to the context by hand
+	Categories   []int64  // linked categories
+	Places       []string // city names; none for a context at home (a wedding, a renovation)
 }
 
 // Verdict of the tagging rules for one debit.
@@ -38,31 +51,90 @@ const (
 	VerdictSkip = "skip"
 )
 
-// Decide applies the tagging rules to a debit already inside the context's window:
-//   - the Splitwise item paid by it is in the context's group: tag
-//   - the phone was in one of the context's places: tag; somewhere else: leave it
-//   - the narration or payee names one of the places (merchant city): tag
-//   - otherwise only the date fits: ask
-func Decide(c Candidate, places []string, group *int64) (string, string) {
-	if group != nil && c.GroupID != nil && *c.GroupID == *group {
+// Decide applies the tagging rules, in order, to a debit already inside the context's window:
+//  1. the Splitwise item paid by it is in the context's group: tag
+//  2. its narration or payee names one of the context's terms, or its payee is one the member tagged
+//     to the context by hand: tag
+//  3. its category is one the context links: ask
+//  4. only when the context has places: the phone was in one of them: tag; somewhere else: skip; the
+//     narration or payee names one of them (merchant city): tag. Without places, location says nothing.
+//  5. otherwise: ask when the context has places (an away spend is likely part of a trip); skip
+//     without places (at home, the date alone says nothing).
+func Decide(c Candidate, r Rules) (string, string) {
+	if r.Group != nil && c.GroupID != nil && *c.GroupID == *r.Group {
 		return VerdictTag, "splitwise"
 	}
+	text := c.Narration + " " + c.Counterpart
+	for _, t := range r.Terms {
+		if NamesTerm(text, t) {
+			return VerdictTag, "term"
+		}
+	}
+	if c.MerchantKey != "" {
+		for _, k := range r.MerchantKeys {
+			if k == c.MerchantKey {
+				return VerdictTag, "payee"
+			}
+		}
+	}
+	if c.CategoryID != nil {
+		for _, id := range r.Categories {
+			if id == *c.CategoryID {
+				return VerdictAsk, "category"
+			}
+		}
+	}
+	places := 0
+	for _, p := range r.Places {
+		if strings.TrimSpace(p) != "" {
+			places++
+		}
+	}
+	if places == 0 {
+		return VerdictSkip, "no_signal"
+	}
 	if c.PlaceCity != "" {
-		for _, p := range places {
+		for _, p := range r.Places {
 			if strings.EqualFold(strings.TrimSpace(c.PlaceCity), strings.TrimSpace(p)) {
 				return VerdictTag, "place"
 			}
 		}
 		return VerdictSkip, "elsewhere"
 	}
-	text := c.Narration + " " + c.Counterpart
-	for _, p := range places {
-		if p = strings.TrimSpace(p); p != "" && regexp.MustCompile(`(?i)\b`+regexp.QuoteMeta(p)+`\b`).MatchString(text) {
+	for _, p := range r.Places {
+		if NamesTerm(text, p) {
 			return VerdictTag, "merchant_city"
 		}
 	}
-	return VerdictAsk, ""
+	return VerdictAsk, "date"
 }
+
+// NamesTerm reports whether text holds term as whole words, ignoring case: "tiles" is in "UPI SHARMA
+// TILES" but not in "STILES".
+func NamesTerm(text, term string) bool {
+	term = strings.ToLower(strings.TrimSpace(term))
+	if term == "" {
+		return false
+	}
+	text = strings.ToLower(text)
+	for from := 0; from <= len(text)-len(term); {
+		i := strings.Index(text[from:], term)
+		if i < 0 {
+			return false
+		}
+		i += from
+		before, _ := utf8.DecodeLastRuneInString(text[:i])
+		after, _ := utf8.DecodeRuneInString(text[i+len(term):])
+		if (i == 0 || !wordRune(before)) && (i+len(term) == len(text) || !wordRune(after)) {
+			return true
+		}
+		_, size := utf8.DecodeRuneInString(text[i:])
+		from = i + size
+	}
+	return false
+}
+
+func wordRune(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }
 
 type ctxRow struct {
 	id         int64
@@ -73,6 +145,8 @@ type ctxRow struct {
 	members    []int64
 	places     []string
 	budget     *int64
+	terms      []string
+	categories []int64
 	statusOpen bool
 }
 
@@ -82,11 +156,81 @@ func loadCtx(ctx context.Context, q db.Q, hh, id int64) (ctxRow, error) {
 	err := q.QueryRow(ctx, `SELECT c.id, c.name, c.starts_on, c.ends_on, c.splitwise_group_id, c.budget_paise, c.status,
 		COALESCE((SELECT array_agg(m.member_id ORDER BY m.member_id) FROM context_member m WHERE m.context_id = c.id AND m.member_id IS NOT NULL), '{}'),
 		COALESCE((SELECT array_agg(coalesce(p.city, p.label)) FROM context_place cp JOIN place p ON p.id = cp.place_id
-		          WHERE cp.context_id = c.id AND coalesce(p.city, p.label) IS NOT NULL), '{}')
+		          WHERE cp.context_id = c.id AND coalesce(p.city, p.label) IS NOT NULL), '{}'),
+		c.match_terms, c.category_account_ids
 		FROM context c WHERE c.id = $1 AND c.household_id = $2`, id, hh).
-		Scan(&c.id, &c.name, &c.start, &c.end, &c.group, &c.budget, &status, &c.members, &c.places)
+		Scan(&c.id, &c.name, &c.start, &c.end, &c.group, &c.budget, &status, &c.members, &c.places, &c.terms, &c.categories)
 	c.statusOpen = status == "active"
 	return c, err
+}
+
+// payeeNoise is words of a payee name that say nothing about which payee it is, on top of the payment
+// words match.Tokens drops.
+var payeeNoise = map[string]bool{
+	"bank": true, "india": true, "indian": true, "limited": true, "private": true, "payments": true, "payment": true,
+	"online": true, "services": true, "service": true, "merchant": true, "store": true, "stores": true, "shop": true,
+	"enterprises": true, "enterprise": true, "traders": true, "trading": true, "company": true, "order": true,
+	"wallet": true, "paytm": true, "gpay": true, "googlepay": true, "google": true, "phonepe": true, "bharatpe": true,
+	"razorpay": true, "billdesk": true, "cashfree": true, "ccavenue": true, "payu": true, "transfer": true,
+	"mobile": true, "bill": true, "account": true, "card": true, "refund": true, "cash": true, "deposit": true,
+	"withdrawal": true, "charges": true, "charge": true, "money": true, "sent": true, "received": true,
+}
+
+// PayeeWords are the words of a payee name worth learning: four letters or more, not payment noise.
+func PayeeWords(counterparty string) []string {
+	var out []string
+	for w := range match.Tokens(counterparty) {
+		if len(w) >= 4 && !payeeNoise[w] && strings.Trim(w, "0123456789") == w {
+			out = append(out, w)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// Learned are the payees learned from entries a member tagged to a context by hand.
+type Learned struct {
+	Words        []string // counterparty words (PayeeWords)
+	MerchantKeys []string
+}
+
+// Learn reads what a context's hand tags (txn_context set_by 'user') teach: the merchant keys and
+// counterparty words of their captured payments. Under a member's row-level security it reads only
+// what the member may see.
+func Learn(ctx context.Context, q db.Q, id int64) (Learned, error) {
+	var l Learned
+	rows, err := q.Query(ctx, `SELECT DISTINCT COALESCE(tp.merchant_key, ''), COALESCE(tp.counterparty, '')
+		FROM txn_context tc JOIN txn_proposal tp ON tp.entry_id = tc.entry_id
+		WHERE tc.context_id = $1 AND tc.set_by = 'user'`, id)
+	if err != nil {
+		return l, err
+	}
+	defer rows.Close()
+	words, keys := map[string]bool{}, map[string]bool{}
+	for rows.Next() {
+		var key, cp string
+		if err := rows.Scan(&key, &cp); err != nil {
+			return l, err
+		}
+		if key != "" {
+			keys[key] = true
+		}
+		for _, w := range PayeeWords(cp) {
+			words[w] = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return l, err
+	}
+	for w := range words {
+		l.Words = append(l.Words, w)
+	}
+	for k := range keys {
+		l.MerchantKeys = append(l.MerchantKeys, k)
+	}
+	sort.Strings(l.Words)
+	sort.Strings(l.MerchantKeys)
+	return l, nil
 }
 
 // Tagged counts what tagging did.
@@ -117,8 +261,8 @@ func TagActive(ctx context.Context, q db.Q, hh int64, today time.Time) (Tagged, 
 	return total, nil
 }
 
-// TagContext tags the debits in an active context's window that a location signal places in it,
-// and keeps one batched question per member for the ones only the date fits. A tag already there
+// TagContext tags the debits in an active context's window that its signals place in it (Decide),
+// and keeps one batched question per member for the ones it should ask about. A tag already there
 // (the member's, or another context's) and a member's "not part of this" are never touched.
 func TagContext(ctx context.Context, q db.Q, hh, id int64, today time.Time) (Tagged, error) {
 	var t Tagged
@@ -129,6 +273,12 @@ func TagContext(ctx context.Context, q db.Q, hh, id int64, today time.Time) (Tag
 	if !c.statusOpen || c.start == nil || len(c.members) == 0 {
 		return t, nil
 	}
+	learned, err := Learn(ctx, q, id)
+	if err != nil {
+		return t, err
+	}
+	rules := Rules{Group: c.group, Terms: append(append([]string{}, c.terms...), learned.Words...),
+		MerchantKeys: learned.MerchantKeys, Categories: c.categories, Places: c.places}
 	end := today
 	if c.end != nil {
 		end = *c.end
@@ -136,7 +286,12 @@ func TagContext(ctx context.Context, q db.Q, hh, id int64, today time.Time) (Tag
 		end = lim
 	}
 	rows, err := q.Query(ctx, `SELECT e.id, e.entry_date, e.narration, -p.amount_paise,
-		COALESCE(prop.counterparty, ''), COALESCE(prop.city, ''), sw.group_id,
+		COALESCE(prop.counterparty, ''), COALESCE(prop.merchant_key, ''), COALESCE(prop.city, ''), sw.group_id,
+		COALESCE((SELECT tp.category_account_id FROM txn_proposal tp WHERE tp.entry_id = e.id AND tp.category_account_id IS NOT NULL
+		          ORDER BY tp.id DESC LIMIT 1),
+		         (SELECT cp.account_id FROM posting cp JOIN account a ON a.id = cp.account_id
+		          WHERE cp.entry_id = e.id AND cp.amount_paise > 0 AND a.kind = 'expense'
+		            AND NOT EXISTS (SELECT 1 FROM account_registry r WHERE r.account_id = a.id) ORDER BY cp.id LIMIT 1)),
 		COALESCE(CASE WHEN ta.spent_by_member_id = ANY($5) THEN ta.spent_by_member_id END,
 		         CASE WHEN ar.legal_owner_member_id = ANY($5) THEN ar.legal_owner_member_id END,
 		         (SELECT min(aa.member_id) FROM account_access aa WHERE aa.registry_id = ar.id AND aa.member_id = ANY($5)))
@@ -144,7 +299,7 @@ func TagContext(ctx context.Context, q db.Q, hh, id int64, today time.Time) (Tag
 		JOIN posting p ON p.entry_id = e.id AND p.amount_paise < 0
 		JOIN account_registry ar ON ar.account_id = p.account_id AND ar.household_id = e.household_id
 		LEFT JOIN txn_attribution ta ON ta.entry_id = e.id
-		LEFT JOIN LATERAL (SELECT tp.counterparty, pl.city FROM txn_proposal tp LEFT JOIN place pl ON pl.id = tp.place_id
+		LEFT JOIN LATERAL (SELECT tp.counterparty, tp.merchant_key, pl.city FROM txn_proposal tp LEFT JOIN place pl ON pl.id = tp.place_id
 		                   WHERE tp.entry_id = e.id ORDER BY (pl.city IS NULL), tp.id LIMIT 1) prop ON true
 		LEFT JOIN LATERAL (SELECT sl.group_id FROM splitwise_match sm JOIN splitwise_link sl ON sl.id = sm.link_id
 		                   WHERE sm.bank_entry_id = e.id ORDER BY sl.id LIMIT 1) sw ON true
@@ -163,7 +318,8 @@ func TagContext(ctx context.Context, q db.Q, hh, id int64, today time.Time) (Tag
 	cands, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (Candidate, error) {
 		var x Candidate
 		var ask *int64
-		err := r.Scan(&x.EntryID, &x.Date, &x.Narration, &x.AmountPaise, &x.Counterpart, &x.PlaceCity, &x.GroupID, &ask)
+		err := r.Scan(&x.EntryID, &x.Date, &x.Narration, &x.AmountPaise, &x.Counterpart, &x.MerchantKey, &x.PlaceCity,
+			&x.GroupID, &x.CategoryID, &ask)
 		if ask != nil {
 			x.AskMember = *ask
 		}
@@ -179,7 +335,7 @@ func TagContext(ctx context.Context, q db.Q, hh, id int64, today time.Time) (Tag
 			continue // an entry with two debit postings on registry accounts
 		}
 		seen[x.EntryID] = true
-		v, _ := Decide(x, c.places, c.group)
+		v, _ := Decide(x, rules)
 		switch v {
 		case VerdictTag:
 			tag, err := q.Exec(ctx, `INSERT INTO txn_context (entry_id, context_id, set_by) VALUES ($1, $2, 'agent')

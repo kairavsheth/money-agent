@@ -853,8 +853,27 @@ func (s *Service) reminder(ctx context.Context, tx pgx.Tx, c capture.Caller, id 
 // Contexts: a proposed context (contexts become active only once confirmed on the Contexts screen).
 
 func (s *Service) context(ctx context.Context, tx pgx.Tx, c capture.Caller, id int64, transcript string, in Intent, by string, at time.Time, ask askFn) (Response, error) {
-	if in.Place == "" {
-		return ask("Where?", nil)
+	name, kind := strings.TrimSpace(in.Name), in.ContextKind
+	if name == "" {
+		name = in.Place
+	}
+	if name == "" {
+		return ask("Where, or what is it for?", nil)
+	}
+	if kind == "" {
+		kind = "trip"
+		if in.Place == "" {
+			kind = "other"
+		}
+	}
+	var places []string
+	if in.Place != "" {
+		places = []string{in.Place}
+	}
+	var budget *int64
+	if in.BudgetPaise > 0 {
+		b := in.BudgetPaise
+		budget = &b
 	}
 	var starts, ends *time.Time
 	if t, err := time.Parse("2006-01-02", in.StartsOn); err == nil {
@@ -869,8 +888,8 @@ func (s *Service) context(ctx context.Context, tx pgx.Tx, c capture.Caller, id i
 	// contexts.Create proposes it (and asks in the inbox); the key makes a resend propose nothing new.
 	me := c.MemberID
 	key := fmt.Sprintf("dictation:%d", id)
-	cid, _, err := contexts.Create(ctx, tx, c.HouseholdID, contexts.New{Kind: "trip", Name: in.Place, StartsOn: starts, EndsOn: ends,
-		ProposedFrom: "dictation", MemberIDs: []int64{me}, Places: []string{in.Place}, ProposalKey: key, CreatedBy: &me})
+	cid, _, err := contexts.Create(ctx, tx, c.HouseholdID, contexts.New{Kind: kind, Name: name, StartsOn: starts, EndsOn: ends,
+		BudgetPaise: budget, ProposedFrom: "dictation", MemberIDs: []int64{me}, Places: places, ProposalKey: key, CreatedBy: &me})
 	if err != nil {
 		return Response{}, err
 	}
@@ -882,6 +901,13 @@ func (s *Service) context(ctx context.Context, tx pgx.Tx, c capture.Caller, id i
 	if _, err := tx.Exec(ctx, `UPDATE dictation SET context_id = $2 WHERE id = $1`, id, cid); err != nil {
 		return Response{}, err
 	}
+	msg := "Proposed a context: " + name
+	if kind == "trip" {
+		msg = "Proposed a trip context: " + name
+	}
+	if budget != nil {
+		msg += " (budget " + splitwise.Rupees(*budget) + ")"
+	}
 	return save(ctx, tx, id, transcript, in, by, "done", OutContext, map[string]any{"context_id": cid,
-		"message": "Proposed a trip context: " + in.Place + ". Confirm it on the Contexts screen."})
+		"message": msg + ". Confirm it on the Contexts screen."})
 }

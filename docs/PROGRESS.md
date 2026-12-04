@@ -388,7 +388,8 @@ payout email matches a bank credit, and every mutual-fund purchase and redemptio
 
 ## P4 Context (in progress)
 
-Exit check: one real trip tagged at least 90% correctly; no refund missed.
+Exit check: one real budgeted context (a trip, event, project or renovation) tagged at least 90%
+correctly; no refund missed.
 
 ### Obligations engine
 
@@ -463,8 +464,8 @@ Built:
   captured debits over 60 days; ≥2 consecutive days elsewhere). A booking or group over an existing trip's
   dates joins it. Each proposal opens a `context_proposed` inbox item; confirm/reject via the API; a rejected
   proposal is never proposed again (`context.proposal_key`).
-- Tagging (job `contexts`, every 15 minutes, and on confirm): members' debits in the window, tagged by the
-  agent when the Splitwise item they paid is in the context's group, the phone's place city is one of the
+- Tagging (job `contexts`, every 15 minutes, and on confirm; rules since reworked for any budgeted context, see
+  *Generic budgeted contexts* below): members' debits in the window, tagged by the agent when the Splitwise item they paid is in the context's group, the phone's place city is one of the
   context's places, or the narration/payee names one; skipped when the phone was elsewhere; otherwise one
   batched `context_question` per (context, member) with up to 10 entries. Member tags (`set_by user`) and
   "not part of this" (`txn_context_excluded`) are never changed by the agent. Household transfers,
@@ -485,7 +486,41 @@ Not yet:
 - Calendar and dictation proposals; auto-closing a trip after it ends; un-proposing a trip whose bookings are
   all cancelled; a refund matched to a credit (the obligation matcher is another thread's).
 - Spend counts every tagged entry's amount (a refund tagged by a member is not netted).
-- The P4 exit check (one real trip tagged ≥90% correctly) needs a real trip.
+- The P4 exit check (one real budgeted context tagged ≥90% correctly) needs a real one: a trip, an event,
+  a project or a renovation.
+
+### Generic budgeted contexts
+
+The owner widened P4 from trips to any budgeted context: an event (wedding, party), a project, a
+renovation or anything else. Built (migration `040_context_generic.sql`):
+
+- Kind `other` (default for a context made through the API or a Splitwise-group proposal; bookings and
+  city clusters still propose `trip`). `PATCH /contexts/{id}` can change the kind.
+- `context.match_terms` (vendor or payee words a member sets, ≤ 20, 2–40 characters) and
+  `context.category_account_ids` (linked categories, checked to be the household's Expenses/Income
+  accounts outside the registry). `GET` also returns `learned_terms`: the merchant keys and counterparty
+  words (≥ 4 letters, payment noise left out) of captured payments members tagged to it by hand.
+- `contexts.Decide` reworked around generic signals, in order: Splitwise group → tag; match/learned
+  terms or learned payee → tag; linked category → ask; location only when the context has places
+  (in a place → tag, elsewhere → skip, narration names a place → tag); otherwise ask only when it has
+  places. A home-city wedding or renovation (no places) no longer skips every spend as "elsewhere", and
+  a three-month renovation no longer asks about every debit in its window.
+- Dictation: "wedding budget 5 lakh", "start a project for the kitchen renovation, budget 2 lakh",
+  "Diwali party budget 30k", "ganpati puja ka budget 25 hazaar" propose a context with kind event
+  (wedding, party, function, puja, birthday, anniversary …), project (renovation, repair, project,
+  interior …) or other, the amount said as its budget and a name from the words; "spent 5k from the
+  party budget" stays an expense. 10 new parser cases.
+- Wording: questions, comments and docs say "context" or the context's name; trip wording stays only
+  where it is about trips (booking and city-cluster proposals).
+- Tests: `Decide` table (every rule, including a home-city event with no places), a renovation (terms
+  tagged, a hand-tagged vendor learned and its next payment tagged, category spends asked, home spends
+  neither tagged nor asked), a wedding with a Splitwise group and a budget alert, create validation,
+  the API (`TestContextsAPIGeneric`), and the synthetic trip still at 9 of 10 tagged.
+
+Not yet:
+
+- Learned terms come only from captured payments (a hand-tagged statement line has no payee to learn).
+- A linked category asks even when a location signal would tag (rule order as specified).
 
 ### Dictation, cash floats, bills and the family calendar
 
