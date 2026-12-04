@@ -93,6 +93,7 @@ func (s *Server) Handler() http.Handler {
 	s.contextRoutes(mux)
 	s.familyRoutes(mux)
 	s.splitwiseRoutes(mux)
+	s.homeRoutes(mux)
 	return mux
 }
 

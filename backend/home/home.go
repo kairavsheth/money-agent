@@ -1,0 +1,349 @@
+// Package home builds the phone's one screen: a few glance figures and the cards that need the
+// member, each carrying the one-tap actions the phone runs. The phone draws whatever arrives, so a
+// new kind of card needs no app update.
+package home
+
+import (
+	"encoding/json"
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/kairavsheth/money-agent/backend/capture"
+	"github.com/kairavsheth/money-agent/backend/splitwise"
+)
+
+// Action types the phone knows how to run.
+const (
+	// Call sends Method Path with Body as the member's own signed request.
+	Call = "call"
+	// Change opens the phone's category picker for ProposalID.
+	Change = "change"
+	// Pay opens the member's UPI app with VPA, Payee, AmountPaise and Note filled in.
+	Pay = "pay"
+	// Copy puts Text on the clipboard.
+	Copy = "copy"
+	// LinkSplitwise starts linking the member's own Splitwise.
+	LinkSplitwise = "link_splitwise"
+	// Snooze hides the card on this phone for Hours.
+	Snooze = "snooze"
+)
+
+type Action struct {
+	Label       string `json:"label"`
+	Primary     bool   `json:"primary,omitempty"`
+	Type        string `json:"type"`
+	Method      string `json:"method,omitempty"`
+	Path        string `json:"path,omitempty"`
+	Body        any    `json:"body,omitempty"`
+	ProposalID  int64  `json:"proposal_id,omitempty"`
+	VPA         string `json:"vpa,omitempty"`
+	Payee       string `json:"payee,omitempty"`
+	AmountPaise int64  `json:"amount_paise,omitempty"`
+	Note        string `json:"note,omitempty"`
+	Text        string `json:"text,omitempty"`
+	Hours       int    `json:"hours,omitempty"`
+	// Done is the short line the phone shows once the action worked.
+	Done string `json:"done,omitempty"`
+	// Clears: the card goes away once the action worked.
+	Clears bool `json:"clears,omitempty"`
+}
+
+type Card struct {
+	ID      string    `json:"id"` // stable across refreshes: "p:12", "i:40", "i:40:7"
+	Kind    string    `json:"kind"`
+	Tag     string    `json:"tag"`
+	Title   string    `json:"title"`
+	Body    string    `json:"body,omitempty"`
+	At      time.Time `json:"at"`
+	Actions []Action  `json:"actions"`
+	rank    int
+}
+
+type Glance struct {
+	Key         string `json:"key"` // month | context | people
+	Label       string `json:"label"`
+	ValuePaise  int64  `json:"value_paise"`
+	BudgetPaise *int64 `json:"budget_paise,omitempty"`
+	ContextID   *int64 `json:"context_id,omitempty"`
+	Note        string `json:"note,omitempty"`
+}
+
+type Home struct {
+	Glance []Glance `json:"glance"`
+	Cards  []Card   `json:"cards"`
+}
+
+type Member struct {
+	ID   int64
+	Name string
+}
+
+// InboxItem is an open inbox row the member can see.
+type InboxItem struct {
+	ID        int64
+	Kind      string
+	Title     string
+	Payload   json.RawMessage
+	CreatedAt time.Time
+}
+
+// Cards turns proposals waiting on the member and their open inbox items into cards, most
+// pressing first.
+func Cards(props []capture.Proposal, items []InboxItem, members []Member, me int64) []Card {
+	out := []Card{}
+	for _, p := range props {
+		if c, ok := proposalCard(p, members, me); ok {
+			out = append(out, c)
+		}
+	}
+	for _, it := range items {
+		out = append(out, inboxCards(it)...)
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].rank != out[j].rank {
+			return out[i].rank < out[j].rank
+		}
+		return out[i].At.After(out[j].At)
+	})
+	return out
+}
+
+func answer(body map[string]any) (string, string, any) { return "POST", "/answers", body }
+
+func proposalCard(p capture.Proposal, members []Member, me int64) (Card, bool) {
+	who := "an unknown payee"
+	if p.Counterparty != nil && *p.Counterparty != "" {
+		who = *p.Counterparty
+	}
+	title := Rupees(p.AmountPaise) + " at " + who
+	if p.Direction == "credit" {
+		title = Rupees(p.AmountPaise) + " from " + who
+	}
+	c := Card{ID: fmt.Sprintf("p:%d", p.ID), Title: title, At: p.OccurredAt}
+	from := ""
+	if p.Account != nil {
+		from = Short(*p.Account)
+	}
+	kind := ""
+	if p.NudgeKind != nil {
+		kind = *p.NudgeKind
+	}
+	switch kind {
+	case "auto_posted":
+		return Card{}, false // filed already; History shows it
+	case "who_made":
+		c.Kind, c.Tag, c.rank = "who_made", "Who made this?", 0
+		c.Body = joinDot("Paid from "+orDash(from), "Pick who spent it")
+		for i, m := range members {
+			if i == 4 {
+				break
+			}
+			label, done := m.Name, "Marked as "+m.Name+"’s"
+			if m.ID == me {
+				label, done = "Me", "Marked as yours"
+			}
+			method, path, body := answer(map[string]any{"proposal_id": p.ID, "action": "who", "spent_by_member_id": m.ID})
+			c.Actions = append(c.Actions, Action{Label: label, Primary: m.ID == me, Type: Call, Method: method, Path: path, Body: body,
+				Done: done, Clears: true})
+		}
+		return c, true
+	}
+	c.Kind, c.Tag, c.rank = "new_spend", "New spend", 1
+	if p.Direction == "credit" {
+		c.Tag = "Money in"
+	}
+	guess := ""
+	if p.Suggested != nil {
+		guess = Short(*p.Suggested)
+	}
+	if guess != "" {
+		c.Body = joinDot(from, "Looks like "+guess)
+		method, path, body := answer(map[string]any{"proposal_id": p.ID, "action": "confirm"})
+		c.Actions = append(c.Actions, Action{Label: "Looks right", Primary: true, Type: Call, Method: method, Path: path, Body: body,
+			Done: "Filed as " + guess, Clears: true})
+	} else {
+		c.Body = joinDot(from, "What was it?")
+	}
+	c.Actions = append(c.Actions, Action{Label: "Change", Primary: guess == "", Type: Change, ProposalID: p.ID})
+	method, path, body := answer(map[string]any{"proposal_id": p.ID, "action": "reject"})
+	c.Actions = append(c.Actions, Action{Label: "Not a payment", Type: Call, Method: method, Path: path, Body: body,
+		Done: "Left out", Clears: true})
+	return c, true
+}
+
+func dismiss(id int64, label string, primary bool) Action {
+	return Action{Label: label, Primary: primary, Type: Call, Method: "POST", Path: fmt.Sprintf("/inbox/%d/dismiss", id), Done: "Done", Clears: true}
+}
+
+func inboxCards(it InboxItem) []Card {
+	var p map[string]any
+	_ = json.Unmarshal(it.Payload, &p)
+	tag, rank := tagFor(it.Kind)
+	c := Card{ID: fmt.Sprintf("i:%d", it.ID), Kind: it.Kind, Tag: tag, Title: it.Title, At: it.CreatedAt, rank: rank}
+	switch it.Kind {
+	case "settle_up":
+		vpa, _ := p["vpa"].(string)
+		name, _ := p["creditor_name"].(string)
+		amt := int64(num(p["amount_paise"]))
+		if vpa != "" && amt > 0 {
+			c.Body = "Opens your UPI app with the amount filled in."
+			c.Actions = []Action{{Label: "Pay " + Rupees(amt), Primary: true, Type: Pay, VPA: vpa, Payee: name, AmountPaise: amt,
+				Note: "Settle up", Done: "Settles here once the debit lands"}}
+		} else {
+			c.Body = "There's no UPI ID on file for " + orDash(name) + " yet."
+		}
+		c.Actions = append(c.Actions, Action{Label: "Later", Type: Snooze, Hours: 24, Done: "I'll show it again tomorrow", Clears: true})
+		return []Card{c}
+	case "context_proposed":
+		id := int64(num(p["context_id"]))
+		if id == 0 {
+			break
+		}
+		name, _ := p["name"].(string)
+		c.Tag, c.Title = "New plan?", it.Title
+		c.Actions = []Action{
+			{Label: "Yes, track it", Primary: true, Type: Call, Method: "POST", Path: fmt.Sprintf("/contexts/%d/confirm", id),
+				Done: orDash(name) + " is on", Clears: true},
+			{Label: "No", Type: Call, Method: "POST", Path: fmt.Sprintf("/contexts/%d/reject", id), Done: "Dropped", Clears: true},
+		}
+		return []Card{c}
+	case "context_question":
+		id := int64(num(p["context_id"]))
+		name, _ := p["context_name"].(string)
+		entries, _ := p["entries"].([]any)
+		var out []Card
+		for _, e := range entries {
+			m, _ := e.(map[string]any)
+			eid := int64(num(m["entry_id"]))
+			if id == 0 || eid == 0 {
+				continue
+			}
+			narr, _ := m["narration"].(string)
+			date, _ := m["date"].(string)
+			body := map[string]any{"entry_ids": []int64{eid}}
+			path := fmt.Sprintf("/contexts/%d/tag", id)
+			out = append(out, Card{ID: fmt.Sprintf("i:%d:%d", it.ID, eid), Kind: it.Kind, Tag: orDash(name), rank: rank, At: it.CreatedAt,
+				Title: joinDot(Rupees(int64(num(m["amount_paise"]))), narr), Body: joinDot("Part of "+orDash(name)+"?", date),
+				Actions: []Action{
+					{Label: "Yes", Primary: true, Type: Call, Method: "POST", Path: path, Body: body, Done: "Added to " + orDash(name), Clears: true},
+					{Label: "No", Type: Call, Method: "DELETE", Path: path, Body: body, Done: "Kept out of " + orDash(name), Clears: true},
+				}})
+		}
+		if len(out) > 0 {
+			return out
+		}
+	case "refund_overdue", "reimbursement_followup":
+		if f, ok := p["follow_up"].(map[string]any); ok {
+			subj, _ := f["subject"].(string)
+			body, _ := f["body"].(string)
+			if body != "" {
+				c.Body = "A follow-up email is drafted."
+				c.Actions = []Action{{Label: "Copy follow-up", Primary: true, Type: Copy, Text: strings.TrimSpace(subj + "\n\n" + body), Done: "Copied"}}
+			}
+		}
+		c.Actions = append(c.Actions, dismiss(it.ID, "Got it", len(c.Actions) == 0))
+		return []Card{c}
+	case "splitwise_relink":
+		c.Actions = []Action{{Label: "Link Splitwise", Primary: true, Type: LinkSplitwise}, dismiss(it.ID, "Not now", false)}
+		return []Card{c}
+	}
+	c.Actions = []Action{dismiss(it.ID, "Got it", true)}
+	return []Card{c}
+}
+
+// tagFor is the short label above a card, and how soon it should be seen (lower first).
+func tagFor(kind string) (string, int) {
+	switch kind {
+	case "settle_up":
+		return "Settle up", 2
+	case "card_bill_due":
+		return "Card bill", 2
+	case "bill_due", "bill_missed":
+		return "Bill", 2
+	case "bill_jump":
+		return "Bill went up", 3
+	case "advance_tax", "tax_harvest":
+		return "Tax", 2
+	case "deadline_due":
+		return "Deadline", 2
+	case "refund_overdue":
+		return "Refund", 3
+	case "reimbursement_followup":
+		return "Reimbursement", 3
+	case "context_proposed":
+		return "New plan?", 3
+	case "context_question", "context_budget":
+		return "Budget", 3
+	case "subscription_alert":
+		return "Subscription", 3
+	case "float_low":
+		return "Cash", 3
+	case "dictation_reminder":
+		return "Reminder", 2
+	case "details_overdue":
+		return "Needs details", 3
+	case "missing_transaction":
+		return "Missing payment", 4
+	case "splitwise_mismatch", "splitwise_relink", "splitwise_unmatched":
+		return "Splitwise", 4
+	case "statement_locked", "statement_unmatched", "statement_unreadable":
+		return "Statement", 4
+	case "model_ask", "model_promotion", "gate_disabled", "gate_widened":
+		return "To approve", 4
+	case "registry_prompt":
+		return "Account", 4
+	case "digest":
+		return "Today", 5
+	case "sync_error", "books_mismatch", "unsupported_currency":
+		return "Check", 5
+	}
+	if strings.Contains(kind, "broker") || strings.Contains(kind, "holdings") || strings.Contains(kind, "funds") ||
+		strings.Contains(kind, "cas") || strings.Contains(kind, "acquisition") || strings.Contains(kind, "payout") ||
+		strings.Contains(kind, "settlement") || strings.Contains(kind, "instrument") {
+		return "Investments", 4
+	}
+	return "For you", 5
+}
+
+// Short is an account name for people: "Expenses:Food:Dining" → "Food · Dining",
+// "Assets:Bank:HDFC 4417" → "HDFC 4417".
+func Short(name string) string {
+	parts := strings.Split(name, ":")
+	switch parts[0] {
+	case "Expenses", "Income":
+		parts = parts[1:]
+	case "Assets", "Liabilities", "Equity":
+		return parts[len(parts)-1]
+	}
+	if len(parts) > 2 {
+		parts = parts[len(parts)-2:]
+	}
+	return strings.Join(parts, " · ")
+}
+
+// Rupees formats paise the Indian way, without paise when they're zero: ₹1,24,000.
+func Rupees(p int64) string { return splitwise.Rupees(p) }
+
+func joinDot(parts ...string) string {
+	var keep []string
+	for _, p := range parts {
+		if strings.TrimSpace(p) != "" {
+			keep = append(keep, p)
+		}
+	}
+	return strings.Join(keep, " · ")
+}
+
+func orDash(s string) string {
+	if s == "" {
+		return "them"
+	}
+	return s
+}
+
+func num(v any) float64 {
+	f, _ := v.(float64)
+	return f
+}

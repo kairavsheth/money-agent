@@ -1,0 +1,167 @@
+package api_test
+
+import (
+	"context"
+	"fmt"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/kairavsheth/money-agent/backend/api"
+	"github.com/kairavsheth/money-agent/backend/db"
+	"github.com/kairavsheth/money-agent/backend/household"
+	"github.com/kairavsheth/money-agent/backend/testdb"
+)
+
+func cardByID(out map[string]any, id string) map[string]any {
+	cards, _ := out["cards"].([]any)
+	for _, c := range cards {
+		m := c.(map[string]any)
+		if m["id"] == id {
+			return m
+		}
+	}
+	return nil
+}
+
+func TestHomeAPI(t *testing.T) {
+	d := testdb.New(t)
+	ctx := context.Background()
+	var hh, dadID int64
+	var adminCode, memberCode string
+	if err := db.InTx(ctx, d.Sys, func(tx pgx.Tx) error {
+		var err error
+		if hh, dadID, err = household.Create(ctx, tx, "Test", "Dad"); err != nil {
+			return err
+		}
+		if adminCode, err = household.CreateInvite(ctx, tx, hh, nil, household.InviteRequest{MemberID: &dadID}); err != nil {
+			return err
+		}
+		memberCode, err = household.CreateInvite(ctx, tx, hh, &dadID, household.InviteRequest{DisplayName: "Kairav"})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer((&api.Server{Sys: d.Sys, App: d.App, Scheduler: okScheduler{}}).Handler())
+	defer srv.Close()
+	dad := register(t, srv, adminCode)
+	kairav := register(t, srv, memberCode)
+
+	if st, _ := (&phone{t: t, srv: srv}).json("GET", "/home", nil); st != 401 {
+		t.Fatalf("unsigned: %d", st)
+	}
+	if st, out := kairav.json("POST", "/accounts", map[string]any{"kind": "bank", "institution": "Synthetic Bank", "last4": "2210"}); st != 201 {
+		t.Fatalf("account: %d %v", st, out)
+	}
+
+	at := time.Now().Add(-time.Minute).UTC().Truncate(time.Second)
+	ev := map[string]any{"client_id": "sms-1", "source": "sms", "sender": "VM-SYNBNK", "received_at": at,
+		"text_redacted": "Rs.450.00 debited from a/c XX2210 to VPA swiggy@icici",
+		"parsed": map[string]any{"amount_paise": 45000, "direction": "debit", "account_last4": "2210", "account_kind": "bank",
+			"reference": "402912345678", "counterparty": "Swiggy", "vpa": "swiggy@icici"}}
+	st, out := kairav.json("POST", "/events", map[string]any{"events": []any{ev}})
+	if st != 200 {
+		t.Fatalf("events: %d %v", st, out)
+	}
+	pid := int64(out["results"].([]any)[0].(map[string]any)["proposal_id"].(float64))
+
+	st, out = kairav.json("GET", "/home", nil)
+	if st != 200 {
+		t.Fatalf("home: %d %v", st, out)
+	}
+	card := cardByID(out, fmt.Sprintf("p:%d", pid))
+	if card == nil || card["title"] != "₹450 at Swiggy" || card["tag"] != "New spend" {
+		t.Fatalf("proposal card: %v", out["cards"])
+	}
+	labels := map[string]map[string]any{}
+	for _, a := range card["actions"].([]any) {
+		m := a.(map[string]any)
+		labels[m["label"].(string)] = m
+	}
+	if labels["Change"]["type"] != "change" || int64(labels["Change"]["proposal_id"].(float64)) != pid ||
+		labels["Not a payment"]["path"] != "/answers" {
+		t.Fatalf("actions: %v", card["actions"])
+	}
+	glance := map[string]map[string]any{}
+	for _, g := range out["glance"].([]any) {
+		m := g.(map[string]any)
+		glance[m["key"].(string)] = m
+	}
+	if glance["month"] == nil || glance["people"] == nil || glance["people"]["note"] != "all square" {
+		t.Fatalf("glance: %v", out["glance"])
+	}
+	// Dad isn't asked about Kairav's payment.
+	if _, out := dad.json("GET", "/home", nil); cardByID(out, fmt.Sprintf("p:%d", pid)) != nil {
+		t.Fatalf("dad sees kairav's card: %v", out)
+	}
+
+	// Answer it the way the phone runs a "call" action, then it's in History and not on the home screen.
+	if st, out := kairav.json("POST", "/answers", map[string]any{"proposal_id": pid, "action": "change", "category": "Expenses:Food:Groceries"}); st != 200 {
+		t.Fatalf("answer: %d %v", st, out)
+	}
+	if _, out := kairav.json("GET", "/home", nil); cardByID(out, fmt.Sprintf("p:%d", pid)) != nil {
+		t.Fatalf("answered card still shown: %v", out["cards"])
+	}
+	st, out = kairav.json("GET", "/timeline", nil)
+	items, _ := out["items"].([]any)
+	if st != 200 || len(items) != 1 {
+		t.Fatalf("timeline: %d %v", st, out)
+	}
+	row := items[0].(map[string]any)
+	if row["kind"] != "spend" || row["amount_paise"].(float64) != -45000 || row["category"] != "Food · Groceries" {
+		t.Fatalf("row: %v", row)
+	}
+	if _, out := kairav.json("GET", "/timeline?q=groceries", nil); len(out["items"].([]any)) != 1 {
+		t.Fatalf("search by category: %v", out)
+	}
+	if _, out := kairav.json("GET", "/timeline?q=petrol", nil); len(out["items"].([]any)) != 0 {
+		t.Fatalf("search miss: %v", out)
+	}
+	if _, out := dad.json("GET", "/timeline", nil); len(out["items"].([]any)) != 0 {
+		t.Fatalf("dad sees kairav's private account: %v", out)
+	}
+	if st, _ := kairav.json("GET", "/timeline?before=3-12-2026", nil); st != 400 {
+		t.Fatalf("bad date: %d", st)
+	}
+
+	// Inbox items become cards; "Got it" dismisses only the member's own.
+	var kid int64
+	var deadline, settleUp int64
+	if err := db.InTx(ctx, d.Sys, func(tx pgx.Tx) error {
+		if err := tx.QueryRow(ctx, `SELECT id FROM member WHERE household_id = $1 AND id <> $2`, hh, dadID).Scan(&kid); err != nil {
+			return err
+		}
+		if err := tx.QueryRow(ctx, `INSERT INTO inbox_item (household_id, member_id, kind, dedupe_key, title)
+			VALUES ($1, $2, 'deadline_due', 'd1', 'Car insurance renews on 9 Dec') RETURNING id`, hh, kid).Scan(&deadline); err != nil {
+			return err
+		}
+		return tx.QueryRow(ctx, `INSERT INTO inbox_item (household_id, member_id, kind, dedupe_key, title, payload)
+			VALUES ($1, $2, 'settle_up', 's1', 'Pay Dad ₹2,150 to settle up',
+			        '{"vpa":"dad@okbank","creditor_name":"Dad","amount_paise":215000}') RETURNING id`, hh, kid).Scan(&settleUp)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, out = kairav.json("GET", "/home", nil)
+	dl := cardByID(out, fmt.Sprintf("i:%d", deadline))
+	su := cardByID(out, fmt.Sprintf("i:%d", settleUp))
+	if dl == nil || dl["tag"] != "Deadline" || su == nil {
+		t.Fatalf("inbox cards: %v", out["cards"])
+	}
+	pay := su["actions"].([]any)[0].(map[string]any)
+	if pay["type"] != "pay" || pay["vpa"] != "dad@okbank" || pay["amount_paise"].(float64) != 215000 || pay["label"] != "Pay ₹2,150" {
+		t.Fatalf("pay action: %v", pay)
+	}
+	got := dl["actions"].([]any)[0].(map[string]any)
+	path := got["path"].(string)
+	if st, _ := dad.json("POST", path, nil); st != 404 {
+		t.Fatalf("dad dismissing kairav's item: %d", st)
+	}
+	if st, out := kairav.json(got["method"].(string), path, nil); st != 200 || out["status"] != "dismissed" {
+		t.Fatalf("dismiss: %d %v", st, out)
+	}
+	if _, out := kairav.json("GET", "/home", nil); cardByID(out, fmt.Sprintf("i:%d", deadline)) != nil {
+		t.Fatalf("dismissed card still shown")
+	}
+}
