@@ -44,6 +44,24 @@ Exit check: one month of ledger matches the bank statement and Splitwise balance
 - Splitwise read sync per member: incremental from a cursor, edits reverse and repost, deletions reverse,
   non-INR expenses open an item. Settle-ups post to a clearing account until P3 pairs them with the bank
   transfer. `CheckBalances` compares every friend's Splitwise balance with the ledger.
+- Splitwise through an MCP gateway (2026-12-04, owner's decision: the REST API needs Pro). Sync reads
+  through a `splitwise.API` interface with two implementations: the REST `Client` (kept for Pro
+  accounts) and `splitwise.MCP`, a standard-library MCP client over Streamable HTTP (JSON or SSE
+  answers, `Mcp-Session-Id` kept, reconnects once when the session expires) that calls Composio's
+  Splitwise tools `SPLITWISE_GET_CURRENT_USER`, `SPLITWISE_GET_EXPENSES` (`updated_after`, paged by
+  `limit`/`offset`) and `SPLITWISE_GET_FRIENDS`, and unwraps Splitwise's response from Composio's
+  `{"data": ..., "successful": ...}` wrapper. The first call checks the tools are listed and names any
+  missing. Tool names can be overridden with `SPLITWISE_MCP_TOOL_CURRENT_USER/EXPENSES/FRIENDS`.
+  `moneyctl link-splitwise -mcp-url-env VAR -mcp-key-env VAR [-mcp-auth-header x-api-key]` stores
+  only the variable names, in `splitwise_connection.token_env` as
+  `mcp:url=VAR;key=VAR;header=x-api-key` (no migration); a bare name is still a REST key. Network
+  destination: the gateway URL the owner configures (approved by Kairav on 2026-12-04). Tested
+  against a fake Composio-shaped server in JSON and SSE modes; the same sync test passes through both
+  clients. Not yet run against the real Composio server: the tool names are confirmed from
+  Composio's toolkit page, but the argument names and the exact result shape are not published there
+  (the client only sends arguments the tool's schema declares, and finds `user` / `expenses` /
+  `friends` wherever they sit in the result). Zapier's MCP has no list/friends actions, so it can't
+  serve this sync.
 - Nightly books check: deterministic Beancount export for the household and for each member's own view
   (through RLS), `bean-check` via `backend/books/beancheck.py`, every account balance compared with
   Postgres; differences open a "books don't add up" item. Files go to R2 by date.
@@ -60,7 +78,7 @@ Exit check: one month of ledger matches the bank statement and Splitwise balance
 
 ### Exit check evidence
 
-Pending: deploy, link Splitwise, import one month of real statements, then record here the
+Pending: deploy, link Splitwise (through Composio, see docs/deploy.md), import one month of real statements, then record here the
 statement closing balances against ledger balances and the Splitwise friend balances against the ledger.
 
 ## P1 Capture and nudge (in progress)
