@@ -1,0 +1,72 @@
+package money.agent.core
+
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import money.agent.core.api.ApiClient
+import money.agent.core.api.CardAction
+import money.agent.core.api.Signer
+import money.agent.core.api.Signing
+import money.agent.core.api.Transport
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+
+class HomeTest {
+    private class Fixed(val body: String) : Transport {
+        var method = ""; var url = ""; var sent: ByteArray? = null; var headers = emptyMap<String, String>()
+        override fun send(method: String, url: String, headers: Map<String, String>, body: ByteArray?): Pair<Int, ByteArray> {
+            this.method = method; this.url = url; sent = body; this.headers = headers
+            return 200 to this.body.toByteArray()
+        }
+    }
+
+    private fun client(t: Transport, signed: (String) -> Unit = {}) =
+        ApiClient("https://x.example", t, nowSeconds = { 9 }).apply { credentials = ApiClient.Credentials(1, Signer { signed(String(it)); ByteArray(1) }) }
+
+    @Test fun decodesTheServersHome() {
+        val json = """{"glance":[{"key":"month","label":"December spent","value_paise":4821000,"note":"12 payments"},
+            {"key":"context","label":"Goa trip","value_paise":1840000,"budget_paise":2500000,"context_id":4,"note":"74% spent"}],
+          "cards":[{"id":"p:2","kind":"new_spend","tag":"New spend","title":"₹1,240 at Swiggy","body":"Looks like Food","at":"2026-12-04T12:00:00Z",
+            "actions":[{"label":"Looks right","primary":true,"type":"call","method":"POST","path":"/answers","body":{"proposal_id":2,"action":"confirm"},"done":"Filed","clears":true},
+                       {"label":"Change","type":"change","proposal_id":2},
+                       {"label":"Pay ₹2,150","type":"pay","vpa":"dad@okbank","payee":"Dad","amount_paise":215000,"note":"Settle up"}]}]}"""
+        val h = client(Fixed(json)).home()
+        assertEquals(2500000L, h.glance[1].budgetPaise)
+        val a = h.cards[0].actions
+        assertEquals(CardAction.CALL, a[0].type)
+        assertEquals("confirm", (a[0].body as kotlinx.serialization.json.JsonObject)["action"].toString().trim('"'))
+        assertEquals(2L, a[1].proposalId)
+        assertEquals(215000L, a[2].amountPaise)
+    }
+
+    @Test fun timelineEncodesTheQuery() {
+        val t = Fixed("""{"items":[{"key":"r1","entry_id":5,"date":"2026-12-03","narration":"Swiggy","category":"Food","amount_paise":-45000,"kind":"spend","contexts":["Goa trip"]}],"next_before":"2026-09-04"}""")
+        var signed = ""
+        val tl = client(t) { signed = it }.timeline("goa trip", contextId = 4, before = "2026-12-05")
+        assertEquals("https://x.example/timeline?q=goa%20trip&context_id=4&before=2026-12-05", t.url)
+        assertEquals(Signing.signingString("GET", "/timeline?q=goa%20trip&context_id=4&before=2026-12-05", 9, ByteArray(0)), signed)
+        assertEquals(-45000L, tl.items[0].amountPaise)
+    }
+
+    @Test fun sendRunsACardsCall() {
+        val t = Fixed("{}")
+        var signed = ""
+        client(t) { signed = it }.send("DELETE", "/contexts/4/tag", buildJsonObject { put("x", 1) })
+        assertEquals("DELETE", t.method)
+        assertEquals("""{"x":1}""", String(t.sent!!))
+        assertEquals(Signing.signingString("DELETE", "/contexts/4/tag", 9, t.sent!!), signed)
+        assertFailsWith<IllegalArgumentException> { client(t).send("POST", "https://evil.example/x", null) }
+        assertFailsWith<IllegalArgumentException> { client(t).send("POST", "//evil.example/x", null) }
+    }
+}
+
+class QuestionsTest {
+    @Test fun tellsQuestionsFromSearches() {
+        kotlin.test.assertTrue(looksLikeQuestion("how much this trip so far"))
+        kotlin.test.assertTrue(looksLikeQuestion("food?"))
+        kotlin.test.assertTrue(looksLikeQuestion("What did I spend on cabs this month"))
+        kotlin.test.assertFalse(looksLikeQuestion("swiggy"))
+        kotlin.test.assertFalse(looksLikeQuestion("goa trip"))
+        kotlin.test.assertFalse(looksLikeQuestion("how"))
+    }
+}

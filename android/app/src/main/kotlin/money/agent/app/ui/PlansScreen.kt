@@ -458,7 +458,7 @@ private fun dates(from: String?, to: String?): String? = when {
 private fun JsonObject?.str(k: String): String? = (this?.get(k) as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
 private fun JsonObject?.long(k: String): Long? = (this?.get(k) as? JsonPrimitive)?.longOrNull
 
-private val KINDS_OBLIGATION = linkedMapOf(
+internal val KINDS_OBLIGATION = linkedMapOf(
     "refund" to "Refund", "reimbursement" to "Reimbursement", "return_window" to "Return window",
     "card_bill" to "Card bill", "subscription" to "Subscription",
 )

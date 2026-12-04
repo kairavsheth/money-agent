@@ -89,6 +89,24 @@ class Settings @Inject constructor(@ApplicationContext context: Context) {
     private fun nudgedProposals(): List<String> =
         prefs.getString("nudged_questions", "").orEmpty().split(',').filter { it.isNotEmpty() }
 
+    /** Home cards hidden with "Later", as card id to the time (epoch ms) they come back. */
+    @Synchronized
+    fun snoozedCards(now: Long = System.currentTimeMillis()): Set<String> =
+        prefs.getString("snoozed_cards", "").orEmpty().split(',').mapNotNull { e ->
+            val i = e.lastIndexOf('@')
+            if (i <= 0) null else e.substring(i + 1).toLongOrNull()?.takeIf { it > now }?.let { e.substring(0, i) }
+        }.toSet()
+
+    @Synchronized
+    fun snoozeCard(id: String, untilMillis: Long) {
+        val now = System.currentTimeMillis()
+        val keep = prefs.getString("snoozed_cards", "").orEmpty().split(',').filter { e ->
+            val i = e.lastIndexOf('@')
+            i > 0 && e.substring(0, i) != id && (e.substring(i + 1).toLongOrNull() ?: 0) > now
+        }
+        prefs.edit().putString("snoozed_cards", (keep + "$id@$untilMillis").takeLast(200).joinToString(",")).apply()
+    }
+
     /** GET /templates, refreshed daily. */
     var servedTemplates: ServedTemplates?
         get() = prefs.getString("served_templates", null)?.let { runCatching { ApiJson.decodeFromString(ServedTemplates.serializer(), it) }.getOrNull() }

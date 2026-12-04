@@ -175,6 +175,37 @@ class ApiClient(
         call<Heartbeat, Unit>("POST", "/heartbeat", h, Heartbeat.serializer(), null)
     }
 
+    fun home(): Home = call("GET", "/home", null, null, Home.serializer())
+
+    fun timeline(query: String? = null, contextId: Long? = null, before: String? = null, days: Int? = null): Timeline {
+        val params = buildList {
+            query?.trim()?.takeIf { it.isNotEmpty() }?.let { add("q=" + java.net.URLEncoder.encode(it, "UTF-8").replace("+", "%20")) }
+            contextId?.let { add("context_id=$it") }
+            before?.let { add("before=$it") }
+            days?.let { add("days=$it") }
+        }
+        val path = "/timeline" + if (params.isEmpty()) "" else "?" + params.joinToString("&")
+        return call("GET", path, null, null, Timeline.serializer())
+    }
+
+    /**
+     * Runs a card's "call" action: [method] [path] with [body], signed like any other request. Only
+     * paths on this server are allowed. Returns the response body.
+     */
+    fun send(method: String, path: String, body: kotlinx.serialization.json.JsonElement?): String {
+        require(path.startsWith("/") && !path.startsWith("//")) { "not a path on this server: $path" }
+        require(method in setOf("GET", "POST", "PUT", "PATCH", "DELETE")) { "unsupported method $method" }
+        val bytes = body?.let { ApiJson.encodeToString(kotlinx.serialization.json.JsonElement.serializer(), it).toByteArray(Charsets.UTF_8) }
+        val headers = buildMap {
+            put("Accept", "application/json")
+            if (bytes != null) put("Content-Type", "application/json")
+            putAll(signedHeaders(method, path, bytes ?: ByteArray(0)))
+        }
+        val (code, res) = transport.send(method, base + path, headers, bytes)
+        if (code !in 200..299) throw ApiException(code, res.toString(Charsets.UTF_8))
+        return res.toString(Charsets.UTF_8)
+    }
+
     /** A signed POST of raw JSON, for endpoints the phone has no typed call for yet. Returns the body. */
     fun postJson(path: String, json: String): String {
         val body = json.toByteArray(Charsets.UTF_8)
