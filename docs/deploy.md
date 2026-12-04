@@ -100,11 +100,11 @@ They are sealed with `SECRETS_KEY` in `member_secret`, which only the owner role
 ## Amazon Bedrock (optional AI provider)
 
 Bedrock serves the same Claude Haiku 5.5 and Sonnet 5.5 the router uses, billed to an AWS account.
-Set it up instead of `ANTHROPIC_API_KEY` or as well as it: every task lists each Claude model right
-after its Bedrock twin (`bedrock-claude-haiku-5-5`, `bedrock-claude-sonnet-5-5` in
-`backend/router/models.yaml`), so either provider alone is enough, and with both the other one takes
-over when one is down, rate limited or over its monthly cap. The Bedrock cap is `monthly_cap_usd` on
-the `bedrock` provider (USD 5 to start).
+Each Claude model in `backend/router/models.yaml` has two routes, the Claude API first and Bedrock
+second. Every call takes the first route that is configured, inside its budget and working, so
+either provider alone is enough, and with both, Bedrock takes over when the Claude API errors, is
+rate limited or reaches its cap. To prefer Bedrock, move its route first. The `bedrock` provider's
+cap is `monthly_cap_usd` (USD 5 to start); a route can also have its own cap (see docs/router.md).
 
 On the AWS side (console, signed in as an admin of the account):
 
@@ -112,8 +112,8 @@ On the AWS side (console, signed in as an admin of the account):
    is served only through *global* cross-Region inference profiles (`global.anthropic.claude-*`), which
    may run the request in any AWS Region. To keep requests in one geography, use a Region that has a
    geo profile (for example `us-east-1` with `us.anthropic.claude-*`, or `eu-central-1` with `eu.`),
-   set `BEDROCK_REGION` to it and change both `endpoint`s in `models.yaml`; geo profiles cost about 10%
-   more.
+   set `BEDROCK_REGION` to it and change the Bedrock route `endpoint`s in `models.yaml`; geo profiles
+   cost about 10% more (set `price_in`/`price_out` on the route).
 2. **Model access.** Open Amazon Bedrock → Model catalog, open Claude Haiku 5.5 and Claude Sonnet 5.5
    and submit Anthropic's one-time use-case form if the console asks for it. Anthropic models are
    billed through AWS Marketplace, so the account needs a valid payment method, and the first call
@@ -171,9 +171,9 @@ gcloud run services update money-agent --region $REGION \
 | `BEDROCK_REGION` | Default `ap-south-1` |
 
 The variables are `BEDROCK_`-prefixed on purpose, so they never mix with the R2 keys. Without them the
-Bedrock models are skipped like any unconfigured provider. The first call with a new output schema
+Bedrock routes are skipped like any unconfigured provider. The first call with a new output schema
 can take up to about 90 seconds while Bedrock compiles it (cached for 24 hours after); a call that
-times out meanwhile steps up to the next candidate as usual.
+times out meanwhile falls through to the next route or model as usual.
 
 ## Email intake
 

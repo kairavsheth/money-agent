@@ -136,18 +136,19 @@ func TestBedrockFromEnv(t *testing.T) {
 	}
 }
 
-func TestDefaultConfigPairsBedrockTwins(t *testing.T) {
+func TestDefaultConfigClaudeRoutes(t *testing.T) {
 	cfg, err := DefaultConfig()
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, task := range cfg.Tasks {
-		for i, id := range task.Candidates {
-			if strings.HasPrefix(id, "claude-") {
-				if i+1 >= len(task.Candidates) || task.Candidates[i+1] != "bedrock-"+id {
-					t.Errorf("task %s: %s is not followed by its Bedrock twin", task.ID, id)
-				}
-			}
+	for _, id := range []string{"claude-haiku-5-5", "claude-sonnet-5-5"} {
+		m := cfg.Models[id]
+		if len(m.Routes) != 2 || m.Routes[0].Provider != "anthropic" || m.Routes[1].Provider != "bedrock" ||
+			m.Routes[1].Endpoint != "global.anthropic."+id {
+			t.Errorf("%s routes %+v", id, m.Routes)
+		}
+		if m.Provider != "anthropic" || m.Endpoint != id {
+			t.Errorf("%s first route not mirrored: %s %s", id, m.Provider, m.Endpoint)
 		}
 	}
 }

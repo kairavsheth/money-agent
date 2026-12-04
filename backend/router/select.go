@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -38,7 +39,7 @@ type Eval struct {
 	State    string
 }
 
-// ModelUsage is what the call log says about one model right now.
+// ModelUsage is what the call log says about one route of a model right now.
 type ModelUsage struct {
 	LastMinute    int
 	LastDay       int
@@ -50,8 +51,9 @@ type ModelUsage struct {
 // State is everything selection needs besides the config.
 type State struct {
 	Now        time.Time
-	Usage      map[string]ModelUsage // by model id
+	Usage      map[string]ModelUsage // by RouteKey(model, provider)
 	Spend      map[string]int64      // nano-USD this month, by provider
+	RouteSpend map[string]int64      // nano-USD this month, by RouteKey(model, provider)
 	Evals      map[string]Eval       // by model id, for this task
 	Configured map[string]bool       // providers with credentials
 }
@@ -81,43 +83,91 @@ func budgetUse(cfg *Config, st State, provider string) float64 {
 	return float64(st.Spend[provider]) / float64(p.MonthlyCap)
 }
 
+// routeUse is the larger of the route's provider cap use and its own cap use.
+func routeUse(cfg *Config, st State, modelID string, rt Route) float64 {
+	u := budgetUse(cfg, st, rt.Provider)
+	if rt.MonthlyCap > 0 {
+		u = max(u, float64(st.RouteSpend[RouteKey(modelID, rt.Provider)])/float64(rt.MonthlyCap))
+	}
+	return u
+}
+
 // usable reports why m can't take a call right now ("" when it can). It covers what applies to live
-// and shadow calls alike: capabilities, fit, provider, quota, breaker, budget.
+// and shadow calls alike: capabilities and fit, then at least one route that can take the call.
 func usable(cfg *Config, t Task, m Model, inTokens int, st State) string {
+	_, reason := usableRoutes(cfg, t, m, inTokens, st)
+	return reason
+}
+
+// usableRoutes is m with Routes cut to the routes that can take a call now, in priority order, or
+// the reason none can.
+func usableRoutes(cfg *Config, t Task, m Model, inTokens int, st State) (Model, string) {
 	if m.Status == StatusDisabled {
-		return "disabled"
+		return m, "disabled"
 	}
 	for _, n := range t.Needs {
 		if !m.Has(n) {
-			return "lacks " + n
+			return m, "lacks " + n
 		}
 	}
 	if !m.PerMinute && inTokens+t.MaxTokens > m.ContextTokens {
-		return fmt.Sprintf("input of about %d tokens does not fit %d", inTokens, m.ContextTokens)
+		return m, fmt.Sprintf("input of about %d tokens does not fit %d", inTokens, m.ContextTokens)
 	}
-	if !st.Configured[m.Provider] {
-		return "provider " + m.Provider + " not configured"
+	var ok []Route
+	var reasons []string
+	for _, rt := range m.Routes {
+		if r := routeReason(cfg, m, rt, st); r != "" {
+			reasons = append(reasons, r)
+			continue
+		}
+		ok = append(ok, rt)
 	}
-	u := st.Usage[m.ID]
-	if m.Quota.RequestsPerMinute > 0 && u.LastMinute >= m.Quota.RequestsPerMinute {
-		return "over requests per minute"
+	if len(ok) == 0 {
+		return m, strings.Join(reasons, "; ")
 	}
-	if m.Quota.RequestsPerDay > 0 && u.LastDay >= m.Quota.RequestsPerDay {
-		return "over requests per day"
+	out := m
+	out.Routes = ok
+	out.Provider, out.Endpoint = ok[0].Provider, ok[0].Endpoint
+	return out, ""
+}
+
+// routeReason is why one route can't take a call ("" when it can): provider, quota, breaker, budget.
+func routeReason(cfg *Config, m Model, rt Route, st State) string {
+	if !st.Configured[rt.Provider] {
+		return "provider " + rt.Provider + " not configured"
+	}
+	q := m.Quota
+	if rt.Quota != nil {
+		q = *rt.Quota
+	}
+	u := st.Usage[RouteKey(m.ID, rt.Provider)]
+	via := ""
+	if len(m.Routes) > 1 {
+		via = " via " + rt.Provider
+	}
+	if q.RequestsPerMinute > 0 && u.LastMinute >= q.RequestsPerMinute {
+		return "over requests per minute" + via
+	}
+	if q.RequestsPerDay > 0 && u.LastDay >= q.RequestsPerDay {
+		return "over requests per day" + via
 	}
 	if !u.RateLimitedAt.IsZero() && st.Now.Sub(u.RateLimitedAt) < rateLimitCooldown {
-		return "rate limited"
+		return "rate limited" + via
 	}
 	if u.RecentErrors >= breakerErrors && st.Now.Sub(u.LastErrorAt) < breakerCooldown {
-		return "circuit breaker open"
+		return "circuit breaker open" + via
 	}
-	if budgetUse(cfg, st, m.Provider) >= 1 {
-		return "provider " + m.Provider + " over its monthly cap"
+	if budgetUse(cfg, st, rt.Provider) >= 1 {
+		return "provider " + rt.Provider + " over its monthly cap"
+	}
+	if rt.MonthlyCap > 0 && routeUse(cfg, st, m.ID, rt) >= 1 {
+		return "route " + rt.Provider + " over its monthly cap"
 	}
 	return ""
 }
 
-// Plan orders the models to try for one live call.
+// Plan orders the models to try for one live call. Each returned model's Routes holds only the
+// routes that can take the call, in the priority order models.yaml gives them.
 //
 //  1. The pool is the task's candidates plus any model promoted on this task.
 //  2. Drop models that are disabled, lack a capability, can't fit the input, are over quota or
@@ -144,9 +194,8 @@ func Plan(cfg *Config, t Task, inTokens int, st State) (order []Model, skipped [
 	}
 	var proven, listed []Model
 	for _, id := range pool {
-		m := cfg.Models[id]
 		e := st.Evals[id]
-		reason := usable(cfg, t, m, inTokens, st)
+		m, reason := usableRoutes(cfg, t, cfg.Models[id], inTokens, st)
 		if reason == "" && !t.Fixed {
 			switch {
 			case e.State == StateDemoted:
@@ -178,7 +227,7 @@ func Plan(cfg *Config, t Task, inTokens int, st State) (order []Model, skipped [
 	order = append(proven, listed...)
 	if t.Risk == RiskText && !t.Fixed {
 		for _, m := range order {
-			if budgetUse(cfg, st, m.Provider) >= budgetPressure {
+			if routeUse(cfg, st, m.ID, m.Routes[0]) >= budgetPressure {
 				slices.SortStableFunc(order, byPrice)
 				break
 			}
@@ -190,8 +239,8 @@ func Plan(cfg *Config, t Task, inTokens int, st State) (order []Model, skipped [
 // PickShadow chooses the model that shadows a successful live call by winner: a model cheaper than
 // the winner that has the needed capabilities and room in its quota and budget, preferring the one
 // with the fewest scored examples (to learn about it fastest), then the cheapest. Candidate-status
-// and demoted models are eligible: shadowing is how they earn promotion or recover. A provider past
-// 80% of its cap runs no shadows.
+// and demoted models are eligible: shadowing is how they earn promotion or recover. Only routes
+// below 80% of their caps run shadows; the returned model's Routes holds those.
 func PickShadow(cfg *Config, t Task, winner Model, inTokens int, st State) (Model, bool) {
 	if t.Fixed || t.kind() == KindASR {
 		return Model{}, false
@@ -201,10 +250,9 @@ func PickShadow(cfg *Config, t Task, winner Model, inTokens int, st State) (Mode
 		if m.ID == winner.ID || m.unitPrice() >= winner.unitPrice() {
 			continue
 		}
-		if usable(cfg, t, m, inTokens, st) != "" || budgetUse(cfg, st, m.Provider) >= budgetPressure {
-			continue
+		if m, ok := shadowRoutes(cfg, t, m, inTokens, st); ok {
+			pool = append(pool, m)
 		}
-		pool = append(pool, m)
 	}
 	if len(pool) == 0 {
 		return Model{}, false
@@ -240,4 +288,25 @@ func nextState(t Task, e Eval) string {
 		return StatePromoted
 	}
 	return e.State
+}
+
+// shadowRoutes is m with Routes cut to those that may run a shadow call now: usable and below 80%
+// of their caps.
+func shadowRoutes(cfg *Config, t Task, m Model, inTokens int, st State) (Model, bool) {
+	m, reason := usableRoutes(cfg, t, m, inTokens, st)
+	if reason != "" {
+		return m, false
+	}
+	var ok []Route
+	for _, rt := range m.Routes {
+		if routeUse(cfg, st, m.ID, rt) < budgetPressure {
+			ok = append(ok, rt)
+		}
+	}
+	if len(ok) == 0 {
+		return m, false
+	}
+	m.Routes = ok
+	m.Provider, m.Endpoint = ok[0].Provider, ok[0].Endpoint
+	return m, true
 }

@@ -123,28 +123,28 @@ func TestPlanFilters(t *testing.T) {
 		{name: "context too small", cands: []string{"small", "mid"}, inTokens: 91, want: []string{"mid"}, skipped: map[string]string{"small": "does not fit"}},
 		{name: "provider not configured", cands: []string{"orphan", "mid"}, mut: func(s *State) { s.Configured["p3"] = false }, want: []string{"mid"}, skipped: map[string]string{"orphan": "not configured"}},
 		{name: "provider absent from map", cands: []string{"orphan", "mid"}, mut: func(s *State) { delete(s.Configured, "p3") }, want: []string{"mid"}, skipped: map[string]string{"orphan": "not configured"}},
-		{name: "rpm below", cands: []string{"limited"}, mut: func(s *State) { s.Usage["limited"] = ModelUsage{LastMinute: 4} }, want: []string{"limited"}},
-		{name: "rpm reached", cands: []string{"limited", "mid"}, mut: func(s *State) { s.Usage["limited"] = ModelUsage{LastMinute: 5} }, want: []string{"mid"}, skipped: map[string]string{"limited": "per minute"}},
-		{name: "rpd reached", cands: []string{"limited", "mid"}, mut: func(s *State) { s.Usage["limited"] = ModelUsage{LastDay: 10} }, want: []string{"mid"}, skipped: map[string]string{"limited": "per day"}},
-		{name: "rpd below", cands: []string{"limited"}, mut: func(s *State) { s.Usage["limited"] = ModelUsage{LastDay: 9} }, want: []string{"limited"}},
-		{name: "no quota means unlimited", cands: []string{"mid"}, mut: func(s *State) { s.Usage["mid"] = ModelUsage{LastMinute: 1e6, LastDay: 1e9} }, want: []string{"mid"}},
+		{name: "rpm below", cands: []string{"limited"}, mut: func(s *State) { s.Usage["limited@p1"] = ModelUsage{LastMinute: 4} }, want: []string{"limited"}},
+		{name: "rpm reached", cands: []string{"limited", "mid"}, mut: func(s *State) { s.Usage["limited@p1"] = ModelUsage{LastMinute: 5} }, want: []string{"mid"}, skipped: map[string]string{"limited": "per minute"}},
+		{name: "rpd reached", cands: []string{"limited", "mid"}, mut: func(s *State) { s.Usage["limited@p1"] = ModelUsage{LastDay: 10} }, want: []string{"mid"}, skipped: map[string]string{"limited": "per day"}},
+		{name: "rpd below", cands: []string{"limited"}, mut: func(s *State) { s.Usage["limited@p1"] = ModelUsage{LastDay: 9} }, want: []string{"limited"}},
+		{name: "no quota means unlimited", cands: []string{"mid"}, mut: func(s *State) { s.Usage["mid@p1"] = ModelUsage{LastMinute: 1e6, LastDay: 1e9} }, want: []string{"mid"}},
 		{name: "rate limited 59s ago", cands: []string{"cheap", "mid"}, mut: func(s *State) {
-			s.Usage["cheap"] = ModelUsage{RateLimitedAt: uNow.Add(-59 * time.Second)}
+			s.Usage["cheap@p1"] = ModelUsage{RateLimitedAt: uNow.Add(-59 * time.Second)}
 		}, want: []string{"mid"}, skipped: map[string]string{"cheap": "rate limited"}},
 		{name: "rate limited 1 minute ago clears", cands: []string{"cheap", "mid"}, mut: func(s *State) {
-			s.Usage["cheap"] = ModelUsage{RateLimitedAt: uNow.Add(-time.Minute)}
+			s.Usage["cheap@p1"] = ModelUsage{RateLimitedAt: uNow.Add(-time.Minute)}
 		}, want: []string{"cheap", "mid"}},
 		{name: "breaker open 3 errors 4m ago", cands: []string{"cheap", "mid"}, mut: func(s *State) {
-			s.Usage["cheap"] = ModelUsage{RecentErrors: 3, LastErrorAt: uNow.Add(-4 * time.Minute)}
+			s.Usage["cheap@p1"] = ModelUsage{RecentErrors: 3, LastErrorAt: uNow.Add(-4 * time.Minute)}
 		}, want: []string{"mid"}, skipped: map[string]string{"cheap": "circuit breaker"}},
 		{name: "breaker open many errors", cands: []string{"cheap", "mid"}, mut: func(s *State) {
-			s.Usage["cheap"] = ModelUsage{RecentErrors: 9, LastErrorAt: uNow.Add(-time.Second)}
+			s.Usage["cheap@p1"] = ModelUsage{RecentErrors: 9, LastErrorAt: uNow.Add(-time.Second)}
 		}, want: []string{"mid"}, skipped: map[string]string{"cheap": "circuit breaker"}},
 		{name: "breaker closed after 5 minutes", cands: []string{"cheap", "mid"}, mut: func(s *State) {
-			s.Usage["cheap"] = ModelUsage{RecentErrors: 3, LastErrorAt: uNow.Add(-5 * time.Minute)}
+			s.Usage["cheap@p1"] = ModelUsage{RecentErrors: 3, LastErrorAt: uNow.Add(-5 * time.Minute)}
 		}, want: []string{"cheap", "mid"}},
 		{name: "two errors do not open breaker", cands: []string{"cheap", "mid"}, mut: func(s *State) {
-			s.Usage["cheap"] = ModelUsage{RecentErrors: 2, LastErrorAt: uNow.Add(-time.Second)}
+			s.Usage["cheap@p1"] = ModelUsage{RecentErrors: 2, LastErrorAt: uNow.Add(-time.Second)}
 		}, want: []string{"cheap", "mid"}},
 		{name: "budget under cap", cands: []string{"pricey", "mid"}, mut: func(s *State) { s.Spend["p2"] = 9_999_999_999 }, want: []string{"pricey", "mid"}},
 		{name: "budget at cap drops provider", cands: []string{"pricey", "cand", "mid"}, mut: func(s *State) { s.Spend["p2"] = 10_000_000_000 }, want: []string{"mid"}, skipped: map[string]string{"pricey": "monthly cap"}},
@@ -416,9 +416,9 @@ func TestPickShadow(t *testing.T) {
 	t.Run("unusable models skipped", func(t *testing.T) {
 		st := uState()
 		st.Configured = map[string]bool{"p1": true}
-		st.Usage["cheap"] = ModelUsage{RecentErrors: 3, LastErrorAt: uNow}
-		st.Usage["limited"] = ModelUsage{LastMinute: 5}
-		st.Usage["small"] = ModelUsage{RateLimitedAt: uNow}
+		st.Usage["cheap@p1"] = ModelUsage{RecentErrors: 3, LastErrorAt: uNow}
+		st.Usage["limited@p1"] = ModelUsage{LastMinute: 5}
+		st.Usage["small@p1"] = ModelUsage{RateLimitedAt: uNow}
 		if got := pick(tk, "pricey", st); got != "mid" && got != "twin" {
 			t.Errorf("got %q, want mid or twin", got)
 		}

@@ -20,35 +20,37 @@ func monthStart(t time.Time) time.Time {
 // one short-lived connection: nothing is cached between requests.
 func (r *Router) state(ctx context.Context, t Task) (State, error) {
 	now := r.now()
-	st := State{Now: now, Usage: map[string]ModelUsage{}, Spend: map[string]int64{}, Evals: map[string]Eval{},
-		Configured: r.configured()}
-	ids := make([]string, 0, len(r.Cfg.Models))
-	for id := range r.Cfg.Models {
-		ids = append(ids, id)
+	st := State{Now: now, Usage: map[string]ModelUsage{}, Spend: map[string]int64{}, RouteSpend: map[string]int64{},
+		Evals: map[string]Eval{}, Configured: r.configured()}
+	var ids, provs []string
+	for id, m := range r.Cfg.Models {
+		for _, rt := range m.Routes {
+			ids, provs = append(ids, id), append(provs, rt.Provider)
+		}
 	}
 	rows, err := r.Sys.Query(ctx, `
-		SELECT m.id,
-		  (SELECT count(*) FROM model_call c WHERE c.model_id = m.id AND c.at > $2::timestamptz - interval '1 minute'),
-		  (SELECT count(*) FROM model_call c WHERE c.model_id = m.id AND c.at > $2::timestamptz - interval '1 day'),
-		  (SELECT max(c.at) FROM model_call c WHERE c.model_id = m.id AND c.outcome = 'rate_limited'
-		     AND c.at > $2::timestamptz - interval '1 minute'),
+		SELECT m.id, m.provider,
+		  (SELECT count(*) FROM model_call c WHERE c.model_id = m.id AND c.provider = m.provider AND c.at > $3::timestamptz - interval '1 minute'),
+		  (SELECT count(*) FROM model_call c WHERE c.model_id = m.id AND c.provider = m.provider AND c.at > $3::timestamptz - interval '1 day'),
+		  (SELECT max(c.at) FROM model_call c WHERE c.model_id = m.id AND c.provider = m.provider AND c.outcome = 'rate_limited'
+		     AND c.at > $3::timestamptz - interval '1 minute'),
 		  COALESCE(l.outcomes, '{}'), COALESCE(l.ats, '{}')
-		FROM unnest($1::text[]) AS m(id)
+		FROM unnest($1::text[], $2::text[]) AS m(id, provider)
 		LEFT JOIN LATERAL (
 		  SELECT array_agg(x.outcome ORDER BY x.at DESC, x.id DESC) AS outcomes, array_agg(x.at ORDER BY x.at DESC, x.id DESC) AS ats
-		  FROM (SELECT c.id, c.at, c.outcome FROM model_call c WHERE c.model_id = m.id
-		        ORDER BY c.at DESC, c.id DESC LIMIT $3) x
-		) l ON true`, ids, now, breakerErrors)
+		  FROM (SELECT c.id, c.at, c.outcome FROM model_call c WHERE c.model_id = m.id AND c.provider = m.provider
+		        ORDER BY c.at DESC, c.id DESC LIMIT $4) x
+		) l ON true`, ids, provs, now, breakerErrors)
 	if err != nil {
 		return st, fmt.Errorf("router state: %w", err)
 	}
 	for rows.Next() {
-		var id string
+		var id, prov string
 		var u ModelUsage
 		var rl *time.Time
 		var outcomes []string
 		var ats []time.Time
-		if err := rows.Scan(&id, &u.LastMinute, &u.LastDay, &rl, &outcomes, &ats); err != nil {
+		if err := rows.Scan(&id, &prov, &u.LastMinute, &u.LastDay, &rl, &outcomes, &ats); err != nil {
 			rows.Close()
 			return st, err
 		}
@@ -64,13 +66,13 @@ func (r *Router) state(ctx context.Context, t Task) (State, error) {
 			}
 			u.RecentErrors++
 		}
-		st.Usage[id] = u
+		st.Usage[RouteKey(id, prov)] = u
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		return st, err
 	}
-	if st.Spend, err = r.spend(ctx, now); err != nil {
+	if st.Spend, st.RouteSpend, err = r.spend(ctx, now); err != nil {
 		return st, err
 	}
 	erows, err := r.Sys.Query(ctx, `SELECT model_id, n, accuracy::float8, brier::float8, state FROM model_eval WHERE task_id = $1`, t.ID)
@@ -89,24 +91,25 @@ func (r *Router) state(ctx context.Context, t Task) (State, error) {
 	return st, erows.Err()
 }
 
-// spend is nano-USD spent this month (IST) per provider, shadow calls included.
-func (r *Router) spend(ctx context.Context, now time.Time) (map[string]int64, error) {
-	out := map[string]int64{}
-	rows, err := r.Sys.Query(ctx, `SELECT provider, COALESCE(sum(cost_nanousd), 0)::bigint FROM model_call
-		WHERE at >= $1 GROUP BY provider`, monthStart(now))
+// spend is nano-USD spent this month (IST) per provider and per route, shadow calls included.
+func (r *Router) spend(ctx context.Context, now time.Time) (byProvider, byRoute map[string]int64, err error) {
+	byProvider, byRoute = map[string]int64{}, map[string]int64{}
+	rows, err := r.Sys.Query(ctx, `SELECT provider, model_id, COALESCE(sum(cost_nanousd), 0)::bigint FROM model_call
+		WHERE at >= $1 GROUP BY provider, model_id`, monthStart(now))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var p string
+		var p, m string
 		var n int64
-		if err := rows.Scan(&p, &n); err != nil {
-			return nil, err
+		if err := rows.Scan(&p, &m, &n); err != nil {
+			return nil, nil, err
 		}
-		out[p] = n
+		byProvider[p] += n
+		byRoute[RouteKey(m, p)] = n
 	}
-	return out, rows.Err()
+	return byProvider, byRoute, rows.Err()
 }
 
 func (r *Router) logCall(ctx context.Context, rec callRecord) (int64, error) {

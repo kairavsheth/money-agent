@@ -106,10 +106,32 @@ type Quota struct {
 	RequestsPerDay    int    `yaml:"requests_per_day"`
 }
 
+// Route is one way to reach a model: a provider and that provider's name for it. A model's routes
+// are tried in the order models.yaml lists them; a route that errors, times out or is rate limited
+// falls through to the next route of the same model before the router steps up to another model.
+// Prices, quota and privacy default to the model's.
+type Route struct {
+	Provider string `yaml:"provider"`
+	Endpoint string `yaml:"endpoint"`
+	// MonthlyCap is this route's own cap in USD per calendar month (IST), on top of its provider's.
+	// 0 means only the provider's cap applies.
+	MonthlyCap Price    `yaml:"monthly_cap_usd"`
+	PriceIn    *Price   `yaml:"price_in"`
+	PriceOut   *Price   `yaml:"price_out"`
+	Quota      *Quota   `yaml:"quota"`
+	Privacy    *Privacy `yaml:"privacy"`
+}
+
+// RouteKey names one route of one model in usage and spend maps.
+func RouteKey(modelID, provider string) string { return modelID + "@" + provider }
+
 type Model struct {
-	ID            string   `yaml:"id"`
+	ID string `yaml:"id"`
+	// Provider and Endpoint are the shorthand for a model with one route. After parsing they hold the
+	// first route's values; Routes always holds every route in priority order.
 	Provider      string   `yaml:"provider"`
 	Endpoint      string   `yaml:"endpoint"` // the provider's model name or path
+	Routes        []Route  `yaml:"routes"`
 	PriceIn       Price    `yaml:"price_in"`
 	PriceOut      Price    `yaml:"price_out"`
 	PerMinute     bool     `yaml:"per_minute"` // PriceIn is per audio minute
@@ -122,6 +144,30 @@ type Model struct {
 }
 
 func (m Model) Has(c string) bool { return slices.Contains(m.Capabilities, c) }
+
+// RouteKey is this model's key for its (first) route.
+func (m Model) RouteKey() string { return RouteKey(m.ID, m.Provider) }
+
+// Via is the model as reached through rt: provider, endpoint and any price, quota or privacy
+// override applied, and Routes holding rt alone. Providers and the call log see this flat form.
+func (m Model) Via(rt Route) Model {
+	out := m
+	out.Provider, out.Endpoint = rt.Provider, rt.Endpoint
+	if rt.PriceIn != nil {
+		out.PriceIn = *rt.PriceIn
+	}
+	if rt.PriceOut != nil {
+		out.PriceOut = *rt.PriceOut
+	}
+	if rt.Quota != nil {
+		out.Quota = *rt.Quota
+	}
+	if rt.Privacy != nil {
+		out.Privacy = *rt.Privacy
+	}
+	out.Routes = []Route{rt}
+	return out
+}
 
 // Cost is the list price of a call in nano-USD, rounded up.
 func (m Model) Cost(r Response) int64 {
@@ -238,15 +284,35 @@ func ParseConfig(models, tasks []byte) (*Config, error) {
 		c.Providers[p.Name] = p
 	}
 	for _, m := range mf.Models {
-		if m.ID == "" || m.Endpoint == "" {
-			return nil, fmt.Errorf("models.yaml: model %q needs id and endpoint", m.ID)
+		if m.ID == "" {
+			return nil, fmt.Errorf("models.yaml: model without an id")
 		}
 		if _, dup := c.Models[m.ID]; dup {
 			return nil, fmt.Errorf("models.yaml: model %q listed twice", m.ID)
 		}
-		if _, ok := c.Providers[m.Provider]; !ok {
-			return nil, fmt.Errorf("models.yaml: model %q: unknown provider %q", m.ID, m.Provider)
+		switch {
+		case len(m.Routes) > 0 && (m.Provider != "" || m.Endpoint != ""):
+			return nil, fmt.Errorf("models.yaml: model %q: give either provider and endpoint or routes, not both", m.ID)
+		case len(m.Routes) == 0:
+			if m.Provider == "" || m.Endpoint == "" {
+				return nil, fmt.Errorf("models.yaml: model %q needs provider and endpoint, or routes", m.ID)
+			}
+			m.Routes = []Route{{Provider: m.Provider, Endpoint: m.Endpoint}}
 		}
+		seen := map[string]bool{}
+		for i, rt := range m.Routes {
+			if rt.Provider == "" || rt.Endpoint == "" {
+				return nil, fmt.Errorf("models.yaml: model %q: route %d needs provider and endpoint", m.ID, i+1)
+			}
+			if _, ok := c.Providers[rt.Provider]; !ok {
+				return nil, fmt.Errorf("models.yaml: model %q: unknown provider %q", m.ID, rt.Provider)
+			}
+			if seen[rt.Provider] {
+				return nil, fmt.Errorf("models.yaml: model %q: provider %q has two routes", m.ID, rt.Provider)
+			}
+			seen[rt.Provider] = true
+		}
+		m.Provider, m.Endpoint = m.Routes[0].Provider, m.Routes[0].Endpoint
 		if !slices.Contains([]string{StatusActive, StatusCandidate, StatusDisabled}, m.Status) {
 			return nil, fmt.Errorf("models.yaml: model %q: status %q", m.ID, m.Status)
 		}

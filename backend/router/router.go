@@ -47,7 +47,7 @@ type Result struct {
 	Output     json.RawMessage // KindJSON: the object; KindASR: a JSON string
 	Embedding  []float32
 	Confidence *float64
-	StepUps    int // how many models failed before this one
+	StepUps    int // how many models failed before this one (a failed route of the same model is not one)
 }
 
 // Attempt is one model tried, for errors and logs.
@@ -155,26 +155,40 @@ func (r *Router) Run(ctx context.Context, c Call) (*Result, error) {
 	}
 	order, skipped := Plan(r.Cfg, t, inTokens, st)
 	var attempts []Attempt
-	for i, m := range order {
-		req := Request{Model: m, Kind: kind, System: c.System, Input: c.Input, Schema: wire,
-			MaxTokens: t.MaxTokens, Audio: c.Audio, AudioMIME: c.AudioMIME}
-		res, rec := r.attempt(ctx, t, req, sch)
-		rec.HouseholdID, rec.Task, rec.Subject, rec.Attempt = c.HouseholdID, t.ID, c.Subject, i
-		id, err := r.logCall(ctx, rec)
-		if err != nil {
-			return nil, err
-		}
-		if rec.Outcome != OutcomeOK {
-			attempts = append(attempts, Attempt{m.ID, rec.Outcome, rec.Error})
-			if ctx.Err() != nil {
-				return nil, ctx.Err()
+	n := 0 // attempts so far, across models and routes
+	for mi, m := range order {
+	routes:
+		for _, rt := range m.Routes {
+			via := m.Via(rt)
+			req := Request{Model: via, Kind: kind, System: c.System, Input: c.Input, Schema: wire,
+				MaxTokens: t.MaxTokens, Audio: c.Audio, AudioMIME: c.AudioMIME}
+			res, rec := r.attempt(ctx, t, req, sch)
+			rec.HouseholdID, rec.Task, rec.Subject, rec.Attempt = c.HouseholdID, t.ID, c.Subject, n
+			n++
+			id, err := r.logCall(ctx, rec)
+			if err != nil {
+				return nil, err
 			}
-			continue
+			if rec.Outcome != OutcomeOK {
+				name := m.ID
+				if len(m.Routes) > 1 {
+					name += " via " + rt.Provider
+				}
+				attempts = append(attempts, Attempt{name, rec.Outcome, rec.Error})
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
+				switch rec.Outcome {
+				case OutcomeError, OutcomeRateLimited, OutcomeTimeout:
+					continue // the provider failed: try the model's next route
+				}
+				break routes // the model answered badly: another route serves the same model, so step up
+			}
+			out := &Result{CallID: id, Model: m.ID, Output: res.Output, Embedding: res.Embedding,
+				Confidence: rec.Confidence, StepUps: mi}
+			r.maybeShadow(ctx, t, c, m, id, inTokens, st)
+			return out, nil
 		}
-		out := &Result{CallID: id, Model: m.ID, Output: res.Output, Embedding: res.Embedding,
-			Confidence: rec.Confidence, StepUps: i}
-		r.maybeShadow(ctx, t, c, m, id, inTokens, st)
-		return out, nil
 	}
 	fe := &FailedError{Task: t.ID, Attempts: attempts, Skipped: skipped, kind: ErrNoAnswer}
 	if t.Risk == RiskMoney {
@@ -201,7 +215,7 @@ const (
 type callRecord struct {
 	HouseholdID int64
 	Task        string
-	Model       Model
+	Model       Model // flat: reached through one route (Model.Via)
 	Subject     string
 	Attempt     int
 	Shadow      bool

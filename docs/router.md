@@ -74,9 +74,41 @@ subject replaces the answer and rescores.
 - Demotion: rolling accuracy (last 500 scored calls) below the floor after at least 50 examples.
   Demoted models keep shadowing and are promoted again when they recover.
 
+## Routes: providers and endpoints per model
+
+A model can be reached through several providers. In `models.yaml` it lists them under `routes`, in
+priority order:
+
+```yaml
+  - id: claude-haiku-5-5
+    price_in: "0.10"
+    price_out: "0.50"
+    routes:
+      - provider: anthropic
+        endpoint: claude-haiku-5-5
+        monthly_cap_usd: "3"          # optional: this route's own cap, on top of the provider's
+      - provider: bedrock
+        endpoint: global.anthropic.claude-haiku-5-5
+        price_in: "0.11"              # optional overrides: price_in, price_out, quota, privacy
+        price_out: "0.55"
+        quota: {requests_per_minute: 20}
+```
+
+- Each call uses the first route that is configured, under its quota, not rate limited, not
+  tripped (the breaker is per route), and under both its provider's cap and its own cap.
+- If that provider errors, times out or rate-limits, the next route of the same model is tried.
+  An answer that fails validation steps up to the next *model* instead: another route serves the
+  same model and would answer the same way.
+- Reorder the routes to change priority. Remove a route, or leave its provider unconfigured, to stop
+  using it.
+- A model with one provider can keep the short form (`provider` + `endpoint`).
+- Evaluation, promotion and step-up counts are per model; quotas, breakers, spend and `model_call`
+  rows are per route (`model_call.provider`). Shadow calls use the first route under 80% of its caps.
+
 ## Budgets
 
-`models.yaml` sets a monthly cap per provider (USD, calendar month in IST). Costs are list prices in
+`models.yaml` sets a monthly cap per provider and, optionally, per route (USD, calendar month in
+IST). Costs are list prices in
 nano-USD, computed with integers. Past 80% of a cap, text tasks take the cheapest candidates first and
 no shadow calls run on that provider; at the cap the provider is skipped. A money task that has no
 model left asks the owner. `Totals` gives the weekly digest's per-model calls, failures, step-ups,
@@ -88,6 +120,6 @@ tokens and cost.
 | --- | --- |
 | `ANTHROPIC_API_KEY` | Claude Haiku 5.5 and Sonnet 5.5 |
 | `WORKERS_AI_ACCOUNT_ID`, `WORKERS_AI_TOKEN` | Workers AI: Qwen3-30B-A3B, Qwen3 embeddings, Whisper large-v3-turbo, gpt-oss-120b |
-| `BEDROCK_ACCESS_KEY_ID` + `BEDROCK_SECRET_ACCESS_KEY`, or `BEDROCK_API_KEY`; `BEDROCK_REGION` | Amazon Bedrock (Converse API): Claude Haiku 5.5 and Sonnet 5.5 as `bedrock-claude-*`, listed in every task right after their Claude API twins (see deploy.md) |
+| `BEDROCK_ACCESS_KEY_ID` + `BEDROCK_SECRET_ACCESS_KEY`, or `BEDROCK_API_KEY`; `BEDROCK_REGION` | Amazon Bedrock (Converse API): the second route of Claude Haiku 5.5 and Sonnet 5.5 (see deploy.md) |
 
 A provider without credentials is skipped like an unavailable model.
