@@ -22,26 +22,51 @@ type Connection struct {
 	HouseholdID     int64
 	MemberID        int64
 	MemberName      string
-	SplitwiseUserID int64
-	TokenEnv        string // Transport.String(): which env vars hold the secrets
+	SplitwiseUserID int64  // 0 until the first link completes
+	TokenEnv        string // provider env: Transport.String(), which env vars hold the secrets
+	Provider        string // ProviderEnv or ProviderComposio
+	Status          string // StatusPending, StatusActive, StatusExpired or StatusRevoked
+	// Composio: the member's Composio user, the connected account sync reads, and a link still
+	// waiting for the member in the browser.
+	ComposioUserID    string
+	ComposioAccountID string
+	PendingAccountID  string
 }
 
-// Transport is how this connection reaches Splitwise.
+const (
+	ProviderEnv      = "env"
+	ProviderComposio = "composio"
+
+	StatusPending = "pending" // never linked yet
+	StatusActive  = "active"
+	StatusExpired = "expired" // the grant stopped working: link again
+	StatusRevoked = "revoked" // unlinked
+)
+
+// Transport is how an env connection reaches Splitwise.
 func (c Connection) Transport() (Transport, error) { return ParseTransport(c.TokenEnv) }
 
-// Link records a member's Splitwise identity. The secrets (a REST API key, or an MCP gateway's URL
-// and key) live in secrets exposed to the service as environment variables; tokenEnv names them
-// (Transport.String) and is all that is stored.
+// Link records a member's Splitwise identity reached through env vars. The secrets (a REST API key,
+// or an MCP gateway's URL and key) live in secrets exposed to the service as environment variables;
+// tokenEnv names them (Transport.String) and is all that is stored. It replaces a Composio link;
+// the caller deletes that connected account at Composio.
 func Link(ctx context.Context, q db.Q, householdID, memberID, splitwiseUserID int64, tokenEnv string) error {
-	_, err := q.Exec(ctx, `INSERT INTO splitwise_connection (household_id, member_id, splitwise_user_id, token_env)
-		VALUES ($1, $2, $3, $4) ON CONFLICT (member_id) DO UPDATE
-		SET splitwise_user_id = EXCLUDED.splitwise_user_id, token_env = EXCLUDED.token_env`,
+	_, err := q.Exec(ctx, `INSERT INTO splitwise_connection (household_id, member_id, splitwise_user_id, token_env,
+			provider, status, linked_at)
+		VALUES ($1, $2, $3, $4, 'env', 'active', now()) ON CONFLICT (member_id) DO UPDATE
+		SET splitwise_user_id = EXCLUDED.splitwise_user_id, token_env = EXCLUDED.token_env, provider = 'env',
+			status = 'active', status_reason = NULL, composio_account_id = NULL, pending_account_id = NULL,
+			linked_at = now(), unlinked_at = NULL`,
 		householdID, memberID, splitwiseUserID, tokenEnv)
 	return err
 }
 
+const connectionCols = `c.id, c.household_id, c.member_id, m.display_name, COALESCE(c.splitwise_user_id, 0),
+	COALESCE(c.token_env, ''), c.provider, c.status, COALESCE(c.composio_user_id, ''),
+	COALESCE(c.composio_account_id, ''), COALESCE(c.pending_account_id, '')`
+
 func Connections(ctx context.Context, q db.Q) ([]Connection, error) {
-	rows, err := q.Query(ctx, `SELECT c.id, c.household_id, c.member_id, m.display_name, c.splitwise_user_id, c.token_env
+	rows, err := q.Query(ctx, `SELECT `+connectionCols+`
 		FROM splitwise_connection c JOIN member m ON m.id = c.member_id ORDER BY c.id`)
 	if err != nil {
 		return nil, err
@@ -50,11 +75,37 @@ func Connections(ctx context.Context, q db.Q) ([]Connection, error) {
 }
 
 func GetConnection(ctx context.Context, q db.Q, memberID int64) (Connection, error) {
-	var c Connection
-	err := q.QueryRow(ctx, `SELECT c.id, c.household_id, c.member_id, m.display_name, c.splitwise_user_id, c.token_env
-		FROM splitwise_connection c JOIN member m ON m.id = c.member_id WHERE c.member_id = $1`, memberID).
-		Scan(&c.ID, &c.HouseholdID, &c.MemberID, &c.MemberName, &c.SplitwiseUserID, &c.TokenEnv)
-	return c, err
+	rows, err := q.Query(ctx, `SELECT `+connectionCols+`
+		FROM splitwise_connection c JOIN member m ON m.id = c.member_id WHERE c.member_id = $1`, memberID)
+	if err != nil {
+		return Connection{}, err
+	}
+	return pgx.CollectExactlyOneRow(rows, pgx.RowToStructByPos[Connection])
+}
+
+// Expire marks a connection whose grant stopped working and asks the member, once per connected
+// account, to link Splitwise again. Sync skips it until they do; synced data stays.
+func Expire(ctx context.Context, q db.Q, c Connection, reason string) error {
+	if _, err := q.Exec(ctx, `UPDATE splitwise_connection SET status = 'expired', status_reason = $2
+		WHERE id = $1 AND status = 'active'`, c.ID, truncate(reason, 500)); err != nil {
+		return err
+	}
+	ref := c.ComposioAccountID
+	if ref == "" {
+		ref = c.Provider
+	}
+	_, err := inbox.Open(ctx, q, inbox.Item{HouseholdID: c.HouseholdID, MemberID: &c.MemberID, Kind: "splitwise_relink",
+		DedupeKey: fmt.Sprintf("sw-relink:%d:%s", c.MemberID, ref),
+		Title:     "Splitwise stopped syncing: link your Splitwise again",
+		Payload:   map[string]any{"reason": truncate(reason, 300)}})
+	return err
+}
+
+// resolveRelink closes the member's open "link again" items once a link works.
+func resolveRelink(ctx context.Context, q db.Q, memberID int64) error {
+	_, err := q.Exec(ctx, `UPDATE inbox_item SET status = 'resolved', resolved_at = now()
+		WHERE member_id = $1 AND kind = 'splitwise_relink' AND status = 'open'`, memberID)
+	return err
 }
 
 type SyncResult struct {

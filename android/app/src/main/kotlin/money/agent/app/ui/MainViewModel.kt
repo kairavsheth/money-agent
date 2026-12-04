@@ -26,6 +26,7 @@ import money.agent.core.api.Contact
 import money.agent.core.api.ContactIn
 import money.agent.core.api.InboxItem
 import money.agent.core.api.Members
+import money.agent.core.api.SplitwiseLink
 import money.agent.core.people.Phones
 import money.agent.core.people.Upi
 import money.agent.core.api.ApiClient
@@ -130,6 +131,8 @@ class MainViewModel @Inject constructor(
         val balances: Balances? = null,
         val inbox: List<InboxItem> = emptyList(),
         val contacts: List<Contact> = emptyList(),
+        /** Null: unknown (not loaded, or the server has no Splitwise linking set up). */
+        val splitwise: SplitwiseLink? = null,
     ) {
         fun name(id: Long): String = when (id) {
             0L -> "Family pool"
@@ -144,8 +147,27 @@ class MainViewModel @Inject constructor(
     fun refreshPeople() = work {
         val api = engine.api() ?: return@work "Register this phone first"
         val members = api.members().also { settings.members = it }
-        _people.value = People(members, api.balances(), api.inbox().items.filter { it.kind !in PLANS_KINDS }, api.contacts().contacts)
+        // The status check also finishes a link the member just allowed in the browser.
+        val sw = runCatching { api.splitwiseLink() }.getOrNull()
+        _people.value = People(members, api.balances(), api.inbox().items.filter { it.kind !in PLANS_KINDS }, api.contacts().contacts, sw)
         null
+    }
+
+    /** Starts linking the member's own Splitwise and opens Composio's consent page in the browser. */
+    fun linkSplitwise(open: (String) -> Boolean) = work {
+        val api = engine.api() ?: return@work "Register this phone first"
+        val st = api.startSplitwiseLink()
+        _people.value = _people.value.copy(splitwise = st)
+        val url = st.url ?: return@work "No link came back; try again"
+        val opened = withContext(Dispatchers.Main) { open(url) }
+        if (opened) "Sign in to Splitwise and allow access, then come back here" else "No browser to open the link"
+    }
+
+    /** Stops syncing the member's Splitwise; what was synced stays. */
+    fun unlinkSplitwise() = work {
+        val api = engine.api() ?: return@work "Register this phone first"
+        _people.value = _people.value.copy(splitwise = api.unlinkSplitwise())
+        "Splitwise unlinked"
     }
 
     /** Links a contact the member picked: only the hash of the number leaves the phone. */

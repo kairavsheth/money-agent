@@ -21,6 +21,7 @@ import (
 	"github.com/kairavsheth/money-agent/backend/invest"
 	"github.com/kairavsheth/money-agent/backend/router"
 	"github.com/kairavsheth/money-agent/backend/secrets"
+	"github.com/kairavsheth/money-agent/backend/splitwise"
 	"github.com/kairavsheth/money-agent/backend/storage"
 	"github.com/kairavsheth/money-agent/backend/tick"
 )
@@ -62,10 +63,13 @@ func Runner(e Env, sys, app *pgxpool.Pool, log *slog.Logger) *tick.Runner {
 	if len(cmd) == 0 {
 		cmd = []string{"python3", "/app/beancheck.py"}
 	}
+	// Splitwise: each member links their own account through the deployment's Composio project.
+	sw := splitwise.ComposioFromEnv(os.Getenv)
 	r := &tick.Runner{
 		Sys: sys, App: app, Store: storage.FromEnv(), Checker: books.Checker{Command: cmd},
-		SysDSN: e.DatabaseURL, Splitwise: tick.SplitwiseFromEnv(os.Getenv("SPLITWISE_BASE_URL")),
-		AMFIURL: amfiURL(),
+		SysDSN: e.DatabaseURL, Splitwise: tick.SplitwiseFromEnv(os.Getenv("SPLITWISE_BASE_URL"), sw),
+		SplitwiseLink: &splitwise.Linker{Sys: sys, Composio: sw},
+		AMFIURL:       amfiURL(),
 	}
 	if rt, err := router.FromEnv(os.Getenv, sys, log); err != nil {
 		log.Error("model router not configured", "err", err)

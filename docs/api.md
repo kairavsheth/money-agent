@@ -292,6 +292,48 @@ Pay and settle links are built on the phone as
 `%20`; no `am` when the payer should type the amount). The backend's `upi.Link` builds the same string
 for links it sends.
 
+## Splitwise linking
+
+Each member links their own Splitwise through the deployment's Composio project (Composio-managed
+OAuth; set up in docs/deploy.md). The backend never sees a Splitwise password or token. All three
+routes act on the calling member's own link; `503` when the deployment has no
+`COMPOSIO_API_KEY` / `COMPOSIO_SPLITWISE_AUTH_CONFIG_ID`.
+
+`POST /splitwise/link` (no body) starts a link and answers `201`:
+
+```json
+{"status": "pending", "provider": "composio", "linking": true,
+ "url": "https://connect.composio.dev/link/lk_..."}
+```
+
+Open `url` in the browser (`Intent.ACTION_VIEW`); the member signs in to Splitwise as themselves and
+allows access on Composio's consent page. Starting again drops an unfinished link. If the member is
+already linked, the old link keeps syncing until the new one is allowed.
+
+`GET /splitwise/link` checks with Composio and answers the state; it is also what finishes a link the
+member has just allowed (call it when the app comes back to the foreground):
+
+```json
+{"status": "active", "provider": "composio", "linking": false, "splitwise_user_id": 100,
+ "splitwise_user": "Kairav", "linked_at": "2026-12-04T10:00:00Z", "last_synced_at": "2026-12-04T10:15:00Z"}
+```
+
+`status`: `none` (never started), `pending` (started, never linked), `active`, `expired` (the grant
+stopped working: link again; `reason` says why) or `revoked` (unlinked). `linking` is true while a
+link waits in the browser. `reason` also carries why the last attempt failed (Composio refused, or
+the member signed in as a different Splitwise user than the one already synced, which is refused).
+
+`DELETE /splitwise/link` unlinks: the connected account is deleted at Composio and sync stops;
+everything already synced stays. Answers the new state (`revoked`); `404` when there is no link.
+
+`GET /splitwise/linked` (unsigned) is the page Composio sends the browser to after consent when
+`PUBLIC_URL` is set: it says "Splitwise is linked, you can close this page" and finishes the link for
+the `connected_account_id` in its query, if Composio passes one.
+
+When a linked account stops working, sync stops and the member gets one inbox item of kind
+`splitwise_relink` ("Splitwise stopped syncing: link your Splitwise again", `payload` `{reason}`); it
+resolves when they link again.
+
 ## Splitwise matching (inbox)
 
 Splitwise items the member paid, and settle-ups they paid or received, are matched to the bank or card
