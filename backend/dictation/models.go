@@ -46,7 +46,8 @@ Hinglish. Say what they want:
 - float: they handed cash to a family member to spend for the household
 - reminder: remind them later (refund: money a merchant should give back; todo: anything else)
 - question: they ask how much was spent (scope: trip, today, week, month, last_month or year; category if named)
-- context: they are on a trip or at an event (place, until when)
+- context: they are on a trip or away (place, until when), or start a budgeted event or project such as a wedding,
+  a party or a renovation (what it is as "what", the budget as the amount)
 - unknown: none of these.
 Copy every value exactly as it is spoken in the note: the amount as said ("450", "5k", "1.2 lakh", "paanch sau"),
 the account words ("hdfc card"), what it was for, the merchant or person, the words that name the date ("Friday",
@@ -150,6 +151,12 @@ func FromModel(o intentOutput, now time.Time) Intent {
 			in.Text = "Refund from " + in.Counterparty
 		}
 	case Context:
+		in.ContextKind = "trip"
+		if in.Place == "" {
+			in.Name = titleCase(in.What)
+			in.ContextKind = ContextKindFor(in.What)
+			in.BudgetPaise = in.AmountPaise
+		}
 		in.StartsOn = ymd(today)
 		if u := str(o.Until); u != "" {
 			if t, ok := findDate(normalise(u), today); ok {

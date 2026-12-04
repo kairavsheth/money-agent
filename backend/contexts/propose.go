@@ -12,8 +12,8 @@ import (
 	"github.com/kairavsheth/money-agent/backend/db"
 )
 
-// Proposals look back this far: an older booking, Splitwise group or cluster is history, not a trip
-// to confirm.
+// Proposals look back this far: an older booking, Splitwise group or cluster is history, not a
+// context to confirm.
 const (
 	LookbackDays = 30
 	HomeDays     = 60 // home city = the most frequent city of the member's debits over this window
@@ -221,7 +221,7 @@ func fromSplitwise(ctx context.Context, q db.Q, hh int64, today time.Time, p *Pr
 		return err
 	}
 	for _, g := range gs {
-		// A trip already proposed or active over these dates, for one of these members, gets the group.
+		// A context already proposed or active over these dates, for one of these members, gets the group.
 		tag, err := q.Exec(ctx, `UPDATE context SET splitwise_group_id = $2 WHERE id = (
 			SELECT c.id FROM context c WHERE c.household_id = $1 AND c.status IN ('proposed','active') AND c.splitwise_group_id IS NULL
 			  AND c.starts_on IS NOT NULL AND c.starts_on <= $4::date + 1 AND COALESCE(c.ends_on, c.starts_on + $6::int) >= $3::date - 1
@@ -235,7 +235,8 @@ func fromSplitwise(ctx context.Context, q db.Q, hh int64, today time.Time, p *Pr
 			continue
 		}
 		gid := g.id
-		_, made, err := Create(ctx, q, hh, New{Kind: "trip", Name: fmt.Sprintf("Splitwise group %d", g.id),
+		// A group may be a trip, a wedding or a flat's bills: kind other, which a member can change.
+		_, made, err := Create(ctx, q, hh, New{Kind: "other", Name: fmt.Sprintf("Splitwise group %d", g.id),
 			StartsOn: &g.start, EndsOn: &g.end, ProposedFrom: "splitwise_group", SplitwiseGroupID: &gid,
 			MemberIDs: g.members, ProposalKey: fmt.Sprintf("splitwise_group:%d", g.id)})
 		if err != nil {

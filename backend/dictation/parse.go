@@ -1,6 +1,7 @@
 // Package dictation turns what a member says into money-agent actions (spec, Dictation): an expense
 // (cash or a named account), a cash float handed to another member, a split, a reminder, a question
-// about spending, or a context ("in Goa till Sunday").
+// about spending, or a context: travel ("in Goa till Sunday") or a budgeted event or project ("wedding
+// budget 5 lakh", "start a project for the kitchen renovation, budget 2 lakh").
 //
 // Deterministic first: Parse reads the common English and Hinglish shapes. Only when it is unsure
 // does the router's dictation_intent task read the transcript, and a model's
@@ -60,10 +61,13 @@ type Intent struct {
 	// Question.
 	Scope string `json:"scope,omitempty"` // trip | today | week | month | last_month | year
 
-	// Context.
-	Place    string `json:"place,omitempty"`
-	StartsOn string `json:"starts_on,omitempty"`
-	EndsOn   string `json:"ends_on,omitempty"`
+	// Context. A trip has a place; a budgeted event or project has a name, a kind and a budget.
+	Place       string `json:"place,omitempty"`
+	Name        string `json:"name,omitempty"`
+	ContextKind string `json:"context_kind,omitempty"` // trip | event | project | other
+	BudgetPaise int64  `json:"budget_paise,omitempty"`
+	StartsOn    string `json:"starts_on,omitempty"`
+	EndsOn      string `json:"ends_on,omitempty"`
 
 	Confidence float64  `json:"confidence"`
 	Unsure     []string `json:"unsure,omitempty"` // why the reading is not sure
@@ -113,6 +117,9 @@ func Parse(transcript string, now time.Time) Intent {
 	case isReminder(t):
 		in.Intent = Reminder
 		parseReminder(t, today, &in)
+	case amt > 0 && isBudgetContext(t):
+		in.Intent = Context
+		parseBudgetContext(t, amtText, today, &in)
 	case amt > 0 && isFloat(t):
 		in.Intent = Float
 		parseFloat(t, &in)
@@ -683,11 +690,98 @@ func parseContext(t string, today time.Time, in *Intent) {
 			in.EndsOn = ymd(d)
 		}
 	}
+	in.ContextKind = "trip"
 	if in.Place == "" {
 		in.unsure("where?", 0.5)
 	}
 	if in.EndsOn == "" {
 		in.unsure("till when?", 0.75)
+	}
+}
+
+// Budgeted contexts that aren't travel: "wedding budget 5 lakh", "start a project for the kitchen
+// renovation, budget 2 lakh", "Diwali party budget 30k", "ganpati puja ka budget 25 hazaar". The
+// budget is the amount said; the name is the words around it.
+var (
+	budgetWord   = regexp.MustCompile(`\bbudget\b`)
+	budgetFor    = regexp.MustCompile(`\b(?:project|context|event)\s+(?:for|called|named)\s+(.+?)(?:\s*,|\s+budget\b|$)`)
+	budgetUntil  = regexp.MustCompile(`\b(?:till|until|untill|tak)\s+(.+?)$`)
+	budgetFrom   = regexp.MustCompile(`\bfrom\s+(.+?)\s+(?:to|till|until)\b`)
+	budgetDates  = regexp.MustCompile(`\s+\b(?:from|till|until|untill|tak|starting|by)\b.*$`)
+	budgetFiller = map[string]bool{"start": true, "starting": true, "started": true, "new": true, "a": true, "an": true,
+		"the": true, "my": true, "our": true, "for": true, "of": true, "set": true, "setting": true, "create": true,
+		"make": true, "is": true, "ka": true, "ki": true, "ke": true, "with": true, "up": true, "budget": true,
+		"rs": true, "rs.": true, "inr": true, "₹": true, "rupees": true, "and": true, "please": true, "context": true,
+		"total": true, "around": true, "about": true, "approx": true, "it": true, "this": true}
+	// Spend verbs say the money already went: "spent 5k from the party budget" is an expense.
+	budgetSpent = []string{"paid", "spent", "bought", "gave", "diye", "diya", "kharcha", "kharch", "kharida", "liya", "lagaye"}
+	eventWords  = []string{"wedding", "weddings", "shaadi", "shadi", "party", "function", "puja", "pooja", "birthday",
+		"anniversary", "reception", "sangeet", "engagement", "mehendi", "mehndi", "haldi", "festival"}
+	projectWords = []string{"renovation", "renovations", "renovate", "repair", "repairs", "project", "interior", "interiors",
+		"remodel", "remodelling", "construction", "painting", "makeover"}
+)
+
+func isBudgetContext(t string) bool {
+	return budgetWord.MatchString(t) && !hasAnyWord(t, budgetSpent...)
+}
+
+// ContextKindFor names the kind of a budgeted context from its words.
+func ContextKindFor(s string) string {
+	s = normalise(s)
+	switch {
+	case hasAnyWord(s, eventWords...):
+		return "event"
+	case hasAnyWord(s, projectWords...):
+		return "project"
+	}
+	return "other"
+}
+
+func budgetName(s, amtText string) string {
+	if amtText != "" {
+		s = strings.Replace(s, amtText, " ", 1)
+	}
+	s = budgetDates.ReplaceAllString(s, "")
+	var ws []string
+	for _, w := range strings.Fields(strings.NewReplacer(",", " ", ".", " ").Replace(s)) {
+		if !budgetFiller[w] {
+			ws = append(ws, w)
+		}
+	}
+	if len(ws) > 6 {
+		ws = ws[:6]
+	}
+	return titleCase(strings.Join(ws, " "))
+}
+
+func parseBudgetContext(t, amtText string, today time.Time, in *Intent) {
+	in.BudgetPaise = in.AmountPaise
+	name := ""
+	if m := budgetFor.FindStringSubmatch(t); m != nil {
+		name = budgetName(m[1], amtText)
+	}
+	if name == "" {
+		loc := budgetWord.FindStringIndex(t)
+		name = budgetName(t[:loc[0]], amtText)
+		if name == "" {
+			name = budgetName(t[loc[1]:], amtText)
+		}
+	}
+	in.Name = name
+	in.ContextKind = ContextKindFor(t)
+	in.StartsOn = ymd(today)
+	if m := budgetFrom.FindStringSubmatch(t); m != nil {
+		if d, ok := findDate(m[1], today); ok {
+			in.StartsOn = ymd(d)
+		}
+	}
+	if m := budgetUntil.FindStringSubmatch(t); m != nil {
+		if d, ok := findDate(m[1], today); ok {
+			in.EndsOn = ymd(d)
+		}
+	}
+	if in.Name == "" {
+		in.unsure("what is the budget for?", 0.5)
 	}
 }
 

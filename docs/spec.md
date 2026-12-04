@@ -193,7 +193,7 @@ The tax-rule checker is from a different model family on purpose: models from th
 
 Three things beyond the ledger make the agent context-aware: contexts, bookings and obligations. Each transaction gets a category (what it was) and optionally a context (why it happened).
 
-**Contexts** cover trips, events, club activities and projects.
+**Contexts** cover any budgeted context: trips, events (a wedding, a party), club activities, projects and renovations, or anything else.
 
 - **Fields:** date range, places, people, linked Splitwise group, budget, and a reimbursable flag with who pays back.
 - **Proposed from:**
@@ -202,7 +202,7 @@ Three things beyond the ledger make the agent context-aware: contexts, bookings 
    - a calendar event
    - spending clustered in another city
    - dictation
-- **Confirming:** once you confirm a context, the agent tags transactions in its window. It uses location, the Splitwise group and merchant city, and asks when unsure.
+- **Confirming:** once you confirm a context, the agent tags transactions in its window. It uses the Splitwise group, vendor or payee words (set by you or learned from your own tags), linked categories, and for trips location and merchant city, and asks when unsure.
 - **Club trips:** these link the club's Splitwise group. If the club reimburses, a reimbursement obligation is opened.
 
 **Bookings** are parsed from email: PNR, provider, dates, origin and destination, amount, and cancellation terms. They seed contexts, and cancellations seed refund obligations.
@@ -430,7 +430,7 @@ The chosen setup costs **about $****0.25**** a month** with Haiku answering agen
 | P1 Capture and nudge | Android SMS and notification capture, on-device templates, nudges with actions, sync | 2 weeks with at least 95% of debits captured and no duplicates |
 | P2 Learning | Confidence gate, merchant memory, LLM fallback, email forwarding, evening digest | At least 60% auto-posted with under 2% edited |
 | P3 People and pay | Contacts and UPI IDs, attribution and routing, family and Splitwise settlements | UPI flow works in each app you use; every Splitwise item matched or explained |
-| P4 Context | Dictation, trips and contexts, bookings, refunds, card bills, subscriptions | One real trip tagged at least 90% correctly, and no refund missed |
+| P4 Context | Dictation, trips and contexts, bookings, refunds, card bills, subscriptions | One real budgeted context (a trip, event, project or renovation) tagged at least 90% correctly, and no refund missed |
 | P5 Investments and tax | Lots, multi-broker capital gains, harvesting nudges, advance tax, filing pack | Last financial year matches broker P&L to the paisa |
 | P6 Accounting export (last stage, or a separate project) | Quarterly Tally export: you approve the account mapping and each voucher batch before import | Tally trial balance matches the checked Beancount books for the quarter |
 

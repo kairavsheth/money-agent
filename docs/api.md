@@ -366,10 +366,12 @@ Escalations arrive in `GET /inbox`:
 bank dispute or chargeback, then for UPI the in-app complaint, the bank's grievance officer and the RBI
 Ombudsman.
 
-## Contexts (trips) and bookings (P4)
+## Contexts and bookings (P4)
 
-A context is a trip, event, club activity or project: a date range, places, members, an optional
-linked Splitwise group, a budget and a reimbursable flag. Dates are `YYYY-MM-DD`. Any member of the
+A context is any budgeted context: a trip, an event (a wedding, a party), a club activity, a project or
+renovation, or anything else (`kind`: `trip`, `event`, `club`, `project` or `other`). It has a date range,
+places (trips; none for a context at home), members, an optional linked Splitwise group, vendor or payee
+`match_terms`, linked categories, a budget and a reimbursable flag. Dates are `YYYY-MM-DD`. Any member of the
 household may read contexts; only a context's members (or the household admin) may change one
 (`403` otherwise; another household's context is `404`).
 
@@ -380,20 +382,29 @@ first. `GET /contexts/{id}` returns one, with the entries tagged to it:
 {"id": 4, "kind": "trip", "name": "Trip to Goa", "starts_on": "2026-12-12", "ends_on": "2026-12-17",
  "status": "active", "budget_paise": 2000000, "reimbursable": false, "reimbursed_by": null,
  "proposed_from": "booking", "splitwise_group_id": null, "created_by_member_id": null,
- "member_ids": [3], "places": ["Goa"],
+ "member_ids": [3], "places": ["Goa"], "match_terms": [], "category_account_ids": [], "learned_terms": [],
  "spent_paise": 1400000, "pct_spent": 70, "days_left": 3, "summary": "70% spent, 3 days left",
  "entries": [{"entry_id": 88, "date": "2026-12-13", "narration": "POS SEA SHACK GOA IN", "amount_paise": 230000, "set_by": "agent"}]}
 ```
 
 `spent_paise` and `entries` count only entries the caller may see (a member never sees another's private
-account through a shared trip). Without a budget `pct_spent` is null and the summary reads
+account through a shared context). `learned_terms` are the payee words (four letters or more, payment noise
+left out) and merchant keys (`name:…`, `vpa:…`) of the captured payments members tagged to it by hand;
+tagging uses them like `match_terms`. Without a budget `pct_spent` is null and the summary reads
 `"₹14,000 spent, 3 days left"`; `days_left` is null without an end date.
 
-- `POST /contexts` `{"name", "kind"?, "starts_on"?, "ends_on"?, "budget_paise"?, "reimbursable"?, "reimbursed_by"?,
-  "splitwise_group_id"?, "member_ids"? (default: the caller), "places"? (city names)}`: made by a member, so it
-  is `active` at once and its window is tagged. Answer `201` with the context.
-- `PATCH /contexts/{id}` with any of `name`, `starts_on`, `ends_on` (`""` clears), `budget_paise` (`0` removes the
-  budget), `member_ids`, `places`, `reimbursable`, `reimbursed_by`. Answer `200` with the context.
+- `POST /contexts` `{"name", "kind"? (default `other`), "starts_on"?, "ends_on"?, "budget_paise"?, "reimbursable"?,
+  "reimbursed_by"?, "splitwise_group_id"?, "member_ids"? (default: the caller), "places"? (city names),
+  "match_terms"?, "category_account_ids"?}`: made by a member, so it is `active` at once and its window is
+  tagged. Answer `201` with the context.
+  - `match_terms`: vendor or payee words ("tiles", "contractor", a caterer's name), at most 20, each 2 to 40
+    characters; spaces are squashed and repeats (ignoring case) dropped.
+  - `category_account_ids`: categories (`Expenses:…` or `Income:…` accounts of the household, not a registered
+    bank, card or wallet account), at most 20; e.g. `Expenses:Home:Repairs` for a renovation.
+  - Anything else is `400`.
+- `PATCH /contexts/{id}` with any of `name`, `kind`, `starts_on`, `ends_on` (`""` clears), `budget_paise` (`0`
+  removes the budget), `member_ids`, `places`, `match_terms`, `category_account_ids` (`[]` clears either),
+  `reimbursable`, `reimbursed_by`. Answer `200` with the context.
 - `POST /contexts/{id}/confirm` (a proposal becomes active and is tagged at once), `/reject` (a proposal is turned
   down and never proposed again), `/close` (an active context ends; a reimbursable one opens a reimbursement
   obligation for everything tagged to it). Answer `200 {"context": ..., "reimbursement_obligation_id": null}`;
@@ -403,21 +414,34 @@ account through a shared trip). Without a budget `pct_spent` is null and the sum
 - `DELETE /contexts/{id}/tag` `{"entry_ids": [91]}`: not part of it. The tag goes and the agent never tags the
   entry to this context again. Entries the caller can't see are `404`.
 
-Proposals. The agent proposes a context (status `proposed`) from booking emails (overlapping bookings form one
-trip; the home city, where the first journey starts, is not a place of it), from a Splitwise group whose first
-item is recent (named "Splitwise group N": Splitwise sync keeps no group names), and from spending in a city
-other than the member's home city (the most frequent city of their debits over 60 days) on two or more
-consecutive days. A Splitwise group or booking over the dates of a trip already proposed or active joins it.
+Proposals. The agent proposes a context (status `proposed`) from booking emails (kind `trip`; overlapping
+bookings form one trip; the home city, where the first journey starts, is not a place of it), from a Splitwise
+group whose first item is recent (kind `other`, named "Splitwise group N": Splitwise sync keeps no group names),
+from spending in a city other than the member's home city (the most frequent city of their debits over 60
+days) on two or more consecutive days (kind `trip`), and from dictation ("in Goa till Sunday": a trip;
+"wedding budget 5 lakh": an event with that budget). A Splitwise group or booking over the dates of a context
+already proposed or active joins it.
 Each member of a proposal gets an inbox item of kind `context_proposed` (`payload`: `context_id`, `name`, `kind`,
 `starts_on`, `ends_on`, `places`, `proposed_from`), resolved by confirm or reject.
 
 Tagging. Every 15 minutes (and on confirm), debits of the context's members' accounts dated inside its window
-(an open-ended context: up to 30 days from its start) are tagged when the Splitwise item they paid is in the
-context's group, the phone was at one of its places, or the narration or payee names one of its places. A
-debit the phone placed somewhere else is left alone. One that only the date fits is asked about: one inbox item
-of kind `context_question` per context and member, listing up to 10 entries (`payload`: `context_id`,
-`context_name`, `entries: [{entry_id, date, amount_paise, narration}]`), answered with the tag endpoints above;
-it resolves when every entry in it is answered. An entry is asked about once.
+(an open-ended context: up to 30 days from its start) are decided by these rules, in order:
+
+1. the Splitwise item they paid is in the context's group: tagged;
+2. the narration or payee names one of the `match_terms` or `learned_terms` (whole words, any case), or the
+   payee's merchant key is a learned one: tagged;
+3. their category (the capture's latest, else the entry's expense account) is one of
+   `category_account_ids`: asked about;
+4. only when the context has places: the phone was at one of them: tagged; somewhere else: left alone; the
+   narration or payee names one of them: tagged. Without places, location says nothing;
+5. otherwise: asked about when the context has places (a spend away is likely part of the trip); left alone
+   without places (at home, the date alone says nothing, so a three-month renovation doesn't ask about every
+   grocery bill).
+
+Asking is one inbox item of kind `context_question` per context and member ("Were these 3 payments part of
+Kitchen renovation?"), listing up to 10 entries (`payload`: `context_id`, `context_name`, `entries: [{entry_id,
+date, amount_paise, narration}]`), answered with the tag endpoints above; it resolves when every entry in it is
+answered. An entry is asked about once. A member's own tag and a "not part of this" are never changed.
 
 Budget. When the spending a member can see on an active context crosses 80% and then 100% of its budget, they
 get an inbox item of kind `context_budget` (once per threshold; the 100% item resolves the 80% one), titled like
@@ -466,7 +490,7 @@ and dates). `status` is `done`, `needs_confirm`, `not_understood`, `rejected` or
 | `obligation` | "remind me if Zepto hasn't refunded 450 by 10th": a refund obligation (`oblig.Open`) |
 | `reminder` | any other "remind me ...": a `dictation_reminder` inbox item for the speaker, due on the date said |
 | `answer` | a question ("how much did I spend on food this month?"), answered from what the member may see: `result.answer` (the sentence), `result.total_paise`, `result.count` |
-| `context_proposed` | "going to Goa from 20 to 24 Dec": a proposed trip context (confirmed on the Contexts screen) |
+| `context_proposed` | "going to Goa from 20 to 24 Dec": a proposed trip context; "wedding budget 5 lakh", "start a project for the kitchen renovation, budget 2 lakh", "Diwali party budget 30k": a proposed event / project / other context with that budget, no places (confirmed on the Contexts screen) |
 | `needs_confirm` | the reading isn't sure (`parsed.unsure` says why) or came from a model: nothing was written yet |
 | `not_understood` | nothing could be read |
 
