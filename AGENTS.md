@@ -208,7 +208,7 @@ All requests are HTTPS to the Cloud Run service. Every phone request is signed w
 No code calls a model provider directly. Everything goes through `router.run(task_id, input, schema)`.
 
 **`models.yaml`**, one entry per model:
-- `id`, `provider`, `endpoint`
+- `id`, and `provider` + `endpoint`, or `routes`: several providers and endpoints in priority order, each with an optional own monthly cap and price, quota or privacy overrides (a failing provider falls through to the next route)
 - `price_in` and `price_out` (USD per million tokens, or per minute for speech)
 - `context_tokens`
 - `capabilities`: `json_schema`, `tools`, `long_context`, `reasoning`, `embeddings`, `asr`
@@ -241,7 +241,7 @@ No code calls a model provider directly. Everything goes through `router.run(tas
 - A model is demoted automatically when its rolling accuracy falls below the floor.
 
 **Budgets:**
-- There's a monthly cap per provider.
+- There's a monthly cap per provider, and optionally per route of a model.
 - Above 80% of a cap, `text` tasks use cheaper candidates.
 - `money` tasks never drop below their floor; their items queue for the owner.
 

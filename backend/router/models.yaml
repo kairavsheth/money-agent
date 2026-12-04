@@ -1,6 +1,13 @@
 # Model registry: every model the router may call. Adding a model is one entry with status
 # candidate: it then runs only in shadow until it is promoted on a task (see AGENTS.md, Model routing).
 #
+# Routes: a model reached through more than one provider lists them under routes, in priority
+# order. Each call tries the first route that is configured, inside its quota and budget, and not
+# failing; if that provider errors, times out or rate-limits, the next route of the same model is
+# tried before the router steps up to another model. Reorder the routes to change priority. A route
+# may set its own monthly_cap_usd (on top of its provider's), and override price_in, price_out,
+# quota and privacy. A model with one provider can keep the short form (provider + endpoint).
+#
 # Prices are USD per million tokens (input / output), or per audio minute when per_minute is true.
 # They are written as decimal strings and parsed exactly; a cost never goes through a float.
 # Provider caps are USD per calendar month (IST). Calls stop at the cap; past 80% text tasks take the
@@ -64,8 +71,12 @@ models:
     latency_ms: 6000
 
   - id: claude-haiku-5-5
-    provider: anthropic
-    endpoint: claude-haiku-5-5
+    routes:                   # priority order; reorder to prefer Bedrock
+      - provider: anthropic
+        endpoint: claude-haiku-5-5
+      - provider: bedrock     # global cross-Region profile: the only way ap-south-1 serves Claude 5.5
+        endpoint: global.anthropic.claude-haiku-5-5
+        privacy: {region: global, retention: "none, not used for training"}
     price_in: "0.10"
     price_out: "0.50"
     context_tokens: 200000
@@ -76,8 +87,12 @@ models:
     latency_ms: 2500
 
   - id: claude-sonnet-5-5
-    provider: anthropic
-    endpoint: claude-sonnet-5-5
+    routes:                   # priority order; reorder to prefer Bedrock
+      - provider: anthropic
+        endpoint: claude-sonnet-5-5
+      - provider: bedrock     # global cross-Region profile: the only way ap-south-1 serves Claude 5.5
+        endpoint: global.anthropic.claude-sonnet-5-5
+        privacy: {region: global, retention: "none, not used for training"}
     price_in: "2"
     price_out: "10"
     context_tokens: 200000
@@ -86,34 +101,6 @@ models:
     quota: {requests_per_minute: 50}
     status: active
     latency_ms: 8000
-
-  # The same Claude models served by Amazon Bedrock (Converse API) through global cross-Region
-  # inference profiles, the only way ap-south-1 serves Claude 5.5. Tasks list each one right after
-  # its Claude API twin, so either provider alone is enough and with both the other is a fallback.
-  # For a geo profile (us., eu., au., jp.) change the endpoint; those cost about 10% more.
-  - id: bedrock-claude-haiku-5-5
-    provider: bedrock
-    endpoint: global.anthropic.claude-haiku-5-5
-    price_in: "0.10"
-    price_out: "0.50"
-    context_tokens: 200000
-    capabilities: [json_schema, tools, reasoning, long_context]
-    privacy: {region: global, retention: "none, not used for training"}
-    quota: {requests_per_minute: 50}
-    status: active
-    latency_ms: 2700
-
-  - id: bedrock-claude-sonnet-5-5
-    provider: bedrock
-    endpoint: global.anthropic.claude-sonnet-5-5
-    price_in: "2"
-    price_out: "10"
-    context_tokens: 200000
-    capabilities: [json_schema, tools, reasoning, long_context]
-    privacy: {region: global, retention: "none, not used for training"}
-    quota: {requests_per_minute: 50}
-    status: active
-    latency_ms: 8200
 
 # Jev (calibrated yes/no and pick-one decisions) is optional and shadow-only. Add it here with
 # status candidate once it has a provider client.

@@ -103,11 +103,13 @@ func (r *Router) runShadow(ctx context.Context, j shadowJob) (note string, score
 	if reason := usable(r.Cfg, t, m, inTokens, st); reason != "" {
 		return reason, false, r.finishShadow(ctx, j.id, "skipped", reason, nil)
 	}
-	if budgetUse(r.Cfg, st, m.Provider) >= budgetPressure {
-		note := "provider " + m.Provider + " past 80% of its cap"
+	sm, ok := shadowRoutes(r.Cfg, t, m, inTokens, st)
+	if !ok {
+		note := "every route of " + m.ID + " is past 80% of its cap"
 		return note, false, r.finishShadow(ctx, j.id, "skipped", note, nil)
 	}
-	req := Request{Model: m, Kind: t.kind(), System: j.system, Input: j.input, MaxTokens: t.MaxTokens}
+	// A shadow call takes the first route that may run one; it never falls through to another.
+	req := Request{Model: sm.Via(sm.Routes[0]), Kind: t.kind(), System: j.system, Input: j.input, MaxTokens: t.MaxTokens}
 	var sch *schema
 	if req.Kind == KindJSON {
 		if sch, err = compileSchema(j.schema); err != nil {
