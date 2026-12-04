@@ -44,6 +44,8 @@ const usage = `moneyctl <command> [flags]
   invite -household ID (-name NAME [-role member|admin] | -member ID)
                                              one-time code for a new member or another phone
   link-splitwise -member ID -token-env VAR   link a member's Splitwise (API key read from $VAR)
+  link-splitwise -member ID -mcp-url-env VAR -mcp-key-env VAR [-mcp-auth-header x-api-key]
+                                            link it through a hosted MCP gateway (e.g. Composio)
   set-member-secrets -member ID [-name NAME] [-dob YYYY-MM-DD] [-pan PAN] [-mobile N]
                                              details that open the member's locked statements (needs $SECRETS_KEY)
   import-statement -member ID -account ID [-closing PAISE] [-hint TEXT] [-password PW] FILE
@@ -168,13 +170,25 @@ func run(ctx context.Context, cmd string, fs *flag.FlagSet, args []string) error
 
 	case "link-splitwise":
 		member := fs.Int64("member", 0, "")
-		tokenEnv := fs.String("token-env", "", "name of the env var holding the member's Splitwise API key")
+		tokenEnv := fs.String("token-env", "", "name of the env var holding the member's Splitwise API key (REST, needs Pro)")
+		urlEnv := fs.String("mcp-url-env", "", "name of the env var holding the MCP gateway URL")
+		keyEnv := fs.String("mcp-key-env", "", "name of the env var holding the MCP gateway key")
+		authHeader := fs.String("mcp-auth-header", splitwise.DefaultMCPAuthHeader, "header the gateway key goes in (Authorization sends Bearer)")
 		fs.Parse(args)
-		tok := os.Getenv(*tokenEnv)
-		if tok == "" {
-			return fmt.Errorf("$%s is empty", *tokenEnv)
+		t := splitwise.Transport{Kind: splitwise.TransportREST, TokenEnv: *tokenEnv}
+		if *urlEnv != "" || *keyEnv != "" {
+			if *tokenEnv != "" {
+				return fmt.Errorf("use either -token-env or -mcp-url-env/-mcp-key-env, not both")
+			}
+			t = splitwise.Transport{Kind: splitwise.TransportMCP, URLEnv: *urlEnv, KeyEnv: *keyEnv, AuthHeader: *authHeader}
 		}
-		api := &splitwise.Client{BaseURL: os.Getenv("SPLITWISE_BASE_URL"), Token: tok}
+		if err := t.Validate(); err != nil {
+			return err
+		}
+		api, err := splitwise.NewAPI(t, *member, os.Getenv("SPLITWISE_BASE_URL"), os.Getenv)
+		if err != nil {
+			return err
+		}
 		u, err := api.CurrentUser(ctx)
 		if err != nil {
 			return err
@@ -185,7 +199,7 @@ func run(ctx context.Context, cmd string, fs *flag.FlagSet, args []string) error
 				return fmt.Errorf("member %d: %w", *member, err)
 			}
 			out(map[string]any{"splitwise_user": u.Name(), "splitwise_user_id": u.ID})
-			return splitwise.Link(ctx, tx, hh, *member, u.ID, *tokenEnv)
+			return splitwise.Link(ctx, tx, hh, *member, u.ID, t.String())
 		})
 
 	case "set-member-secrets":

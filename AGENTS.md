@@ -139,6 +139,7 @@ All requests are HTTPS to the Cloud Run service. Every phone request is signed w
   - Above the threshold it links automatically. Between thresholds it proposes. Below that it leaves an "unmatched" suggestion.
 - **splitwise**
   - Poll `get_expenses` incrementally from a `sync_cursor`. Store `splitwise_expense_id` on links.
+  - Reach Splitwise through the `splitwise.API` interface: the REST client (Pro accounts) or the MCP gateway client (Composio, OAuth on the member's account). The gateway URL the owner configures is an approved network destination; nothing else is.
   - `create_expense` and settle-ups only after confirmation.
   - Never delete anything in Splitwise unless explicitly told to.
 - **contexts**

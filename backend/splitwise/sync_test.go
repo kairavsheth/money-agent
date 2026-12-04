@@ -51,6 +51,15 @@ func (f *fakeSplitwise) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func TestSync(t *testing.T) {
+	testSync(t, func(t *testing.T, f *fakeSplitwise) splitwise.API {
+		srv := httptest.NewServer(f)
+		t.Cleanup(srv.Close)
+		return &splitwise.Client{BaseURL: srv.URL, Token: "test-key"}
+	})
+}
+
+// testSync runs the same two syncs through any API implementation backed by the fake's data.
+func testSync(t *testing.T, newAPI func(*testing.T, *fakeSplitwise) splitwise.API) {
 	t1 := "2026-11-20T10:00:00Z"
 	t2 := "2026-11-25T10:00:00Z"
 	dinner := map[string]any{"id": 1, "description": "Dinner", "cost": "3000.0", "currency_code": "INR", "payment": false,
@@ -88,9 +97,7 @@ func TestSync(t *testing.T) {
 		expenses: [][]map[string]any{{dinner, cab, settle, usd}, {dinner2, cabDeleted}},
 		friends:  [][]map[string]any{{fr(priya, "Priya", "700.0"), fr(rohan, "Rohan", "0.0")}, {fr(priya, "Priya", "1200.0"), fr(rohan, "Rohan", "250.0")}},
 	}
-	srv := httptest.NewServer(fake)
-	defer srv.Close()
-	api := &splitwise.Client{BaseURL: srv.URL, Token: "test-key"}
+	api := newAPI(t, fake)
 
 	d := testdb.New(t)
 	ctx := context.Background()

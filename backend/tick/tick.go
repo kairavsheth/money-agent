@@ -82,7 +82,7 @@ type Runner struct {
 	Checker   books.Checker
 	SysDSN    string // for pg_dump
 	BackupKey []byte // nil: backups are reported as not configured
-	Splitwise func(c splitwise.Connection) (*splitwise.Client, error)
+	Splitwise func(c splitwise.Connection) (splitwise.API, error)
 	LLM       parsers.LLM      // nil: unparsed events wait for templates only
 	Bookings  booking.LLM      // nil: booking emails are read by the templates only
 	Payouts   invest.PayoutLLM // nil: broker payout emails are read by the templates only
@@ -495,13 +495,14 @@ func (r *Runner) runOne(ctx context.Context, c *claimed) (any, error) {
 	return nil, fmt.Errorf("unknown job kind %q", c.kind)
 }
 
-// SplitwiseFromEnv builds a client from the env var a connection names.
-func SplitwiseFromEnv(baseURL string) func(c splitwise.Connection) (*splitwise.Client, error) {
-	return func(c splitwise.Connection) (*splitwise.Client, error) {
-		tok := os.Getenv(c.TokenEnv)
-		if tok == "" {
-			return nil, fmt.Errorf("Splitwise key for member %d is missing: set %s", c.MemberID, c.TokenEnv)
+// SplitwiseFromEnv builds each connection's client from the env vars it names: the REST API with a
+// key, or an MCP gateway (URL + key) when the connection was linked with -mcp-url-env.
+func SplitwiseFromEnv(baseURL string) func(c splitwise.Connection) (splitwise.API, error) {
+	return func(c splitwise.Connection) (splitwise.API, error) {
+		t, err := c.Transport()
+		if err != nil {
+			return nil, err
 		}
-		return &splitwise.Client{BaseURL: baseURL, Token: tok}, nil
+		return splitwise.NewAPI(t, c.MemberID, baseURL, os.Getenv)
 	}
 }
