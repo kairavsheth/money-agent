@@ -125,3 +125,10 @@ func (s *Service) answer(ctx context.Context, c capture.Caller, in Intent, at ti
 	})
 	return out, err
 }
+
+// Spent is what the member spent in [from, to), counted as questions count it. tx must run as the
+// member (row-level security decides what is theirs to see).
+func Spent(ctx context.Context, tx pgx.Tx, from, to time.Time) (total int64, entries int, err error) {
+	err = tx.QueryRow(ctx, mineSQL, ymd(from), ymd(to), "", "").Scan(&total, &entries)
+	return total, entries, err
+}
