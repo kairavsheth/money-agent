@@ -153,6 +153,7 @@ func TagContext(ctx context.Context, q db.Q, hh, id int64, today time.Time) (Tag
 		  AND NOT EXISTS (SELECT 1 FROM txn_context tc WHERE tc.entry_id = e.id)
 		  AND NOT EXISTS (SELECT 1 FROM txn_context_excluded x WHERE x.entry_id = e.id AND x.context_id = $4)
 		  AND NOT EXISTS (SELECT 1 FROM household_transfer h WHERE h.out_entry_id = e.id OR h.in_entry_id = e.id)
+		  AND NOT EXISTS (SELECT 1 FROM investment_settlement inv WHERE inv.entry_id = e.id)
 		  AND (ar.legal_owner_member_id = ANY($5) OR ta.spent_by_member_id = ANY($5)
 		       OR EXISTS (SELECT 1 FROM account_access aa WHERE aa.registry_id = ar.id AND aa.member_id = ANY($5) AND aa.role IN ('user','manager')))
 		ORDER BY e.entry_date, e.id`, hh, c.start.Format("2006-01-02"), end.Format("2006-01-02"), id, c.members)

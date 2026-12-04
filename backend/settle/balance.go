@@ -65,6 +65,7 @@ func Compute(ctx context.Context, q db.Q, hh int64) (Report, error) {
 		LEFT JOIN settlement_policy sp ON sp.registry_id = r.id AND sp.member_id = a.spent_by_member_id
 		WHERE a.household_id = $1
 		  AND NOT EXISTS (SELECT 1 FROM household_transfer t WHERE a.entry_id IN (t.out_entry_id, t.in_entry_id))
+		  AND NOT EXISTS (SELECT 1 FROM investment_settlement inv WHERE inv.entry_id = a.entry_id)
 		  AND NOT EXISTS (SELECT 1 FROM journal_entry rev WHERE rev.reverses_id = a.entry_id)`, hh)
 	if err != nil {
 		return rep, err

@@ -49,7 +49,8 @@ const (
 	KindLadder    = "autonomy_ladder"
 	KindParse     = "parse_fallback"
 	KindTax       = "tax_reminders"
-	// KindSettle matches contract notes to the bank entries that settled them.
+	// KindSettle reads broker payout emails, books bank entries with brokers and fund houses, and
+	// reports what is left unmatched (invest.ReconcileFunds).
 	KindSettle   = "settlements"
 	settleAtIST  = "10:00"
 	KindPrices   = "amfi_prices"
@@ -82,9 +83,10 @@ type Runner struct {
 	SysDSN    string // for pg_dump
 	BackupKey []byte // nil: backups are reported as not configured
 	Splitwise func(c splitwise.Connection) (*splitwise.Client, error)
-	LLM       parsers.LLM   // nil: unparsed events wait for templates only
-	Bookings  booking.LLM   // nil: booking emails are read by the templates only
-	Email     *email.Intake // nil: no email intake job
+	LLM       parsers.LLM      // nil: unparsed events wait for templates only
+	Bookings  booking.LLM      // nil: booking emails are read by the templates only
+	Payouts   invest.PayoutLLM // nil: broker payout emails are read by the templates only
+	Email     *email.Intake    // nil: no email intake job
 	Now       func() time.Time
 	Budget    time.Duration
 	// Shadows runs the model router's queued shadow calls until the deadline (router.RunShadows).
@@ -390,9 +392,14 @@ func (r *Runner) runOne(ctx context.Context, c *claimed) (any, error) {
 		return map[string]any{"digests": n}, err
 
 	case KindPeople:
-		// Transfers first, so a transfer is never attributed as spending.
+		// Transfers first (with brokers and fund houses too), so a transfer is never attributed as
+		// spending.
 		var paired, attributed, suggested int
+		var funds *invest.FundsResult
 		err := db.InTx(ctx, r.Sys, func(tx pgx.Tx) (err error) {
+			if funds, err = invest.BookFunds(ctx, tx, *c.hh, r.now()); err != nil {
+				return
+			}
 			if paired, err = settle.PairTransfers(ctx, tx, *c.hh, r.now()); err != nil {
 				return
 			}
@@ -402,7 +409,8 @@ func (r *Runner) runOne(ctx context.Context, c *claimed) (any, error) {
 			suggested, err = settle.Suggest(ctx, tx, *c.hh)
 			return
 		})
-		return map[string]any{"transfers_paired": paired, "entries_attributed": attributed, "settle_ups": suggested}, err
+		return map[string]any{"transfers_paired": paired, "investment_settlements": funds, "entries_attributed": attributed,
+			"settle_ups": suggested}, err
 
 	case KindOblig:
 		// Subscriptions detected, entries matched, card bills opened, then escalations.
@@ -449,12 +457,17 @@ func (r *Runner) runOne(ctx context.Context, c *claimed) (any, error) {
 		return res, err
 
 	case KindSettle:
-		var res *invest.SettleResult
-		err := db.InTx(ctx, r.Sys, func(tx pgx.Tx) (err error) {
-			res, err = invest.ReconcileSettlements(ctx, tx, *c.hh, r.now())
+		// Payout emails first (a model may be called: outside any transaction).
+		po, err := invest.ReadPayoutEmails(ctx, r.Sys, *c.hh, r.Payouts, r.now(), bookingBatch)
+		if err != nil {
+			return map[string]any{"payout_emails": po}, err
+		}
+		var res *invest.FundsResult
+		err = db.InTx(ctx, r.Sys, func(tx pgx.Tx) (err error) {
+			res, err = invest.ReconcileFunds(ctx, tx, *c.hh, r.now())
 			return
 		})
-		return res, err
+		return map[string]any{"payout_emails": po, "funds": res}, err
 
 	case KindPrices:
 		client := r.HTTPClient

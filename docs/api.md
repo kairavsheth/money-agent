@@ -168,11 +168,14 @@ item of kind `statement_locked` (no password worked; `payload.password_hint` is 
 last4}`) or `statement_unreadable`. Every payload has `attachment_id`, `file_name`, `from`, `subject`
 and `reason`.
 
-Contract notes and consolidated account statements (NSDL / CDSL depository CAS, CAMS / KFintech fund
-CAS) that arrive by email are imported the same way and fail into the same three kinds (the title
-names the document). `POST .../import` with `account_id` picks the demat account for a contract note
-or for a depository CAS that lists one account. An imported attachment's `detail.document` is
-`contract_note`, `depository_cas` or `fund_cas`.
+Contract notes, consolidated account statements (NSDL / CDSL depository CAS, CAMS / KFintech fund
+CAS) and broker funds / ledger / running-account settlement statements that arrive by email are
+imported the same way and fail into the same three kinds (the title names the document). `POST
+.../import` with `account_id` picks the demat account for a contract note or for a depository CAS that
+lists one account. An imported attachment's `detail.document` is `contract_note`, `depository_cas`,
+`fund_cas` or `funds_statement` (with `as_of`, `statement_paise`, `books_paise`, `mismatch`). A funds
+statement goes to the funds account with the client code it prints, else the recipient's only funds
+account with the sending broker. Payout emails (no attachment needed) are read by the daily job.
 
 `POST /email/attachments/{attachment_id}/import` `{"account_id": 12, "password": "..."}` (both
 optional) retries it. Answer `200 {"id", "file_name", "status", "import": {...}, "reason"}` where
@@ -240,10 +243,19 @@ realised gains is owed or can't be worked out).
 Problems needing a person open inbox items: `missing_acquisition` (a sale with no purchase on record,
 or a CAS opening balance bought before any statement here), `holdings_mismatch` (a statement's closing
 units, or a depository CAS's, differ from the replayed lots), `cas_unhandled` (a CAS line the importer does not understand),
-`settlement_unmatched` (no bank entry for a contract note's net obligation 3 days after the trade;
-`payload`: `contract_note_id`, `registry_id`, `broker`, `trade_date`, `net_paise`) and
-`broker_txn_unmatched` (a bank entry naming a broker that no contract note explains; `payload`:
-`entry_id`, `date`, `paise`, `broker`). Both resolve themselves once the daily match finds a pair.
+`payout_unmatched` (a broker's payout email with no bank credit of that amount 3 days on; `payload`:
+`payout_id`, `broker`, `amount_paise`, `paid_on`), `broker_txn_unmatched` (a credit from a broker
+with no payout email, `reason: "no_payout_email"`, or a narration that could be either of two funds
+accounts with one broker, `reason: "ambiguous"` with `funds_registry_ids`; `payload` also `entry_id`,
+`amount_paise`, `date`), `mf_settlement_unmatched` (a CAS purchase, redemption or dividend payout with
+no bank entry 3 days on; `payload`: `fund_settlement_id`, `kind`, `amount_paise`, `trade_date`) and
+`funds_mismatch` (a broker funds statement's closing balance differs from the funds account's;
+`payload`: `funds_statement_id`, `funds_registry_id`, `as_of`, `statement_paise`, `books_paise`,
+`difference_paise`). Each resolves itself once matched. (`settlement_unmatched` is no longer opened.)
+
+Each broker and client code has a funds account in the registry (kind `wallet`, purpose
+`investment`, ledger `Assets:Broker:<broker>:<code>:Funds`): contract notes post their net to it, and
+bank pay-ins and payouts are transfers with it, not spending.
 
 ## Contacts
 

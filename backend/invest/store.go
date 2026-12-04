@@ -63,6 +63,7 @@ type poolSpec struct {
 	AccountID   int64  // 0: create HoldingsName
 	Holdings    string // account name under Assets:Investments:<Owner>: when AccountID is 0
 	Clearing    string // account name under Assets:Clearing:
+	ClearingID  int64  // the clearing account itself, instead of Clearing (a broker's funds account)
 }
 
 func ensurePool(ctx context.Context, q db.Q, s poolSpec) (*Pool, error) {
@@ -76,6 +77,13 @@ func ensurePool(ctx context.Context, q db.Q, s poolSpec) (*Pool, error) {
 	}
 	p.ownerName = owner
 	if err == nil {
+		if s.ClearingID != 0 && p.ClearingID != s.ClearingID {
+			// A pool made before its funds account existed: later entries post to the funds account.
+			if _, err := q.Exec(ctx, `UPDATE holding_pool SET clearing_account_id = $2 WHERE id = $1`, p.ID, s.ClearingID); err != nil {
+				return nil, err
+			}
+			p.ClearingID = s.ClearingID
+		}
 		return p, nil
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
@@ -88,9 +96,11 @@ func ensurePool(ctx context.Context, q db.Q, s poolSpec) (*Pool, error) {
 			return nil, err
 		}
 	}
-	if p.ClearingID, err = ownerAccount(ctx, q, s.HouseholdID, s.OwnerID,
-		"Assets:Clearing:"+s.Clearing, "asset"); err != nil {
-		return nil, err
+	if p.ClearingID = s.ClearingID; p.ClearingID == 0 {
+		if p.ClearingID, err = ownerAccount(ctx, q, s.HouseholdID, s.OwnerID,
+			"Assets:Clearing:"+s.Clearing, "asset"); err != nil {
+			return nil, err
+		}
 	}
 	if err := q.QueryRow(ctx, `INSERT INTO holding_pool (household_id, owner_member_id, kind, pool_key, label, registry_id,
 		account_id, clearing_account_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id`,

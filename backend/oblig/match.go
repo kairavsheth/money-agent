@@ -164,6 +164,7 @@ func candidates(ctx context.Context, q db.Q, hh int64, o row, now time.Time) ([]
 		  AND NOT EXISTS (SELECT 1 FROM journal_entry rv WHERE rv.reverses_id = e.id)
 		  AND NOT EXISTS (SELECT 1 FROM obligation_match m WHERE m.entry_id = e.id)
 		  AND NOT EXISTS (SELECT 1 FROM household_transfer t WHERE t.out_entry_id = e.id OR t.in_entry_id = e.id)
+		  AND NOT EXISTS (SELECT 1 FROM investment_settlement inv WHERE inv.entry_id = e.id)
 		ORDER BY e.entry_date, e.id`, hh, o.member, o.matcher.RegistryID, from, to, sign)
 	if err != nil {
 		return nil, err

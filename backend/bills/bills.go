@@ -330,6 +330,7 @@ func candidates(ctx context.Context, q db.Q, hh, payer int64, from, to time.Time
 		  AND e.reverses_id IS NULL AND NOT EXISTS (SELECT 1 FROM journal_entry v WHERE v.reverses_id = e.id)
 		  AND NOT EXISTS (SELECT 1 FROM bill_cycle c WHERE c.entry_id = e.id)
 		  AND NOT EXISTS (SELECT 1 FROM household_transfer t WHERE e.id IN (t.out_entry_id, t.in_entry_id))
+		  AND NOT EXISTS (SELECT 1 FROM investment_settlement inv WHERE inv.entry_id = e.id)
 		  AND (r.legal_owner_member_id = $2 OR EXISTS (SELECT 1 FROM account_access a WHERE a.registry_id = r.id
 		       AND a.member_id = $2 AND a.role IN ('manager','user')))
 		ORDER BY e.entry_date, e.id`, hh, payer, from.Format("2006-01-02"), to.Format("2006-01-02"))

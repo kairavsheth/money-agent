@@ -168,18 +168,39 @@ func ImportCAS(ctx context.Context, q db.Q, req CASRequest) (*CASResult, error) 
 				res.RowsNew++
 				amount := abs64(t.AmountPaise)
 				qty := new(big.Rat).SetFrac64(abs64(t.Units), 10000)
+				// settles: the bank-side kind of the line (purchase, redemption, dividend), "" for a
+				// switch or a reinvestment, which never reach the bank.
+				settles := ""
+				switch t.Kind {
+				case cas.KindPurchase, cas.KindPurchaseSIP:
+					settles = "purchase"
+				case cas.KindRedemption:
+					settles = "redemption"
+				case cas.KindDividendPayout:
+					settles = "dividend"
+				}
 				post := func(narr string, ps ...ledger.Posting) error {
 					var keep []ledger.Posting
+					var cleared int64
 					for _, p := range ps {
 						if p.Paise != 0 {
 							keep = append(keep, p)
+						}
+						if p.AccountID == pool.ClearingID {
+							cleared += p.Paise
 						}
 					}
 					if len(keep) < 2 {
 						return nil
 					}
-					_, err := ledger.Post(ctx, q, ledger.Entry{HouseholdID: req.HouseholdID, Date: t.Date, Narration: narr,
+					id, err := ledger.Post(ctx, q, ledger.Entry{HouseholdID: req.HouseholdID, Date: t.Date, Narration: narr,
 						RawEventID: &ev, CreatedBy: "system", Postings: keep})
+					if err != nil || settles == "" || cleared == 0 {
+						return err
+					}
+					// The money moves with the bank directly: the daily run matches it (ReconcileFunds).
+					_, err = q.Exec(ctx, `INSERT INTO fund_settlement (household_id, owner_member_id, pool_id, entry_id, kind, trade_date, amount_paise)
+						VALUES ($1, $2, $3, $4, $5, $6, $7)`, req.HouseholdID, req.OwnerID, pool.ID, id, settles, t.Date, cleared)
 					return err
 				}
 				trade := func(side string, gross, deductible, other int64) error {
