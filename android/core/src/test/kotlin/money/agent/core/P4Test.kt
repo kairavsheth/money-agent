@@ -76,6 +76,34 @@ class P4Test {
         assertTrue(text.trimEnd().endsWith("--"))
     }
 
+    @Test fun splitwiseLinkCalls() {
+        val seen = mutableListOf<String>()
+        val replies = ArrayDeque(listOf(
+            """{"status": "pending", "provider": "composio", "linking": true, "url": "https://connect.composio.example/link/lt_1"}""",
+            """{"status": "active", "provider": "composio", "linking": false, "splitwise_user_id": 100, "splitwise_user": "Kairav",
+             "linked_at": "2026-12-04T10:00:00Z", "last_synced_at": null}""",
+            """{"status": "revoked", "provider": "composio", "linking": false, "splitwise_user_id": 100}""",
+        ))
+        val t = Transport { method, url, h, body ->
+            seen += "$method $url ${body?.size ?: 0} ${h.containsKey("X-Signature")}"
+            200 to replies.removeFirst().toByteArray()
+        }
+        val api = ApiClient("https://x.example", t, nowSeconds = { 9 })
+        api.credentials = ApiClient.Credentials(1, Signer { ByteArray(1) })
+        val started = api.startSplitwiseLink()
+        assertTrue(started.linking)
+        assertEquals("https://connect.composio.example/link/lt_1", started.url)
+        val linked = api.splitwiseLink()
+        assertTrue(linked.active)
+        assertEquals("Kairav", linked.splitwiseUser)
+        assertEquals(100L, linked.splitwiseUserId)
+        assertEquals("revoked", api.unlinkSplitwise().status)
+        assertEquals(
+            listOf("POST https://x.example/splitwise/link 0 true", "GET https://x.example/splitwise/link 0 true", "DELETE https://x.example/splitwise/link 0 true"),
+            seen,
+        )
+    }
+
     @Test fun multipartLayout() {
         val body = String(Multipart("B").field("a", "1").build())
         assertEquals("--B\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n1\r\n--B--\r\n", body)

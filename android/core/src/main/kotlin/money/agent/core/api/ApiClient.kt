@@ -92,6 +92,16 @@ class ApiClient(
         return call("POST", "/contacts", ContactsRequest(c), ContactsRequest.serializer(), Contacts.serializer())
     }
 
+    // ---- Splitwise linking (Composio-managed OAuth) ----
+
+    /** The member's link, checked with Composio by the server. */
+    fun splitwiseLink(): SplitwiseLink = call("GET", "/splitwise/link", null, null, SplitwiseLink.serializer())
+
+    /** Starts a link; open [SplitwiseLink.url] in the browser. */
+    fun startSplitwiseLink(): SplitwiseLink = call("POST", "/splitwise/link", null, null, SplitwiseLink.serializer())
+
+    fun unlinkSplitwise(): SplitwiseLink = call("DELETE", "/splitwise/link", null, null, SplitwiseLink.serializer())
+
     // ---- P4 ----
 
     fun obligations(status: String? = null): Obligations =

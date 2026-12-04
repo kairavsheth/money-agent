@@ -42,6 +42,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import money.agent.core.Money
 import money.agent.core.api.Contact
+import money.agent.core.api.SplitwiseLink
 import money.agent.core.people.Upi
 
 /** Balances between members, settle-ups with a UPI link, the inbox, and contacts to pay. */
@@ -55,6 +56,7 @@ fun PeopleScreen(vm: MainViewModel) {
 
     var picked by remember { mutableStateOf<Pair<String, String>?>(null) }
     var paying by remember { mutableStateOf<PayTarget?>(null) }
+    var unlinking by remember { mutableStateOf(false) }
     // A phone-number pick grants access to that one row; no contacts permission is needed.
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
         res.data?.data?.let { uri -> readPicked(context, uri)?.let { picked = it } }
@@ -79,12 +81,19 @@ fun PeopleScreen(vm: MainViewModel) {
             Text("${b?.unattributed} payments still need \"who made this?\"", style = MaterialTheme.typography.bodySmall)
         }
 
+        people.splitwise?.let { sw ->
+            item { HorizontalDivider(); SplitwiseRow(sw, busy, onLink = { vm.linkSplitwise { url -> openLink(context, url) } }, onUnlink = { unlinking = true }) }
+        }
+
         item { HorizontalDivider(); Text("Inbox", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 8.dp)) }
         if (people.inbox.isEmpty()) item { Text("Nothing waiting.", style = MaterialTheme.typography.bodyMedium) }
         items(people.inbox, key = { it.id }) { item ->
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(12.dp)) {
                     Text(item.title)
+                    if (item.kind == "splitwise_relink") {
+                        OutlinedButton(onClick = { vm.linkSplitwise { url -> openLink(context, url) } }, enabled = !busy) { Text("Link Splitwise") }
+                    }
                     if (item.kind == "settle_up") {
                         val p = item.payload as? JsonObject
                         val vpa = p?.get("vpa")?.jsonPrimitive?.content.orEmpty()
@@ -117,7 +126,43 @@ fun PeopleScreen(vm: MainViewModel) {
         AddContactDialog(name, onDismiss = { picked = null }) { vpa -> vm.addContact(name, number, vpa); picked = null }
     }
     paying?.let { t -> PayDialog(t, onDismiss = { paying = null }) }
+    if (unlinking) {
+        AlertDialog(
+            onDismissRequest = { unlinking = false },
+            title = { Text("Unlink Splitwise?") },
+            text = { Text("New Splitwise expenses stop syncing. What has already synced stays.") },
+            confirmButton = { TextButton(onClick = { unlinking = false; vm.unlinkSplitwise() }) { Text("Unlink") } },
+            dismissButton = { TextButton(onClick = { unlinking = false }) { Text("Cancel") } },
+        )
+    }
 }
+
+/** The member's own Splitwise link: status, and Link / Unlink. */
+@Composable
+private fun SplitwiseRow(sw: SplitwiseLink, busy: Boolean, onLink: () -> Unit, onUnlink: () -> Unit) {
+    val status = when {
+        sw.linking -> "Waiting for you to allow access in the browser"
+        sw.status == "active" -> "Linked as ${sw.splitwiseUser ?: "Splitwise user ${sw.splitwiseUserId}"}"
+        sw.status == "expired" -> "Stopped syncing: link it again"
+        sw.status == "revoked" -> "Unlinked"
+        else -> "Not linked"
+    }
+    Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text("Splitwise", style = MaterialTheme.typography.titleMedium)
+            Text(status, style = MaterialTheme.typography.bodySmall)
+            sw.reason?.takeIf { !sw.active || sw.linking || it.startsWith("linking failed") }?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall)
+            }
+        }
+        if (sw.active && !sw.linking) TextButton(onClick = onUnlink, enabled = !busy) { Text("Unlink") }
+        else TextButton(onClick = onLink, enabled = !busy) { Text(if (sw.linking) "Open again" else "Link") }
+    }
+}
+
+/** Composio's consent page, in the member's browser (no SDK, no permission). */
+private fun openLink(context: Context, url: String): Boolean =
+    runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }.isSuccess
 
 @Composable
 private fun ContactRow(c: Contact, vm: MainViewModel, onPay: (String) -> Unit) {

@@ -43,9 +43,14 @@ const usage = `moneyctl <command> [flags]
   bootstrap -household NAME -admin NAME      create the household; prints the admin's phone code
   invite -household ID (-name NAME [-role member|admin] | -member ID)
                                              one-time code for a new member or another phone
-  link-splitwise -member ID -token-env VAR   link a member's Splitwise (API key read from $VAR)
+  link-splitwise -member ID -composio [-timeout 10m]
+                                             link a member's Splitwise through Composio: prints the link to
+                                             open, waits until it is allowed, prints the Splitwise user
+  link-splitwise -member ID -token-env VAR   link it with a Splitwise Pro API key read from $VAR
   link-splitwise -member ID -mcp-url-env VAR -mcp-key-env VAR [-mcp-auth-header x-api-key]
-                                            link it through a hosted MCP gateway (e.g. Composio)
+                                             (legacy) link it through a hand-made MCP gateway URL + key
+  unlink-splitwise -member ID                stop syncing a member's Splitwise (deletes the Composio account;
+                                             synced data stays)
   set-member-secrets -member ID [-name NAME] [-dob YYYY-MM-DD] [-pan PAN] [-mobile N]
                                              details that open the member's locked statements (needs $SECRETS_KEY)
   import-statement -member ID -account ID [-closing PAISE] [-hint TEXT] [-password PW] FILE
@@ -97,6 +102,41 @@ func out(v any) {
 	e := json.NewEncoder(os.Stdout)
 	e.SetIndent("", "  ")
 	e.Encode(v)
+}
+
+// linkComposio starts a Composio link for the member, prints the URL for them to open, and waits
+// until Splitwise is linked.
+func linkComposio(ctx context.Context, sys *pgxpool.Pool, member int64, timeout time.Duration) error {
+	l := &splitwise.Linker{Sys: sys, Composio: splitwise.ComposioFromEnv(os.Getenv)}
+	var hh int64
+	if err := sys.QueryRow(ctx, `SELECT household_id FROM member WHERE id = $1`, member).Scan(&hh); err != nil {
+		return fmt.Errorf("member %d: %w", member, err)
+	}
+	st, err := l.StartLink(ctx, hh, member)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(os.Stderr, "Open this link (as member %d), sign in to Splitwise and allow access:\n\n  %s\n\nWaiting...\n", member, st.URL)
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(3 * time.Second):
+		}
+		st, err = l.Check(ctx, member)
+		if err != nil {
+			return err
+		}
+		if !st.Linking {
+			if st.Status == splitwise.StatusActive {
+				out(map[string]any{"splitwise_user": st.SplitwiseUser, "splitwise_user_id": st.SplitwiseUserID, "status": st.Status})
+				return nil
+			}
+			return fmt.Errorf("not linked: %s %s", st.Status, st.Reason)
+		}
+	}
+	return fmt.Errorf("gave up after %s; the link stays open: run link-splitwise again or check from the app", timeout)
 }
 
 func run(ctx context.Context, cmd string, fs *flag.FlagSet, args []string) error {
@@ -174,7 +214,15 @@ func run(ctx context.Context, cmd string, fs *flag.FlagSet, args []string) error
 		urlEnv := fs.String("mcp-url-env", "", "name of the env var holding the MCP gateway URL")
 		keyEnv := fs.String("mcp-key-env", "", "name of the env var holding the MCP gateway key")
 		authHeader := fs.String("mcp-auth-header", splitwise.DefaultMCPAuthHeader, "header the gateway key goes in (Authorization sends Bearer)")
+		viaComposio := fs.Bool("composio", false, "link through the deployment's Composio project (needs $COMPOSIO_API_KEY and $COMPOSIO_SPLITWISE_AUTH_CONFIG_ID)")
+		timeout := fs.Duration("timeout", 10*time.Minute, "-composio: how long to wait for the member to allow access")
 		fs.Parse(args)
+		if *viaComposio {
+			if *tokenEnv != "" || *urlEnv != "" || *keyEnv != "" {
+				return fmt.Errorf("-composio takes no -token-env or -mcp-* flags")
+			}
+			return linkComposio(ctx, sys, *member, *timeout)
+		}
 		t := splitwise.Transport{Kind: splitwise.TransportREST, TokenEnv: *tokenEnv}
 		if *urlEnv != "" || *keyEnv != "" {
 			if *tokenEnv != "" {
@@ -201,6 +249,17 @@ func run(ctx context.Context, cmd string, fs *flag.FlagSet, args []string) error
 			out(map[string]any{"splitwise_user": u.Name(), "splitwise_user_id": u.ID})
 			return splitwise.Link(ctx, tx, hh, *member, u.ID, t.String())
 		})
+
+	case "unlink-splitwise":
+		member := fs.Int64("member", 0, "")
+		fs.Parse(args)
+		l := &splitwise.Linker{Sys: sys, Composio: splitwise.ComposioFromEnv(os.Getenv)}
+		st, err := l.Unlink(ctx, *member)
+		if err != nil {
+			return err
+		}
+		out(st)
+		return nil
 
 	case "set-member-secrets":
 		member := fs.Int64("member", 0, "")

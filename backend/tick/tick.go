@@ -83,12 +83,15 @@ type Runner struct {
 	SysDSN    string // for pg_dump
 	BackupKey []byte // nil: backups are reported as not configured
 	Splitwise func(c splitwise.Connection) (splitwise.API, error)
-	LLM       parsers.LLM      // nil: unparsed events wait for templates only
-	Bookings  booking.LLM      // nil: booking emails are read by the templates only
-	Payouts   invest.PayoutLLM // nil: broker payout emails are read by the templates only
-	Email     *email.Intake    // nil: no email intake job
-	Now       func() time.Time
-	Budget    time.Duration
+	// SplitwiseLink finishes Composio links members left waiting; nil: only the API and the
+	// callback page finish them.
+	SplitwiseLink *splitwise.Linker
+	LLM           parsers.LLM      // nil: unparsed events wait for templates only
+	Bookings      booking.LLM      // nil: booking emails are read by the templates only
+	Payouts       invest.PayoutLLM // nil: broker payout emails are read by the templates only
+	Email         *email.Intake    // nil: no email intake job
+	Now           func() time.Time
+	Budget        time.Duration
 	// Shadows runs the model router's queued shadow calls until the deadline (router.RunShadows).
 	// Nil: no shadow job is scheduled.
 	Shadows func(ctx context.Context, deadline time.Time) (any, error)
@@ -274,27 +277,9 @@ func (r *Runner) runOne(ctx context.Context, c *claimed) (any, error) {
 		if _, err := fmt.Sscanf(c.scope, "member:%d", &memberID); err != nil {
 			return nil, err
 		}
-		var conn splitwise.Connection
-		if err := db.InTx(ctx, r.Sys, func(tx pgx.Tx) (err error) {
-			conn, err = splitwise.GetConnection(ctx, tx, memberID)
-			return
-		}); err != nil {
-			return nil, err
-		}
-		api, err := r.Splitwise(conn)
-		if err != nil {
-			return nil, err
-		}
-		var res splitwise.SyncResult
-		var mm []splitwise.Mismatch
-		err = db.InTx(ctx, r.Sys, func(tx pgx.Tx) (err error) {
-			if res, err = splitwise.Sync(ctx, tx, conn, api, r.now()); err != nil {
-				return err
-			}
-			mm, err = splitwise.CheckBalances(ctx, tx, conn, api)
-			return
-		})
-		return map[string]any{"sync": res, "mismatches": len(mm)}, err
+		// Finishes a link the member left half-done in the browser, skips one that isn't active, and
+		// marks one whose grant Composio lost as expired (with one inbox item) instead of failing.
+		return splitwise.Poll(ctx, r.Sys, r.SplitwiseLink, r.Splitwise, memberID, r.now())
 
 	case KindContexts:
 		// Bookings first (a model may be called: outside any transaction), then proposals, tags and
@@ -495,10 +480,21 @@ func (r *Runner) runOne(ctx context.Context, c *claimed) (any, error) {
 	return nil, fmt.Errorf("unknown job kind %q", c.kind)
 }
 
-// SplitwiseFromEnv builds each connection's client from the env vars it names: the REST API with a
-// key, or an MCP gateway (URL + key) when the connection was linked with -mcp-url-env.
-func SplitwiseFromEnv(baseURL string) func(c splitwise.Connection) (splitwise.API, error) {
+// SplitwiseFromEnv builds each connection's client. A Composio connection reads through the
+// deployment's Composio project (composio, from COMPOSIO_API_KEY) and that member's connected
+// account; an env connection uses the env vars it names: the REST API with a key, or a legacy MCP
+// gateway (URL + key) when it was linked with -mcp-url-env.
+func SplitwiseFromEnv(baseURL string, composio *splitwise.Composio) func(c splitwise.Connection) (splitwise.API, error) {
 	return func(c splitwise.Connection) (splitwise.API, error) {
+		if c.Provider == splitwise.ProviderComposio {
+			if composio == nil {
+				return nil, splitwise.ErrNotConfigured
+			}
+			if c.ComposioAccountID == "" {
+				return nil, fmt.Errorf("member %d has no linked Splitwise account", c.MemberID)
+			}
+			return composio.API(c.ComposioUserID, c.ComposioAccountID), nil
+		}
 		t, err := c.Transport()
 		if err != nil {
 			return nil, err

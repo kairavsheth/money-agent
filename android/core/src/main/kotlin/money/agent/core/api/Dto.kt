@@ -154,6 +154,25 @@ data class InboxItem(
 @Serializable
 data class Inbox(val items: List<InboxItem> = emptyList())
 
+/** The member's own Splitwise link (GET/POST/DELETE /splitwise/link). */
+@Serializable
+data class SplitwiseLink(
+    /** none, pending (never linked), active, expired (link again) or revoked (unlinked). */
+    val status: String,
+    val provider: String? = null,
+    /** A link is waiting for the member to finish in the browser. */
+    val linking: Boolean = false,
+    /** The consent page to open (only right after starting a link). */
+    val url: String? = null,
+    @SerialName("splitwise_user_id") val splitwiseUserId: Long? = null,
+    @SerialName("splitwise_user") val splitwiseUser: String? = null,
+    val reason: String? = null,
+    @SerialName("linked_at") val linkedAt: String? = null,
+    @SerialName("last_synced_at") val lastSyncedAt: String? = null,
+) {
+    val active: Boolean get() = status == "active"
+}
+
 @Serializable
 data class ContactIn(
     val name: String,

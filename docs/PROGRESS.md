@@ -61,7 +61,8 @@ Exit check: one month of ledger matches the bank statement and Splitwise balance
   Composio's toolkit page, but the argument names and the exact result shape are not published there
   (the client only sends arguments the tool's schema declares, and finds `user` / `expenses` /
   `friends` wherever they sit in the result). Zapier's MCP has no list/friends actions, so it can't
-  serve this sync.
+  serve this sync. Superseded as the main path by per-member Composio linking (P4, *Splitwise linking
+  for every member*); connections linked this way keep working.
 - Nightly books check: deterministic Beancount export for the household and for each member's own view
   (through RLS), `bean-check` via `backend/books/beancheck.py`, every account balance compared with
   Postgres; differences open a "books don't add up" item. Files go to R2 by date.
@@ -78,7 +79,7 @@ Exit check: one month of ledger matches the bank statement and Splitwise balance
 
 ### Exit check evidence
 
-Pending: deploy, link Splitwise (through Composio, see docs/deploy.md), import one month of real statements, then record here the
+Pending: deploy, link Splitwise (each member through Composio managed OAuth, see docs/deploy.md), import one month of real statements, then record here the
 statement closing balances against ledger balances and the Splitwise friend balances against the ledger.
 
 ## P1 Capture and nudge (in progress)
@@ -584,3 +585,59 @@ Not yet:
 - Bill payments matched only on the payer's own accounts; a bill paid by someone else stays missed.
 - A monthly deadline on the 31st drifts to the clamped day after a short month.
 - Not tried on real audio or real bills.
+
+### Splitwise linking for every member (Composio managed OAuth)
+
+Owner's request (2026-12-04): Splitwise must not be tied to one person's hand-made secret; every
+member links their own.
+
+Built:
+
+- One deployment-wide Composio project: secrets `COMPOSIO_API_KEY` and
+  `COMPOSIO_SPLITWISE_AUTH_CONFIG_ID` (a Splitwise auth config with Composio-managed OAuth), optional
+  `COMPOSIO_BASE_URL`, `COMPOSIO_SPLITWISE_TOOLKIT_VERSION` and `PUBLIC_URL` (callback page). No
+  per-member secret; no token is stored.
+- `splitwise.Composio` / `ComposioAPI` (stdlib only): Composio's v3.1 REST API, `x-api-key`.
+  `POST /api/v3.1/connected_accounts/link` (`auth_config_id`, `user_id`, `callback_url`) →
+  `redirect_url` + `connected_account_id`; `GET`/`DELETE /api/v3.1/connected_accounts/{id}` (delete
+  with `revoke_on_delete=true`, retried without it on a 400); `GET /api/v3.1/tools/{slug}`
+  (`input_parameters`, JSON-schema or flat form) so only declared arguments are sent;
+  `POST /api/v3.1/tools/execute/{slug}` (`user_id`, `connected_account_id`, `arguments`, optional
+  `version`) → `{data, successful, error}`. The MCP client and this one share the readers in
+  `tools.go` (paging, unwrapping, finding `user` / `expenses` / `friends`).
+- Per member: Composio user `money-<household>-<member>` (ids only) and the connected account id on
+  `splitwise_connection` (`041_splitwise_composio.sql`: `provider` env|composio, `status`
+  pending|active|expired|revoked, `composio_user_id`, `composio_account_id`, `pending_account_id`,
+  `splitwise_user_name`, `status_reason`, `linked_at`, `unlinked_at`; `token_env` and
+  `splitwise_user_id` nullable; inbox kind `splitwise_relink` via the 005 DO block).
+- `splitwise.Linker`: `StartLink` (drops an unfinished link; an expired/unlinked account is deleted at
+  Composio at once, a working one keeps syncing until the new one is ACTIVE and is deleted then),
+  `Check` (finishes an ACTIVE link by reading the Splitwise user; drops a FAILED one with the reason;
+  refuses a different Splitwise user than the one already synced; marks an active account Composio
+  reports dead as expired), `Unlink` (deletes at Composio, status revoked, synced data stays).
+- `splitwise.Poll` is the tick job: finishes waiting links, skips pending/expired/revoked, syncs; a
+  lost grant (Composio status not ACTIVE after a failed tool call → `ErrRelink`) marks the connection
+  expired and opens one `splitwise_relink` item per connected account, resolved by the next link.
+  `tick.SplitwiseFromEnv` picks Composio, direct API key or legacy MCP per connection.
+- API `POST/GET/DELETE /splitwise/link` (the member's own link) and the unsigned callback page
+  `GET /splitwise/linked`. `moneyctl link-splitwise -member ID -composio` (prints the link, waits,
+  prints the Splitwise user) and `moneyctl unlink-splitwise -member ID`. `-token-env` and the MCP
+  flags still work.
+- Android: People tab "Splitwise" row (status, Link / Open again / Unlink with a confirm), a "Link
+  Splitwise" button on the `splitwise_relink` inbox item; the link opens in the browser
+  (`ACTION_VIEW`, no SDK or permission) and the status is re-read on resume. Core DTO + client test.
+- Tests: a fake Composio server (`splitwise/composiotest`); the existing two-round sync test passes
+  through Composio with identical ledger results; two members linked independently sync only their own
+  data through their own accounts; relink, expiry → one inbox item → relink resolves it, wrong
+  Splitwise user, failed link, unlink; `TestSplitwiseLinkAPI` over HTTP.
+
+Not yet / unverified:
+
+- Not run against the real Composio API. Confirmed from Composio's docs: the v3.1 paths, `x-api-key`,
+  the link request/response fields, `input_parameters`, the execute body and response. Not confirmed:
+  the full status enum (seen: INITIALIZING, ACTIVE, FAILED, EXPIRED, INACTIVE, REVOKED; anything not
+  ACTIVE or INITIALIZING/INITIATED is treated as dead), where `revoke_on_delete` goes (sent as a query
+  parameter), the query parameters Composio adds to `callback_url`, and whether a second connected
+  account for the same user and auth config is allowed while the first is active (relink).
+- An admin linking for another member goes through `moneyctl` only (the API links the caller).
+- The Android app module was not compiled here (no Android SDK); `:core:test` passes.
