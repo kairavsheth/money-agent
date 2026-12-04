@@ -49,7 +49,7 @@ If they disagree, stop and ask the owner.
 | Backups | Nightly encrypted `pg_dump` to R2 from `/tick`. The owner's home machine pulls a copy. The home machine does no other work |
 | Email intake | Gmail filters forward to an address on the owner's domain, then a Cloudflare Email Worker posts to `/ingest/email`. The Gmail API is only a fallback |
 | Push | FCM from server to phone |
-| Models | Chosen per call by `backend/router` from `models.yaml` and `tasks.yaml` (see Model routing). Initial set: Workers AI Qwen3-30B-A3B, Qwen3-embedding-0.6b, Whisper large-v3-turbo, gpt-oss-120b (tax-rule checker); Claude Haiku 5.5, Claude Sonnet 5.5; Jev optional, shadow only |
+| Models | Chosen per call by `backend/router` from `models.yaml` and `tasks.yaml` (see Model routing). Initial set: Workers AI Qwen3-30B-A3B, Qwen3-embedding-0.6b, Whisper large-v3-turbo, gpt-oss-120b (tax-rule checker); Claude Haiku 5.5, Claude Sonnet 5.5 (Claude API, and the same models through Amazon Bedrock); Jev optional, shadow only |
 
 The owner switched the backend from Python to Go on 2026-12-02. Everything else is unchanged.
 
@@ -300,7 +300,7 @@ Deferred until the app is shared beyond this household: scam watch for older mem
 
 ## Cost guardrails
 
-- Set a Google Cloud budget alert (around ₹100 a month) and an Anthropic API spend limit.
+- Set a Google Cloud budget alert (around ₹100 a month), an Anthropic API spend limit and, if Bedrock is used, an AWS budget alert.
 - Alert when Neon CU-hours pass 70% of the monthly allowance, or Workers AI passes 70% of its daily neurons.
 - Keep everything exportable (pg_dump, R2 objects) so any free tier can be left in an afternoon.
 

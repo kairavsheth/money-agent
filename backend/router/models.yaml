@@ -11,6 +11,8 @@ providers:
     monthly_cap_usd: "2"
   - name: anthropic           # Claude API; ANTHROPIC_API_KEY
     monthly_cap_usd: "5"
+  - name: bedrock             # Amazon Bedrock; BEDROCK_API_KEY or BEDROCK_ACCESS_KEY_ID + BEDROCK_SECRET_ACCESS_KEY; BEDROCK_REGION
+    monthly_cap_usd: "5"
 
 models:
   - id: qwen3-30b-a3b
@@ -84,6 +86,34 @@ models:
     quota: {requests_per_minute: 50}
     status: active
     latency_ms: 8000
+
+  # The same Claude models served by Amazon Bedrock (Converse API) through global cross-Region
+  # inference profiles, the only way ap-south-1 serves Claude 5.5. Tasks list each one right after
+  # its Claude API twin, so either provider alone is enough and with both the other is a fallback.
+  # For a geo profile (us., eu., au., jp.) change the endpoint; those cost about 10% more.
+  - id: bedrock-claude-haiku-5-5
+    provider: bedrock
+    endpoint: global.anthropic.claude-haiku-5-5
+    price_in: "0.10"
+    price_out: "0.50"
+    context_tokens: 200000
+    capabilities: [json_schema, tools, reasoning, long_context]
+    privacy: {region: global, retention: "none, not used for training"}
+    quota: {requests_per_minute: 50}
+    status: active
+    latency_ms: 2700
+
+  - id: bedrock-claude-sonnet-5-5
+    provider: bedrock
+    endpoint: global.anthropic.claude-sonnet-5-5
+    price_in: "2"
+    price_out: "10"
+    context_tokens: 200000
+    capabilities: [json_schema, tools, reasoning, long_context]
+    privacy: {region: global, retention: "none, not used for training"}
+    quota: {requests_per_minute: 50}
+    status: active
+    latency_ms: 8200
 
 # Jev (calibrated yes/no and pick-one decisions) is optional and shadow-only. Add it here with
 # status candidate once it has a provider client.

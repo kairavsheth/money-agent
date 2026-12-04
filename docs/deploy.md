@@ -97,6 +97,84 @@ moneyctl set-member-secrets -member 1 -name "LEGAL NAME" -dob YYYY-MM-DD -pan AB
 
 They are sealed with `SECRETS_KEY` in `member_secret`, which only the owner role can read.
 
+## Amazon Bedrock (optional AI provider)
+
+Bedrock serves the same Claude Haiku 5.5 and Sonnet 5.5 the router uses, billed to an AWS account.
+Set it up instead of `ANTHROPIC_API_KEY` or as well as it: every task lists each Claude model right
+after its Bedrock twin (`bedrock-claude-haiku-5-5`, `bedrock-claude-sonnet-5-5` in
+`backend/router/models.yaml`), so either provider alone is enough, and with both the other one takes
+over when one is down, rate limited or over its monthly cap. The Bedrock cap is `monthly_cap_usd` on
+the `bedrock` provider (USD 5 to start).
+
+On the AWS side (console, signed in as an admin of the account):
+
+1. **Region.** Use `ap-south-1` (Mumbai), the default; it is nearest the service. In Mumbai Claude 5.5
+   is served only through *global* cross-Region inference profiles (`global.anthropic.claude-*`), which
+   may run the request in any AWS Region. To keep requests in one geography, use a Region that has a
+   geo profile (for example `us-east-1` with `us.anthropic.claude-*`, or `eu-central-1` with `eu.`),
+   set `BEDROCK_REGION` to it and change both `endpoint`s in `models.yaml`; geo profiles cost about 10%
+   more.
+2. **Model access.** Open Amazon Bedrock → Model catalog, open Claude Haiku 5.5 and Claude Sonnet 5.5
+   and submit Anthropic's one-time use-case form if the console asks for it. Anthropic models are
+   billed through AWS Marketplace, so the account needs a valid payment method, and the first call
+   subscribes the account to each model (the IAM policy below allows that).
+3. **Credentials.** Pick one.
+   - *IAM user with access keys (recommended).* IAM → Users → create `money-agent-bedrock` with no
+     console access. Attach an inline policy:
+
+     ```json
+     {
+       "Version": "2012-10-17",
+       "Statement": [
+         {"Effect": "Allow",
+          "Action": ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"],
+          "Resource": ["arn:aws:bedrock:*:*:inference-profile/global.anthropic.claude-*",
+                       "arn:aws:bedrock:*::foundation-model/anthropic.claude-*",
+                       "arn:aws:bedrock:::foundation-model/anthropic.claude-*"]},
+         {"Effect": "Allow",
+          "Action": ["aws-marketplace:ViewSubscriptions", "aws-marketplace:Subscribe"],
+          "Resource": "*"}
+       ]
+     }
+     ```
+
+     A global profile is checked against three resources: the profile, the model in your Region,
+     and the Region-less global model ARN (`arn:aws:bedrock:::...`); leaving any out denies the call.
+     If an organization SCP denies Regions, it must allow `unspecified` for Bedrock.
+     Then Security credentials → Create access key ("Application running outside AWS"). Keep the key
+     ID and secret. Rotate them yearly.
+   - *Bedrock API key.* Bedrock → API keys → Generate long-term API key, with an expiry. Simpler, but
+     AWS suggests it for trying things out; the access-key route is easier to scope and audit.
+4. **Spend.** In Billing → Budgets add a monthly cost budget with an email alert (the router's cap
+   counts list prices; the budget catches anything else).
+
+Store the credentials as secrets and give the service access:
+
+```sh
+# IAM access keys
+printf '%s' '<access key id>' | gcloud secrets create BEDROCK_ACCESS_KEY_ID --data-file=-
+printf '%s' '<secret access key>' | gcloud secrets create BEDROCK_SECRET_ACCESS_KEY --data-file=-
+for s in BEDROCK_ACCESS_KEY_ID BEDROCK_SECRET_ACCESS_KEY; do
+  gcloud secrets add-iam-policy-binding $s --member serviceAccount:money-run@$PROJECT.iam.gserviceaccount.com --role roles/secretmanager.secretAccessor
+done
+gcloud run services update money-agent --region $REGION \
+  --update-secrets BEDROCK_ACCESS_KEY_ID=BEDROCK_ACCESS_KEY_ID:latest,BEDROCK_SECRET_ACCESS_KEY=BEDROCK_SECRET_ACCESS_KEY:latest \
+  --update-env-vars BEDROCK_REGION=ap-south-1
+# or, with a Bedrock API key instead: a BEDROCK_API_KEY secret, mapped the same way
+```
+
+| Variable | Meaning |
+| --- | --- |
+| `BEDROCK_ACCESS_KEY_ID`, `BEDROCK_SECRET_ACCESS_KEY` | IAM access keys; requests are signed with SigV4 |
+| `BEDROCK_SESSION_TOKEN` | Only for temporary credentials |
+| `BEDROCK_API_KEY` | Bedrock API key; used instead of the access keys when set |
+| `BEDROCK_REGION` | Default `ap-south-1` |
+
+The variables are `BEDROCK_`-prefixed on purpose, so they never mix with the R2 keys. Without them the
+Bedrock models are skipped like any unconfigured provider. The first call with a new output schema
+can take up to about 90 seconds while Bedrock compiles it (cached for 24 hours after); a call that
+times out meanwhile steps up to the next candidate as usual.
+
 ## Email intake
 
 Bank mail reaches the backend through a Cloudflare Email Worker (`email-worker/`, deploy steps in
