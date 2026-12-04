@@ -257,9 +257,9 @@ Exit check: at least 60% auto-posted with under 2% edited.
 - Equity fund units come in as a guess about their tax type and block the run until confirmed
   (`confirm-instrument`). No inbox item asks for it yet.
 - Advance-tax reminders give no instalment amount: that needs total income, which isn't recorded.
-- Equity share prices are entered by hand (`set-price`). The nightly AMFI NAV fetch is off until Kairav
-  approves amfiindia.com as a network destination; it runs only when `AMFI_NAV_URL` is set
-  (`https://www.amfiindia.com/spages/NAVAll.txt`). Until then fund prices come from CAS statements.
+- Equity share prices are entered by hand (`set-price`). Fund NAVs come nightly from AMFI's public file
+  (`https://www.amfiindia.com/spages/NAVAll.txt`, approved by Kairav on 2026-12-04; `AMFI_NAV_URL=off`
+  turns it off) and from each CAS.
 - The P5 exit check (last FY matching the broker's P&L) is built and tested on synthetic reports
   only; it needs a run on Kairav's real report for last year. Report layouts are recognised by
   column names from memory of Zerodha / Groww style downloads, not checked on real files.
