@@ -49,13 +49,16 @@ const (
 	KindLadder    = "autonomy_ladder"
 	KindParse     = "parse_fallback"
 	KindTax       = "tax_reminders"
-	KindPrices    = "amfi_prices"
-	taxAtIST      = "09:30"
-	pricesAtIST   = "23:30"
-	KindPeople    = "people"
-	KindSWMatch   = "splitwise_match"
-	KindOblig     = "obligations"
-	KindContexts  = "contexts"
+	// KindSettle matches contract notes to the bank entries that settled them.
+	KindSettle   = "settlements"
+	settleAtIST  = "10:00"
+	KindPrices   = "amfi_prices"
+	taxAtIST     = "09:30"
+	pricesAtIST  = "23:30"
+	KindPeople   = "people"
+	KindSWMatch  = "splitwise_match"
+	KindOblig    = "obligations"
+	KindContexts = "contexts"
 	// KindFamily: cash floats running low, household bills (due / missed / dearer) and the family
 	// deadline calendar.
 	KindFamily    = "family_reminders"
@@ -152,7 +155,7 @@ func (r *Runner) ensureJobs(ctx context.Context) error {
 			SELECT $1, h.id, '' FROM household h ON CONFLICT DO NOTHING`, KindFamily); err != nil {
 			return err
 		}
-		for _, k := range []string{KindDigest, KindLadder, KindTax} {
+		for _, k := range []string{KindDigest, KindLadder, KindTax, KindSettle} {
 			if _, err := tx.Exec(ctx, `INSERT INTO job (kind, household_id, scope, next_run_at)
 				SELECT $1, h.id, '', $2 FROM household h ON CONFLICT DO NOTHING`, k, r.next(k, r.now())); err != nil {
 				return err
@@ -209,6 +212,8 @@ func (r *Runner) next(kind string, t time.Time) time.Time {
 		return nextDaily(t, ladderAtIST)
 	case KindTax:
 		return nextDaily(t, taxAtIST)
+	case KindSettle:
+		return nextDaily(t, settleAtIST)
 	case KindPrices:
 		return nextDaily(t, pricesAtIST)
 	default:
@@ -439,6 +444,14 @@ func (r *Runner) runOne(ctx context.Context, c *claimed) (any, error) {
 		var res *taxplan.RemindResult
 		err := db.InTx(ctx, r.Sys, func(tx pgx.Tx) (err error) {
 			res, err = taxplan.Remind(ctx, tx, *c.hh, r.now())
+			return
+		})
+		return res, err
+
+	case KindSettle:
+		var res *invest.SettleResult
+		err := db.InTx(ctx, r.Sys, func(tx pgx.Tx) (err error) {
+			res, err = invest.ReconcileSettlements(ctx, tx, *c.hh, r.now())
 			return
 		})
 		return res, err
