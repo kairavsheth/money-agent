@@ -117,14 +117,7 @@ func ImportContractNotes(ctx context.Context, q db.Q, req ContractNoteRequest) (
 	if broker == "" {
 		broker = contractnote.BrokerSlug(institution)
 	}
-	regID := req.RegistryID
-	label := strings.TrimSpace(institution + " demat")
-	if last4 != nil {
-		label += " " + *last4
-	}
-	pool, err := ensurePool(ctx, q, poolSpec{HouseholdID: req.HouseholdID, OwnerID: ownerID, Kind: "demat",
-		Key: fmt.Sprintf("registry:%d", req.RegistryID), Label: label, RegistryID: &regID, AccountID: accID,
-		Clearing: "Brokers:" + owner + ":" + ledger.Component(broker)})
+	pool, err := dematPool(ctx, q, req.HouseholdID, req.RegistryID, ownerID, accID, institution, last4, broker)
 	if err != nil {
 		return nil, err
 	}
@@ -250,6 +243,21 @@ func ImportContractNotes(ctx context.Context, q db.Q, req ContractNoteRequest) (
 		res.NotesNew++
 	}
 	return res, rebuildAll(ctx, q, touched)
+}
+
+// dematPool is the holding pool of one demat account of the registry, created on first use.
+func dematPool(ctx context.Context, q db.Q, hh, regID, ownerID, accID int64, institution string, last4 *string, broker string) (*Pool, error) {
+	owner, err := ownerComponent(ctx, q, hh, ownerID)
+	if err != nil {
+		return nil, err
+	}
+	label := strings.TrimSpace(institution + " demat")
+	if last4 != nil {
+		label += " " + *last4
+	}
+	return ensurePool(ctx, q, poolSpec{HouseholdID: hh, OwnerID: ownerID, Kind: "demat",
+		Key: fmt.Sprintf("registry:%d", regID), Label: label, RegistryID: &regID, AccountID: accID,
+		Clearing: "Brokers:" + owner + ":" + ledger.Component(broker)})
 }
 
 func mergePostings(ps []ledger.Posting) []ledger.Posting {

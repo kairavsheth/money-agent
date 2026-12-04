@@ -203,6 +203,11 @@ Exit check: at least 60% auto-posted with under 2% edited.
 
 ## P5 Investments and capital-gains tax (built, not yet on real documents)
 
+Exit check (restated 2026-12-04, Kairav: broker P&L reports leave out deductible charges and need a
+manual download): from documents that arrive by email on their own, every contract note reconciles
+internally, every note's settlement matches a bank entry, and the holdings on each month's depository
+CAS match the replayed lots.
+
 ### Built
 
 - Migration 030: holding pools (FIFO per demat account and per mutual-fund folio), `trade` as the
@@ -241,28 +246,47 @@ Exit check: at least 60% auto-posted with under 2% edited.
   schedule with sections from the cited rate rules, dividends by advance-tax period, TDS, STT and the
   open items that may change it, stored as an `itr_summary` run. A daily `/tick` job opens the
   reminders; `GET /tax/harvest`, `GET /tax/advance-tax`, `POST /tax/filing-pack`, `POST /invest/prices`.
-- Migration 033 and the exit check: a broker's realised P&L report (`backend/invest/pnlreport`, found
+- Migration 033, an optional tool (not part of the exit check): a broker's realised P&L report (`backend/invest/pnlreport`, found
   by column names, any broker, every sheet and section) compared sale by sale with the computed
   disposals (`taxplan.ReconcileBroker`). Each difference either matches a known difference in method
   to the paisa, or opens a `broker_pnl_mismatch` inbox item (usually a missing or extra contract
   note). `POST /tax/broker-pnl`, moneyctl `broker-pnl`.
+- Investment documents from email (`backend/ingest/email/invest.go`): an attachment whose email or
+  file name says "contract note" goes through the contract-note path (PDF password from the email's
+  hint and the household's details; the demat account by the client code's last four digits, else
+  the investor's PAN and the note's broker). One that says CAS, or comes from NSDL, CDSL, CAMS or
+  KFintech, is read as a depository CAS (`backend/invest/dcas`) or, failing that, a mutual-fund CAS.
+  Failures open the same `statement_locked` / `statement_unmatched` / `statement_unreadable` items as
+  a statement, answered the same way.
+- Depository CAS holdings (`invest.ImportDematHoldings`): each NSDL / CDSL account (matched by its
+  client id's last four digits, else the participant's name) records every listed security's units,
+  and zero for every security the trades say it held but the statement leaves out, as
+  `holding_assertion`s; a difference from the replayed lots opens `holdings_mismatch`.
+- Migration 034, settlements (`invest.ReconcileSettlements`, daily `settlements` job at 10:00 IST): a
+  day's contract notes in one account are matched, as one amount and then one by one, to a bank
+  entry of the account owner's for the exact net obligation within 2 days (the entry naming the
+  broker wins a tie). A note unmatched 3 days after its trade opens `settlement_unmatched`; a bank
+  entry naming a broker (every distinctive word of a demat account's institution) with no note opens
+  `broker_txn_unmatched` (last 60 days). Both resolve themselves once matched.
 
 ### Not yet / unverified
 
 - No tax figure appears until the owner approves the rules (`rules-add-source`, `rules-cite`,
   `rules-golden -draft …`, `rules-activate`).
 - Surcharge and losses carried forward from earlier years are not computed (the run says so).
-- The CAS layout follows CAMS / KFintech as remembered, not yet checked on a real statement. NSDL /
-  CDSL demat CAS is not read.
+- The CAS layouts (CAMS / KFintech, NSDL / CDSL) follow the statements as remembered, not yet
+  checked on real ones.
+- Settlement matching assumes a broker pays out or collects each day's net. A broker that keeps a
+  running funds balance (money added in advance, payouts on request) will show unmatched notes and
+  unmatched transfers; a matched pair is recorded but the bank entry isn't yet re-booked against the
+  broker's clearing account.
 - Equity fund units come in as a guess about their tax type and block the run until confirmed
   (`confirm-instrument`). No inbox item asks for it yet.
 - Advance-tax reminders give no instalment amount: that needs total income, which isn't recorded.
 - Equity share prices are entered by hand (`set-price`). Fund NAVs come nightly from AMFI's public file
   (`https://www.amfiindia.com/spages/NAVAll.txt`, approved by Kairav on 2026-12-04; `AMFI_NAV_URL=off`
   turns it off) and from each CAS.
-- The P5 exit check (last FY matching the broker's P&L) is built and tested on synthetic reports
-  only; it needs a run on Kairav's real report for last year. Report layouts are recognised by
-  column names from memory of Zerodha / Groww style downloads, not checked on real files.
+- The exit check needs a month of real emailed contract notes, bank statements and a depository CAS.
 - Not built: the AIS / 26AS cross-check, the family portfolio view, and a books-check cross-check of
   realised gains.
 
