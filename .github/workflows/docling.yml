@@ -3,15 +3,28 @@ on:
   push:
     branches: [main]
     paths: [docling/**, .github/workflows/docling.yml]
+  workflow_dispatch:
   pull_request:
     paths: [docling/**, .github/workflows/docling.yml]
 
 # Builds the docling image and converts a statement with the container's network switched off, so
-# any model the service would fetch at runtime fails the job.
+# any model the service would fetch at runtime fails the job. On main, that same tested image is pushed
+# to Artifact Registry and deployed to the docling Cloud Run service (image only: memory, CPU and
+# access were set once by hand, see docs/deploy.md "Continuous deployment").
 jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    permissions:
+      contents: read
+      id-token: write
+    concurrency:
+      group: ${{ github.ref == 'refs/heads/main' && 'deploy-docling' || format('docling-{0}', github.ref) }}
+      cancel-in-progress: false
+    env:
+      DEPLOY: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
+      REGION: ${{ vars.GCP_REGION || 'asia-south1' }}
+      SERVICE: ${{ vars.DOCLING_SERVICE || 'docling' }}
     steps:
       - uses: actions/checkout@v4
       - name: free disk
@@ -32,3 +45,20 @@ jobs:
           python3 -c "import json; md=json.load(open('out.json'))['document']['md_content']; print(md); assert '1,26,012.50' in md and 'XXXXXXXX2210' in md"
       - if: always()
         run: docker logs docling 2>&1 | tail -50 || true
+      - if: env.DEPLOY == 'true'
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOY_SA }}
+      - if: env.DEPLOY == 'true'
+        uses: google-github-actions/setup-gcloud@v2
+      - name: push and deploy
+        if: env.DEPLOY == 'true'
+        run: |
+          IMAGE="$REGION-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/money-agent/docling:${{ github.sha }}"
+          gcloud auth configure-docker "$REGION-docker.pkg.dev" --quiet
+          docker tag docling-test "$IMAGE"
+          docker push "$IMAGE"
+          gcloud run deploy "$SERVICE" --project "${{ vars.GCP_PROJECT_ID }}" --region "$REGION" \
+            --image "$IMAGE" --quiet
+          echo "Deployed $IMAGE" >> "$GITHUB_STEP_SUMMARY"
