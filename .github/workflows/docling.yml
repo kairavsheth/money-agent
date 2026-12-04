@@ -22,7 +22,7 @@ jobs:
       group: ${{ github.ref == 'refs/heads/main' && 'deploy-docling' || format('docling-{0}', github.ref) }}
       cancel-in-progress: false
     env:
-      DEPLOY: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
+      DEPLOY: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && vars.GCP_PROJECT_ID != '' }}
       REGION: ${{ vars.GCP_REGION || 'asia-south1' }}
       SERVICE: ${{ vars.DOCLING_SERVICE || 'docling' }}
     steps:
