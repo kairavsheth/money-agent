@@ -1,4 +1,4 @@
-# Deploying the backend (P0)
+# Deploying
 
 Everything runs on free tiers: Cloud Run (asia-south1), Neon Postgres, Cloudflare R2 and one Cloud
 Scheduler job. You need accounts on Google Cloud (with a billing card, and a budget alert of about
@@ -32,37 +32,186 @@ Scheduler job. You need accounts on Google Cloud (with a billing card, and a bud
 Create a bucket (e.g. `money-agent`; each night's books file and backup gets its own dated key) and an API token with Object Read & Write on that bucket only. You need the
 account ID, access key ID and secret.
 
-## 3. Secrets and service
+## 3. Google Cloud: secrets, services and continuous deployment
+
+Both Cloud Run services deploy themselves from GitHub Actions on every push to `main`:
+
+| Service | Workflow | Runs when | What it does |
+| --- | --- | --- | --- |
+| `money-agent` (backend) | `ci.yml`, job `deploy-backend` | the Go tests pass and something that goes into the image changed (`backend/`, `cmd/`, `migrations/`, `schema.sql`, `go.mod`, `Dockerfile`, ...) | builds the root `Dockerfile`, pushes it to Artifact Registry, deploys it, checks `/health` |
+| `docling` | `docling.yml` | `docling/` changed | builds the image, proves it converts a PDF with networking off, pushes that same image, deploys it |
+
+Either can be re-run by hand from the Actions tab (*Run workflow* on `main`). A deploy changes only
+the image: memory, CPU, scaling, the service account, env vars and secrets are set once with the
+commands below and every deploy keeps them. To change a setting later, use
+`gcloud run services update` (it survives later deploys).
+
+GitHub authenticates to Google with **Workload Identity Federation**: GitHub's OIDC token for a run
+on `main` of this repository is exchanged for a short-lived token of a deploy service account. There
+is no JSON key to store or rotate.
+
+### 3a. Project, APIs, image repository
 
 ```sh
-PROJECT=<gcp-project>; REGION=asia-south1
-gcloud services enable run.googleapis.com cloudscheduler.googleapis.com secretmanager.googleapis.com artifactregistry.googleapis.com
+PROJECT=<gcp-project>; REGION=asia-south1; REPO=kairavsheth/money-agent
+PROJECT_NUMBER=$(gcloud projects describe $PROJECT --format 'value(projectNumber)')
+gcloud config set project $PROJECT
 
-# One secret per value. BACKUP_KEY and SECRETS_KEY: openssl rand -base64 32 each (keep copies offline:
-# backups can't be read without BACKUP_KEY, nor members' statement-password details without SECRETS_KEY).
-# EMAIL_INGEST_SECRET: openssl rand -base64 32; the Email Worker signs with the same value (see Email intake)
-for s in DATABASE_URL APP_DATABASE_URL R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY BACKUP_KEY SECRETS_KEY EMAIL_INGEST_SECRET COMPOSIO_API_KEY COMPOSIO_SPLITWISE_AUTH_CONFIG_ID ANTHROPIC_API_KEY WORKERS_AI_TOKEN; do
-  printf '%s' "<value>" | gcloud secrets create $s --data-file=-
-done
+gcloud services enable run.googleapis.com cloudscheduler.googleapis.com secretmanager.googleapis.com \
+  artifactregistry.googleapis.com iam.googleapis.com iamcredentials.googleapis.com sts.googleapis.com
 
-gcloud iam service-accounts create money-run
-gcloud iam service-accounts create money-scheduler
-# let the service read its secrets
-for s in DATABASE_URL APP_DATABASE_URL R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY BACKUP_KEY SECRETS_KEY EMAIL_INGEST_SECRET COMPOSIO_API_KEY COMPOSIO_SPLITWISE_AUTH_CONFIG_ID ANTHROPIC_API_KEY WORKERS_AI_TOKEN; do
-  gcloud secrets add-iam-policy-binding $s --member serviceAccount:money-run@$PROJECT.iam.gserviceaccount.com --role roles/secretmanager.secretAccessor
-done
-
-gcloud run deploy money-agent --source . --region $REGION \
-  --service-account money-run@$PROJECT.iam.gserviceaccount.com \
-  --min-instances 0 --max-instances 2 --memory 512Mi --timeout 900 --allow-unauthenticated \
-  --set-secrets DATABASE_URL=DATABASE_URL:latest,APP_DATABASE_URL=APP_DATABASE_URL:latest,R2_ACCESS_KEY_ID=R2_ACCESS_KEY_ID:latest,R2_SECRET_ACCESS_KEY=R2_SECRET_ACCESS_KEY:latest,BACKUP_KEY=BACKUP_KEY:latest,SECRETS_KEY=SECRETS_KEY:latest,EMAIL_INGEST_SECRET=EMAIL_INGEST_SECRET:latest,COMPOSIO_API_KEY=COMPOSIO_API_KEY:latest,COMPOSIO_SPLITWISE_AUTH_CONFIG_ID=COMPOSIO_SPLITWISE_AUTH_CONFIG_ID:latest,ANTHROPIC_API_KEY=ANTHROPIC_API_KEY:latest,WORKERS_AI_TOKEN=WORKERS_AI_TOKEN:latest \
-  --set-env-vars R2_ACCOUNT_ID=<id>,R2_BUCKET=money-agent,SCHEDULER_SA_EMAIL=money-scheduler@$PROJECT.iam.gserviceaccount.com,TICK_AUDIENCE=https://<service-url>/tick,DOCLING_URL=https://<docling-url>,WORKERS_AI_ACCOUNT_ID=<cloudflare-account-id>,PUBLIC_URL=https://<service-url>
+gcloud artifacts repositories create money-agent --repository-format docker --location $REGION
+# keep the last 3 images of each service (the docling image is several GB; storage is billed)
+cat > /tmp/cleanup.json <<'JSON'
+[{"name": "keep-recent", "action": {"type": "Keep"}, "mostRecentVersions": {"keepCount": 3}},
+ {"name": "delete-old", "action": {"type": "Delete"}, "condition": {"olderThan": "7d"}}]
+JSON
+gcloud artifacts repositories set-cleanup-policies money-agent --location $REGION --policy /tmp/cleanup.json
 ```
 
+### 3b. Service accounts
+
+```sh
+gcloud iam service-accounts create money-run          # the backend runs as this
+gcloud iam service-accounts create money-scheduler    # Cloud Scheduler calls /tick as this
+gcloud iam service-accounts create docling-run        # docling runs as this (needs no roles)
+gcloud iam service-accounts create github-deploy      # GitHub Actions deploys as this
+
+RUN_SA=money-run@$PROJECT.iam.gserviceaccount.com
+DOCLING_SA=docling-run@$PROJECT.iam.gserviceaccount.com
+DEPLOY_SA=github-deploy@$PROJECT.iam.gserviceaccount.com
+
+# the deployer may push images, update Cloud Run services, and start them as their runtime accounts
+gcloud artifacts repositories add-iam-policy-binding money-agent --location $REGION \
+  --member serviceAccount:$DEPLOY_SA --role roles/artifactregistry.writer
+gcloud projects add-iam-policy-binding $PROJECT --member serviceAccount:$DEPLOY_SA --role roles/run.developer
+for sa in $RUN_SA $DOCLING_SA; do
+  gcloud iam service-accounts add-iam-policy-binding $sa \
+    --member serviceAccount:$DEPLOY_SA --role roles/iam.serviceAccountUser
+done
+```
+
+### 3c. Workload Identity Federation for GitHub
+
+```sh
+gcloud iam workload-identity-pools create github --location global --display-name "GitHub Actions"
+# only runs of this repository on main may sign in
+gcloud iam workload-identity-pools providers create-oidc github --location global \
+  --workload-identity-pool github --display-name "GitHub" \
+  --issuer-uri https://token.actions.githubusercontent.com \
+  --attribute-mapping 'google.subject=assertion.sub,attribute.repository=assertion.repository,attribute.ref=assertion.ref' \
+  --attribute-condition "assertion.repository == '$REPO' && assertion.ref == 'refs/heads/main'"
+gcloud iam service-accounts add-iam-policy-binding $DEPLOY_SA --role roles/iam.workloadIdentityUser \
+  --member "principalSet://iam.googleapis.com/projects/$PROJECT_NUMBER/locations/global/workloadIdentityPools/github/attribute.repository/$REPO"
+
+echo "GCP_WIF_PROVIDER=projects/$PROJECT_NUMBER/locations/global/workloadIdentityPools/github/providers/github"
+echo "GCP_DEPLOY_SA=$DEPLOY_SA"
+```
+
+Then in GitHub: repository → Settings → Secrets and variables → Actions → **Variables** tab (none of
+these are secret), add:
+
+| Variable | Value |
+| --- | --- |
+| `GCP_PROJECT_ID` | the project id |
+| `GCP_WIF_PROVIDER` | printed above: `projects/<number>/locations/global/workloadIdentityPools/github/providers/github` |
+| `GCP_DEPLOY_SA` | printed above: `github-deploy@<project>.iam.gserviceaccount.com` |
+| `GCP_REGION` | optional, default `asia-south1` |
+| `BACKEND_SERVICE`, `DOCLING_SERVICE` | optional, defaults `money-agent` and `docling` |
+
+No GitHub *secrets* are needed.
+
+### 3d. Secrets
+
+One Secret Manager secret per value. Generate `BACKUP_KEY`, `SECRETS_KEY` and `EMAIL_INGEST_SECRET`
+with `openssl rand -base64 32` each. Keep offline copies of `BACKUP_KEY` and `SECRETS_KEY`: backups
+can't be read without the first, nor members' statement-password details without the second. The
+Email Worker signs with the same `EMAIL_INGEST_SECRET` (see *Email intake*).
+
+| Secret | What it is | Needed |
+| --- | --- | --- |
+| `DATABASE_URL` | Neon owner role, pooled URL (migrations, system jobs) | yes |
+| `APP_DATABASE_URL` | Neon `money_app_login` URL (member requests, under row-level security) | yes |
+| `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` | R2 token scoped to the bucket | yes |
+| `BACKUP_KEY` | encrypts the nightly `pg_dump` | yes |
+| `SECRETS_KEY` | seals members' DOB/PAN/mobile for statement passwords | yes (without it locked PDFs open only with a typed password) |
+| `EMAIL_INGEST_SECRET` | HMAC key shared with the Email Worker | yes, for email intake |
+| `COMPOSIO_API_KEY`, `COMPOSIO_SPLITWISE_AUTH_CONFIG_ID` | Composio project key and Splitwise auth config `ac_...` | for Splitwise |
+| `ANTHROPIC_API_KEY` | Claude API | at least one of Claude API / Bedrock |
+| `BEDROCK_ACCESS_KEY_ID`, `BEDROCK_SECRET_ACCESS_KEY` | IAM user keys for Bedrock (or one `BEDROCK_API_KEY` instead) | see *Amazon Bedrock* |
+| `WORKERS_AI_TOKEN` | Cloudflare API token with Workers AI read | for Qwen, embeddings, Whisper |
+
+```sh
+# Drop the ones you don't use (e.g. the BEDROCK_ pair, or swap it for BEDROCK_API_KEY).
+SECRETS="DATABASE_URL APP_DATABASE_URL R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY BACKUP_KEY SECRETS_KEY \
+EMAIL_INGEST_SECRET COMPOSIO_API_KEY COMPOSIO_SPLITWISE_AUTH_CONFIG_ID ANTHROPIC_API_KEY \
+BEDROCK_ACCESS_KEY_ID BEDROCK_SECRET_ACCESS_KEY WORKERS_AI_TOKEN"
+
+for s in $SECRETS; do
+  read -rsp "$s: " v; echo
+  printf '%s' "$v" | gcloud secrets create $s --data-file=-
+  gcloud secrets add-iam-policy-binding $s --member serviceAccount:$RUN_SA --role roles/secretmanager.secretAccessor
+done
+SET_SECRETS=$(for s in $SECRETS; do printf '%s=%s:latest,' $s $s; done); SET_SECRETS=${SET_SECRETS%,}
+```
+
+To change a value later: `printf '%s' NEW | gcloud secrets versions add NAME --data-file=-`, then
+`gcloud run services update money-agent --region $REGION` (or the next deploy) picks up `:latest`.
+
+### 3e. Create the two services (once)
+
+The services are created once with Google's placeholder image and their full settings; the first
+GitHub deploy swaps in the real image.
+
+```sh
+# docling: private, only the backend may call it
+gcloud run deploy docling --image us-docker.pkg.dev/cloudrun/container/hello --region $REGION \
+  --service-account $DOCLING_SA --no-allow-unauthenticated \
+  --min-instances 0 --max-instances 1 --memory 4Gi --cpu 2 --timeout 600 --concurrency 2
+gcloud run services add-iam-policy-binding docling --region $REGION \
+  --member serviceAccount:$RUN_SA --role roles/run.invoker
+DOCLING_URL=$(gcloud run services describe docling --region $REGION --format 'value(status.url)')
+
+# backend
+gcloud run deploy money-agent --image us-docker.pkg.dev/cloudrun/container/hello --region $REGION \
+  --service-account $RUN_SA \
+  --min-instances 0 --max-instances 2 --memory 512Mi --timeout 900 --allow-unauthenticated \
+  --set-secrets "$SET_SECRETS"
+URL=$(gcloud run services describe money-agent --region $REGION --format 'value(status.url)')
+gcloud run services update money-agent --region $REGION --update-env-vars \
+R2_ACCOUNT_ID=<cloudflare-account-id>,R2_BUCKET=money-agent,\
+WORKERS_AI_ACCOUNT_ID=<cloudflare-account-id>,BEDROCK_REGION=ap-south-1,\
+SCHEDULER_SA_EMAIL=money-scheduler@$PROJECT.iam.gserviceaccount.com,TICK_AUDIENCE=$URL/tick,\
+DOCLING_URL=$DOCLING_URL,PUBLIC_URL=$URL,MIGRATE_ON_START=1
+```
+
+Then run both workflows once from the Actions tab (*ci* and *docling-image*, *Run workflow* on
+`main`), or push to `main`. The backend comes up on the real image, applies any pending migrations
+(`MIGRATE_ON_START=1`; an advisory lock keeps two instances from racing) and the deploy job checks
+`$URL/health`. Cloud Run's front end answers `/healthz` itself on `run.app` URLs, so probe `/health`.
+
+Plain environment variables of the backend:
+
+| Variable | Value |
+| --- | --- |
+| `R2_ACCOUNT_ID`, `R2_BUCKET` | Cloudflare account id; bucket name. Without `R2_BUCKET` files go to `LOCAL_STORE_DIR` (local runs only) |
+| `SCHEDULER_SA_EMAIL`, `TICK_AUDIENCE` | who may call `/tick`, and the audience its OIDC token carries (`<url>/tick`) |
+| `DOCLING_URL` | the docling service URL; requests carry an ID token for it |
+| `PUBLIC_URL` | the backend URL; Composio returns members to `PUBLIC_URL/splitwise/linked` |
+| `WORKERS_AI_ACCOUNT_ID` | Cloudflare account id, with the `WORKERS_AI_TOKEN` secret |
+| `BEDROCK_REGION` | default `ap-south-1` |
+| `MIGRATE_ON_START` | `1`: apply pending migrations at boot |
+| `AMFI_NAV_URL` | optional; `off` stops the nightly NAV fetch |
+| `COMPOSIO_SPLITWISE_TOOLKIT_VERSION`, `SPLITWISE_MCP_TOOL_*` | optional, see *Splitwise* |
+
+`PORT` (Cloud Run) and `BEANCHECK_CMD` (the image) are set already. `DOCLING_NO_AUTH`,
+`LOCAL_STORE_DIR`, `TEST_DATABASE_URL`, `BEANCHECK_PYTHON` and the `*_BASE_URL` overrides are for
+local runs and tests only.
+
 `--allow-unauthenticated` is deliberate: Cloud Run's IAM can't check phone signatures, so the service
-does it itself. Every route except `/healthz` and `/devices/register` (which needs a one-time code)
-rejects unsigned requests, and `/tick` accepts only an OIDC token from the scheduler's service account
-for the exact `TICK_AUDIENCE`. Deploy once to learn the URL, then set `TICK_AUDIENCE` and redeploy.
+does it itself. Every route except `/health`, `/healthz` and `/devices/register` (which needs a
+one-time code) rejects unsigned requests, and `/tick` accepts only an OIDC token from the scheduler's
+service account for the exact `TICK_AUDIENCE`.
 
 ## 4. Scheduler
 
@@ -202,18 +351,10 @@ request stays short.
 ## Docling (PDF fallback)
 
 A separate Cloud Run service built from `docling/`, used only when a PDF's text layer doesn't parse
-or doesn't add up. The image carries every model, so it never downloads anything at runtime. It
-needs memory for the models and isn't public: only the backend's service account may call it.
-
-```sh
-gcloud run deploy docling --source docling --region $REGION \
-  --no-allow-unauthenticated --min-instances 0 --max-instances 1 \
-  --memory 4Gi --cpu 2 --timeout 600 --concurrency 2
-gcloud run services add-iam-policy-binding docling --region $REGION \
-  --member serviceAccount:money-run@$PROJECT.iam.gserviceaccount.com --role roles/run.invoker
-```
-
-Set the backend's `DOCLING_URL` to the docling service URL (requests carry an ID token for it).
+or doesn't add up. The image carries every model, so it never downloads anything at runtime (the
+`docling-image` workflow proves it by converting a PDF with networking off before it deploys). It
+needs memory for the models and isn't public: only the backend's service account may call it. It is
+created in section 3e and deployed by `docling.yml` on every change under `docling/`.
 
 ## Splitwise
 
@@ -241,10 +382,11 @@ connected-account id, never a token, and calls three read tools through Composio
    done
    ```
 
-   Both are in the `--set-secrets` line above. Set `PUBLIC_URL=https://<service-url>` too (in
-   `--set-env-vars` above): after consent Composio sends the browser to `PUBLIC_URL/splitwise/linked`,
+   If you added them now, map them onto the service with
+   `gcloud run services update money-agent --region $REGION --update-secrets COMPOSIO_API_KEY=COMPOSIO_API_KEY:latest,COMPOSIO_SPLITWISE_AUTH_CONFIG_ID=COMPOSIO_SPLITWISE_AUTH_CONFIG_ID:latest`.
+   `PUBLIC_URL` (set in section 3e) matters here: after consent Composio sends the browser to `PUBLIC_URL/splitwise/linked`,
    which finishes the link at once. Without it Composio shows its own page and the link finishes on
-   the app's next status check or the next `/tick`. Redeploy.
+   the app's next status check or the next `/tick`.
 
 Optional: `COMPOSIO_SPLITWISE_TOOLKIT_VERSION` pins the Splitwise toolkit version sent with tool calls
 (default: Composio's latest; set it if Composio starts refusing unversioned calls).

@@ -64,7 +64,11 @@ func (s *Server) now() time.Time {
 
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, map[string]string{"status": "ok"}) })
+	// Cloud Run's front end answers /healthz itself on run.app URLs, so /health is the one to probe
+	// from outside; /healthz stays for local runs.
+	health := func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, map[string]string{"status": "ok"}) }
+	mux.HandleFunc("GET /health", health)
+	mux.HandleFunc("GET /healthz", health)
 	mux.HandleFunc("POST /devices/register", s.register)
 	mux.HandleFunc("POST /household/invite", s.member(s.invite))
 	mux.HandleFunc("GET /members", s.member(s.members))

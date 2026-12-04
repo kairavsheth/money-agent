@@ -3,6 +3,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch: # run from main to redeploy the backend without a code change
 
 jobs:
   test:
@@ -44,3 +45,67 @@ jobs:
       - name: test
         working-directory: email-worker
         run: node --test
+
+  # Ships the backend to Cloud Run after the tests pass on main. Only the image changes: env vars,
+  # secrets, memory and the service account were set once by hand (docs/deploy.md, "Continuous
+  # deployment") and every deploy keeps them. Auth is Workload Identity Federation, no JSON key.
+  deploy-backend:
+    needs: test
+    # skipped until the repo variables from docs/deploy.md 3c exist
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && vars.GCP_PROJECT_ID != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+    concurrency:
+      group: deploy-backend
+      cancel-in-progress: false
+    env:
+      REGION: ${{ vars.GCP_REGION || 'asia-south1' }}
+      SERVICE: ${{ vars.BACKEND_SERVICE || 'money-agent' }}
+    steps:
+      - uses: actions/checkout@v4
+      # Skip the deploy when nothing that goes into the image changed (docs, Android, email worker,
+      # docling).
+      - uses: dorny/paths-filter@v3
+        if: github.event_name == 'push'
+        id: changes
+        with:
+          filters: |
+            backend:
+              - Dockerfile
+              - .dockerignore
+              - go.mod
+              - go.sum
+              - sql.go
+              - schema.sql
+              - requirements-books.txt
+              - backend/**
+              - cmd/**
+              - migrations/**
+              - .github/workflows/ci.yml
+      - if: (steps.changes.outputs.backend == 'true' || github.event_name == 'workflow_dispatch')
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOY_SA }}
+      - if: (steps.changes.outputs.backend == 'true' || github.event_name == 'workflow_dispatch')
+        uses: google-github-actions/setup-gcloud@v2
+      - name: build and push
+        if: (steps.changes.outputs.backend == 'true' || github.event_name == 'workflow_dispatch')
+        run: |
+          IMAGE="$REGION-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/money-agent/backend:${{ github.sha }}"
+          gcloud auth configure-docker "$REGION-docker.pkg.dev" --quiet
+          docker build -t "$IMAGE" .
+          docker push "$IMAGE"
+          echo "IMAGE=$IMAGE" >> "$GITHUB_ENV"
+      - name: deploy
+        if: (steps.changes.outputs.backend == 'true' || github.event_name == 'workflow_dispatch')
+        run: |
+          gcloud run deploy "$SERVICE" --project "${{ vars.GCP_PROJECT_ID }}" --region "$REGION" \
+            --image "$IMAGE" --quiet
+          URL=$(gcloud run services describe "$SERVICE" --project "${{ vars.GCP_PROJECT_ID }}" \
+            --region "$REGION" --format 'value(status.url)')
+          curl -fsS --retry 5 --retry-delay 5 --retry-all-errors "$URL/health"
+          echo "Deployed $IMAGE to $URL" >> "$GITHUB_STEP_SUMMARY"
