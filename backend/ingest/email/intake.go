@@ -153,11 +153,11 @@ func statementFile(a Attachment) bool {
 		return true
 	}
 	switch strings.ToLower(path.Ext(a.Name)) {
-	case ".pdf", ".csv", ".xls", ".xlsx", ".txt", ".tsv":
+	case ".pdf", ".csv", ".xls", ".xlsx", ".txt", ".tsv", ".xml":
 		return true
 	}
 	switch a.ContentType {
-	case "application/pdf", "text/csv", "application/vnd.ms-excel",
+	case "application/pdf", "text/csv", "application/vnd.ms-excel", "application/xml", "text/xml",
 		"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet":
 		return true
 	}
@@ -303,6 +303,7 @@ type attachment struct {
 	fileName, objectKey, status     string
 	headerFrom, subject             string
 	text                            string // the email's redacted text (subject and body)
+	doc                             string // "contract note", "CAS"; "" for a statement
 }
 
 func (in *Intake) loadAttachments(ctx context.Context, where string, args ...any) ([]attachment, error) {
@@ -414,6 +415,10 @@ func (in *Intake) process(ctx context.Context, a attachment, hint string, opt Op
 			return err
 		}
 		ropt.Passwords = append(ropt.Passwords, secrets.Passwords(hint, ids...)...)
+	}
+	if kind := investKind(a, data); kind != "" {
+		a.doc = map[string]string{"contract_note": "contract note", "cas": "CAS"}[kind]
+		return in.processInvest(ctx, a, data, ropt.Passwords, hint, kind, opt)
 	}
 	useDocling := in.Docling != nil && (opt.Final || opt.RegistryID != nil || opt.Password != "")
 	if useDocling {
@@ -616,6 +621,9 @@ func (in *Intake) fail(ctx context.Context, a attachment, status, reason, hint s
 		"unmatched":  "Which account is this emailed statement for?",
 		"unreadable": "Couldn't read an emailed statement",
 	}[status]
+	if a.doc != "" {
+		title = strings.Replace(title, "statement", a.doc, 1)
+	}
 	payload := map[string]any{"attachment_id": a.id, "raw_event_id": a.rawEvent, "file_name": a.fileName,
 		"from": a.headerFrom, "subject": a.subject, "reason": reason}
 	if hint != "" {

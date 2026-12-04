@@ -168,6 +168,12 @@ item of kind `statement_locked` (no password worked; `payload.password_hint` is 
 last4}`) or `statement_unreadable`. Every payload has `attachment_id`, `file_name`, `from`, `subject`
 and `reason`.
 
+Contract notes and consolidated account statements (NSDL / CDSL depository CAS, CAMS / KFintech fund
+CAS) that arrive by email are imported the same way and fail into the same three kinds (the title
+names the document). `POST .../import` with `account_id` picks the demat account for a contract note
+or for a depository CAS that lists one account. An imported attachment's `detail.document` is
+`contract_note`, `depository_cas` or `fund_cas`.
+
 `POST /email/attachments/{attachment_id}/import` `{"account_id": 12, "password": "..."}` (both
 optional) retries it. Answer `200 {"id", "file_name", "status", "import": {...}, "reason"}` where
 `status` is `imported`, `locked`, `unmatched` or `unreadable`. Choosing an account whose number differs
@@ -212,7 +218,7 @@ Planning (computed for the caller, today in IST):
   year-end pack, stored as a tax run. `201 {"tax_run_id", "owner", "complete", "capital_gains",
   "schedule", "speculative", "dividends" (by advance-tax period), "dividend_total_paise", "tds_paise",
   "stt_paise", "open_issues", "warnings"}`.
-- `POST /tax/broker-pnl` (multipart: `file` = the broker's realised / tax P&L report as csv, xlsx or
+- `POST /tax/broker-pnl` (optional; not the exit check) (multipart: `file` = the broker's realised / tax P&L report as csv, xlsx or
   xls, `account_id` = the demat account, `fy`): compares it, per instrument and sale date, with the
   sales worked out here for the account's legal owner. `200 {"groups": [{"instrument", "isin",
   "sold_on", "status" (match | explained | unexplained), "broker_qty", "our_qty", "sale_value",
@@ -233,7 +239,11 @@ realised gains is owed or can't be worked out).
 
 Problems needing a person open inbox items: `missing_acquisition` (a sale with no purchase on record,
 or a CAS opening balance bought before any statement here), `holdings_mismatch` (a statement's closing
-units differ from the replayed lots), `cas_unhandled` (a CAS line the importer does not understand).
+units, or a depository CAS's, differ from the replayed lots), `cas_unhandled` (a CAS line the importer does not understand),
+`settlement_unmatched` (no bank entry for a contract note's net obligation 3 days after the trade;
+`payload`: `contract_note_id`, `registry_id`, `broker`, `trade_date`, `net_paise`) and
+`broker_txn_unmatched` (a bank entry naming a broker that no contract note explains; `payload`:
+`entry_id`, `date`, `paise`, `broker`). Both resolve themselves once the daily match finds a pair.
 
 ## Contacts
 
