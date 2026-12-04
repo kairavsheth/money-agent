@@ -49,6 +49,11 @@ Later stages on the phone:
   (`+91` and 10 digits for Indian numbers) and only the hash is sent. Pay builds the same
   `upi://pay` link as the backend's `upi.Link` and opens the system chooser; if the UPI app refuses
   the amount, "Open without amount" copies it to the clipboard and opens the link without one.
+- **Splitwise linking.** The People tab has a Splitwise row (hidden if the status can't be read):
+  *Link* calls `POST /splitwise/link` and opens the returned consent URL in the browser
+  (`ACTION_VIEW`; no SDK, no permission); on return the screen's refresh calls `GET /splitwise/link`,
+  which finishes the link and shows "Linked as <name>". *Unlink* (with a confirm) calls `DELETE`. A
+  `splitwise_relink` inbox item carries a "Link Splitwise" button.
 
 Quiet hours (default 22:30 to 07:00, set on the Setup tab) turn the heads-up into a silent notification.
 

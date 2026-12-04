@@ -105,6 +105,7 @@ All requests are HTTPS to the Cloud Run service. Every phone request is signed w
 | `GET  /inbox`, `/timeline`, `/people`, `/contexts`, `/reminders` | Screens |
 | `POST /ask` | Chat with the agent |
 | `POST /contacts/link` | Link a contact to a Splitwise user and UPI IDs (phone hash only) |
+| `POST/GET/DELETE /splitwise/link` | The member links (consent URL), checks or unlinks their own Splitwise through Composio |
 
 ## Module contracts
 
@@ -139,7 +140,8 @@ All requests are HTTPS to the Cloud Run service. Every phone request is signed w
   - Above the threshold it links automatically. Between thresholds it proposes. Below that it leaves an "unmatched" suggestion.
 - **splitwise**
   - Poll `get_expenses` incrementally from a `sync_cursor`. Store `splitwise_expense_id` on links.
-  - Reach Splitwise through the `splitwise.API` interface: the REST client (Pro accounts) or the MCP gateway client (Composio, OAuth on the member's account). The gateway URL the owner configures is an approved network destination; nothing else is.
+  - Reach Splitwise through the `splitwise.API` interface. Each member links their own Splitwise through the deployment's Composio project (Composio-managed OAuth, `splitwise.Linker`, `POST/GET/DELETE /splitwise/link`); sync then reads through Composio's tool-execution API with that member's connected account. Store only the member's Composio user and connected-account ids, never a token. The REST client (Pro accounts) and the legacy MCP gateway client stay for connections linked that way. Composio's backend (`backend.composio.dev`) and a gateway URL the owner configures are the approved network destinations; nothing else is.
+  - A connection whose grant stops working is marked expired and the member gets one `splitwise_relink` inbox item; synced data is never removed on unlink or expiry.
   - `create_expense` and settle-ups only after confirmation.
   - Never delete anything in Splitwise unless explicitly told to.
 - **contexts**

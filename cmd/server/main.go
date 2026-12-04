@@ -55,8 +55,9 @@ func main() {
 		Email: runner.Email, EmailSecret: config.EmailSecret(),
 		SecretsKey: skey, Docling: config.Docling(),
 		Sys: sys, App: app, Log: log,
-		Scheduler: auth.SchedulerVerifier{Audience: os.Getenv("TICK_AUDIENCE"), ServiceAccount: os.Getenv("SCHEDULER_SA_EMAIL")},
-		Tick:      runner,
+		Scheduler:     auth.SchedulerVerifier{Audience: os.Getenv("TICK_AUDIENCE"), ServiceAccount: os.Getenv("SCHEDULER_SA_EMAIL")},
+		Tick:          runner,
+		SplitwiseLink: runner.SplitwiseLink,
 	}
 	s.Dictation = &dictation.Service{Sys: sys, App: app, Store: runner.Store, Log: log}
 	if rt, err := config.Router(sys, log); err == nil && len(rt.Providers) > 0 {

@@ -27,6 +27,7 @@ import (
 	"github.com/kairavsheth/money-agent/backend/ingest/statement"
 	"github.com/kairavsheth/money-agent/backend/oblig"
 	"github.com/kairavsheth/money-agent/backend/secrets"
+	"github.com/kairavsheth/money-agent/backend/splitwise"
 	"github.com/kairavsheth/money-agent/backend/tick"
 )
 
@@ -47,8 +48,11 @@ type Server struct {
 	EmailSecret []byte
 	// Dictation reads what members say (POST /dictation); nil: deterministic only, no audio kept.
 	Dictation *dictation.Service
-	Now       func() time.Time
-	Log       *slog.Logger
+	// SplitwiseLink links members' Splitwise through Composio (POST/GET/DELETE /splitwise/link); nil
+	// answers 503.
+	SplitwiseLink *splitwise.Linker
+	Now           func() time.Time
+	Log           *slog.Logger
 }
 
 func (s *Server) now() time.Time {
@@ -88,6 +92,7 @@ func (s *Server) Handler() http.Handler {
 	s.obligationRoutes(mux)
 	s.contextRoutes(mux)
 	s.familyRoutes(mux)
+	s.splitwiseRoutes(mux)
 	return mux
 }
 
