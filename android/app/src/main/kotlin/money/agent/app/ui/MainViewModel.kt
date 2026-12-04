@@ -33,6 +33,7 @@ import money.agent.core.api.ApiClient
 import money.agent.core.api.ApiException
 import money.agent.core.api.ApiJson
 import money.agent.core.Money
+import money.agent.core.looksLikeQuestion
 import money.agent.core.api.Proposal
 import money.agent.core.api.RegisterRequest
 import money.agent.core.api.Bill
@@ -50,6 +51,10 @@ import money.agent.core.api.NewDeadline
 import money.agent.core.api.NewFloat
 import money.agent.core.api.NewObligation
 import money.agent.core.api.Obligation
+import money.agent.core.api.CardAction
+import money.agent.core.api.Home
+import money.agent.core.api.HomeCard
+import money.agent.core.api.TimelineRow
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
@@ -448,6 +453,155 @@ class MainViewModel @Inject constructor(
 
     private fun now() = OffsetDateTime.now().truncatedTo(ChronoUnit.SECONDS).format(DateTimeFormatter.ISO_OFFSET_DATE_TIME)
 
+    // ---- Home: the one screen (glance, cards, history, search, pending) ----
+
+    data class HomeUi(
+        val home: Home? = null,
+        val loading: Boolean = false,
+        val error: String? = null,
+        /** Cards acted on here (hidden until the server stops sending them) or snoozed. */
+        val hidden: Set<String> = emptySet(),
+        /** "cardId/label" of the action running now. */
+        val running: String? = null,
+    ) {
+        val cards: List<HomeCard> get() = home?.cards.orEmpty().filter { it.id !in hidden }
+    }
+
+    private val _home = MutableStateFlow(HomeUi(hidden = settings.snoozedCards()))
+    val home: StateFlow<HomeUi> = _home
+
+    /** One line for the snackbar: what just happened. */
+    val toast = MutableStateFlow<String?>(null)
+
+    fun refreshHome() {
+        if (_home.value.loading) return
+        _home.value = _home.value.copy(loading = true)
+        viewModelScope.launch {
+            val next = withContext(Dispatchers.IO) {
+                val api = engine.api() ?: return@withContext _home.value.copy(loading = false, error = "Register this phone first")
+                try {
+                    // Send what's queued first, so a payment that just landed is on the screen.
+                    runCatching { engine.sync() }
+                    val h = api.home()
+                    val ids = h.cards.map { it.id }.toSet()
+                    // Hidden cards the server no longer sends can be forgotten; snoozes are re-read.
+                    val hidden = _home.value.hidden.filter { it in ids }.toSet() + settings.snoozedCards()
+                    runCatching { refreshPlansInner() }
+                    HomeUi(home = h, hidden = hidden)
+                } catch (e: ApiException) {
+                    _home.value.copy(loading = false, error = friendly(e))
+                } catch (e: IOException) {
+                    _home.value.copy(loading = false, error = "Couldn't reach the server. Pull down to try again.")
+                }
+            }
+            _home.value = next
+        }
+    }
+
+    /** Runs a card button that needs the server or the phone's own storage. Pay, Change, Copy and Link are handled by the screen. */
+    fun runAction(card: HomeCard, a: CardAction) {
+        when (a.type) {
+            CardAction.SNOOZE -> {
+                settings.snoozeCard(card.id, System.currentTimeMillis() + (a.hours ?: 24) * 3_600_000L)
+                _home.value = _home.value.copy(hidden = _home.value.hidden + card.id)
+                toast.value = a.done
+            }
+            CardAction.CALL -> {
+                val method = a.method ?: return
+                val path = a.path ?: return
+                _home.value = _home.value.copy(running = "${card.id}/${a.label}")
+                viewModelScope.launch {
+                    val msg = withContext(Dispatchers.IO) {
+                        val api = engine.api() ?: return@withContext "Register this phone first"
+                        try {
+                            api.send(method, path, a.body)
+                            null
+                        } catch (e: ApiException) {
+                            // Someone answered it already (another phone, or the notification): it's done either way.
+                            if (e.conflict) null else friendly(e)
+                        } catch (e: IOException) {
+                            "Couldn't reach the server; try again"
+                        }
+                    }
+                    val cur = _home.value
+                    _home.value = cur.copy(running = null, hidden = if (msg == null && a.clears) cur.hidden + card.id else cur.hidden)
+                    toast.value = msg ?: a.done
+                    if (msg == null) refreshHome()
+                }
+            }
+        }
+    }
+
+    data class HistoryUi(
+        val query: String = "",
+        val contextId: Long? = null,
+        val rows: List<TimelineRow> = emptyList(),
+        val nextBefore: String? = null,
+        val loading: Boolean = false,
+        val error: String? = null,
+        /** The agent's answer when the search was a question. */
+        val answer: String? = null,
+    )
+
+    private val _history = MutableStateFlow(HistoryUi())
+    val history: StateFlow<HistoryUi> = _history
+
+    /** Loads History from the start for [query] and [contextId]; a question also gets an answer. */
+    fun search(query: String, contextId: Long?) {
+        val q = query.trim()
+        _history.value = HistoryUi(query = q, contextId = contextId, loading = true)
+        viewModelScope.launch {
+            val next = withContext(Dispatchers.IO) {
+                val api = engine.api() ?: return@withContext HistoryUi(error = "Register this phone first")
+                try {
+                    val asked = if (looksLikeQuestion(q)) askInner(q) else null
+                    // A question's words rarely name a payment; search with them only when it isn't one.
+                    val tl = api.timeline(if (asked != null) null else q, contextId, days = if (q.isEmpty()) 60 else 365)
+                    HistoryUi(q, contextId, tl.items, tl.nextBefore, answer = asked)
+                } catch (e: ApiException) {
+                    HistoryUi(q, contextId, error = friendly(e))
+                } catch (e: IOException) {
+                    HistoryUi(q, contextId, error = "Couldn't reach the server")
+                }
+            }
+            if (_history.value.query == q && _history.value.contextId == contextId) _history.value = next
+        }
+    }
+
+    fun loadOlder() {
+        val cur = _history.value
+        val before = cur.nextBefore ?: return
+        if (cur.loading) return
+        _history.value = cur.copy(loading = true)
+        viewModelScope.launch {
+            val next = withContext(Dispatchers.IO) {
+                val api = engine.api() ?: return@withContext cur
+                try {
+                    val q = cur.query.takeIf { cur.answer == null }
+                    val tl = api.timeline(q, cur.contextId, before = before, days = if (cur.query.isEmpty()) 60 else 365)
+                    // An empty window further back: that's the start of the records.
+                    cur.copy(rows = cur.rows + tl.items, nextBefore = tl.nextBefore.takeIf { tl.items.isNotEmpty() }, loading = false)
+                } catch (e: Exception) {
+                    cur.copy(loading = false, error = (e as? ApiException)?.let(::friendly) ?: "Couldn't reach the server")
+                }
+            }
+            _history.value = next
+        }
+    }
+
+    /** Sends a typed question to the agent (as dictation text) and returns its answer line. */
+    private fun askInner(q: String): String? {
+        val api = engine.api() ?: return null
+        val card = api.dictate(DictationText(newClientId(), q, now()))
+        val res = card.result as? JsonObject
+        return res?.get("answer")?.jsonPrimitive?.content
+            ?: if (card.status == DictationCard.NOT_UNDERSTOOD) "I couldn't work that out. Try “how much on food this month?”" else null
+    }
+
+    /** Money still open with someone or something: what the Pending button lists. */
+    val pendingCount: Int
+        get() = _plans.value.let { p -> p.obligations.count { it.status in OPEN_OBLIGATION } + p.deadlines.size + p.floats.size }
+
     fun saveQuietHours(q: QuietHours) = settings.saveQuietHours(q)
 
     private fun work(block: suspend () -> String?) {
@@ -465,6 +619,9 @@ class MainViewModel @Inject constructor(
         }
     }
 }
+
+/** Obligation states that still wait on money. */
+val OPEN_OBLIGATION = setOf("open", "escalated")
 
 /** Inbox kinds shown on the Plans tab; the People tab shows the rest. */
 val PLANS_KINDS = setOf(

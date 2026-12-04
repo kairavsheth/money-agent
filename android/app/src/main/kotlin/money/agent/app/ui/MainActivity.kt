@@ -9,6 +9,14 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.Settings as AndroidSettings
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.graphics.Color
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -28,26 +36,22 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.ScrollableTabRow
-import androidx.compose.material3.Card
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
-import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -64,8 +68,6 @@ import money.agent.app.nudge.Nudger
 import money.agent.core.Direction
 import money.agent.core.Money
 import money.agent.core.ParsedTxn
-import money.agent.core.api.Answer
-import money.agent.core.api.NudgeKind
 import money.agent.core.api.ApiJson
 import money.agent.core.api.MoneyContext
 import java.text.DateFormat
@@ -79,12 +81,28 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
-            MaterialTheme {
-                Surface(Modifier.fillMaxSize().safeDrawingPadding()) { App(vm) }
+            MaterialTheme(colorScheme = AppColors) {
+                Surface(Modifier.fillMaxSize().safeDrawingPadding(), color = HomeColors.Ground) { App(vm) }
             }
         }
     }
 }
+
+/** The app's colours: a warm ground, white cards, ink text and one blue accent. */
+private val AppColors = lightColorScheme(
+    primary = HomeColors.Accent,
+    onPrimary = Color.White,
+    secondaryContainer = HomeColors.AccentSoft,
+    onSecondaryContainer = Color(0xFF1E3BA8),
+    background = HomeColors.Ground,
+    onBackground = HomeColors.Ink,
+    surface = HomeColors.Ground,
+    onSurface = HomeColors.Ink,
+    onSurfaceVariant = HomeColors.Muted,
+    surfaceContainerLow = Color.White,
+    surfaceContainerHighest = Color(0xFFECEAE4),
+    outline = HomeColors.Line,
+)
 
 @Composable
 private fun App(vm: MainViewModel) {
@@ -94,33 +112,39 @@ private fun App(vm: MainViewModel) {
         if (reg == null || vm.settings.authFailed) {
             RegisterScreen(vm, reg?.serverUrl)
         } else {
-            var tab by remember { mutableIntStateOf(0) }
-            var dictating by remember { mutableStateOf(false) }
-            ScrollableTabRow(selectedTabIndex = tab, edgePadding = 8.dp) {
-                listOf("Captured", "To answer", "Plans", "People", "Setup").forEachIndexed { i, t ->
-                    Tab(selected = tab == i, onClick = { tab = i }, text = { Text(t) })
-                }
-            }
+            var page by rememberSaveable { mutableStateOf<Page?>(null) }
             Box(Modifier.weight(1f).fillMaxWidth()) {
-                when (tab) {
-                    0 -> CapturedScreen(vm) { tab = 2 }
-                    1 -> ProposalsScreen(vm)
-                    2 -> PlansScreen(vm)
-                    3 -> PeopleScreen(vm)
-                    else -> SetupScreen(vm)
-                }
-                if (tab <= 2) {
-                    ExtendedFloatingActionButton(
-                        onClick = { dictating = true },
-                        modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp),
-                    ) { Text("Say it") }
+                val p = page
+                if (p == null) {
+                    HomeScreen(vm) { page = it }
+                } else {
+                    BackHandler { page = null }
+                    PageFrame(p.title, onBack = { page = null }) {
+                        when (p) {
+                            Page.PLANS -> PlansScreen(vm)
+                            Page.PEOPLE -> PeopleScreen(vm)
+                            Page.CAPTURED -> CapturedScreen(vm) { page = Page.PLANS }
+                            Page.SETUP -> SetupScreen(vm)
+                        }
+                    }
                 }
             }
-            if (dictating) DictateSheet(vm) { dictating = false }
         }
         message?.let {
             Text(it, Modifier.fillMaxWidth().clickable { vm.message.value = null }.padding(12.dp), style = MaterialTheme.typography.bodySmall)
         }
+    }
+}
+
+/** A page opened from the menu: a back arrow, its title, and the page under it. */
+@Composable
+private fun PageFrame(title: String, onBack: () -> Unit, content: @Composable () -> Unit) {
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
+            Text(title, style = MaterialTheme.typography.titleLarge)
+        }
+        Box(Modifier.weight(1f).fillMaxWidth()) { content() }
     }
 }
 
@@ -238,42 +262,6 @@ private fun status(r: CaptureRow): String = when {
     r.duplicateOf != null || r.resultStatus == "duplicate" -> "duplicate"
     r.answered -> "answered"
     else -> r.resultStatus ?: "sent"
-}
-
-@Composable
-private fun ProposalsScreen(vm: MainViewModel) {
-    val proposals by vm.proposals.collectAsStateWithLifecycle()
-    val context = LocalContext.current
-    val lifecycle = LocalLifecycleOwner.current.lifecycle
-    LaunchedEffect(Unit) { lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { vm.refreshProposals() } }
-    LazyColumn(Modifier.padding(horizontal = 16.dp), contentPadding = PaddingValues(bottom = 88.dp)) {
-        if (proposals.isEmpty()) item { Text("Nothing waiting for you.", Modifier.padding(vertical = 16.dp)) }
-        items(proposals, key = { it.id }) { p ->
-            Card(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
-                Column(Modifier.padding(12.dp)) {
-                    Text("${Money.display(p.amountPaise)} · ${p.counterparty ?: "unknown"}", style = MaterialTheme.typography.titleSmall)
-                    Text(listOfNotNull(p.account, p.occurredAt?.take(16)?.replace('T', ' ')).joinToString(" · "), style = MaterialTheme.typography.bodySmall)
-                    when (p.nudgeKind) {
-                        NudgeKind.WHO_MADE -> Text("Who made this payment?")
-                        NudgeKind.AUTO_POSTED -> p.suggested?.let { Text("Filed as ${Nudger.shortCategory(it)}") }
-                        else -> p.suggested?.let { Text("Looks like ${Nudger.shortCategory(it)}") }
-                    }
-                    Row {
-                        if (p.suggested != null && p.nudgeKind != NudgeKind.WHO_MADE && p.nudgeKind != NudgeKind.AUTO_POSTED) {
-                            TextButton(onClick = { vm.answer(p, Answer.CONFIRM) }) { Text("Confirm") }
-                        }
-                        TextButton(onClick = {
-                            val dir = if (p.direction == "credit") Direction.CREDIT else Direction.DEBIT
-                            context.startActivity(
-                                ChangeActivity.intent(context, null, p.id, "${Money.display(p.amountPaise)} · ${p.counterparty ?: "unknown"}", dir, p.suggested, p.nudgeKind),
-                            )
-                        }) { Text(if (p.nudgeKind == NudgeKind.WHO_MADE) "Answer" else "Change") }
-                        if (p.nudgeKind != NudgeKind.AUTO_POSTED) TextButton(onClick = { vm.answer(p, Answer.REJECT) }) { Text("Not a payment") }
-                    }
-                }
-            }
-        }
-    }
 }
 
 @SuppressLint("BatteryLife")

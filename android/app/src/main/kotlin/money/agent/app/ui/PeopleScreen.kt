@@ -197,7 +197,7 @@ data class PayTarget(val vpa: String, val name: String, val amountPaise: Long, v
  * never learns whether the payment went through: the debit SMS or notification confirms it.
  */
 @Composable
-private fun PayDialog(t: PayTarget, onDismiss: () -> Unit) {
+internal fun PayDialog(t: PayTarget, onDismiss: () -> Unit) {
     val context = LocalContext.current
     var amount by remember { mutableStateOf(if (t.amountPaise > 0) Money.format(t.amountPaise) else "") }
     var note by remember { mutableStateOf(t.note) }
