@@ -84,7 +84,7 @@ func ImportDematHoldings(ctx context.Context, q db.Q, req DematHoldingsRequest) 
 	if broker == "" {
 		broker = contractnote.BrokerSlug(institution)
 	}
-	pool, err := dematPool(ctx, q, req.HouseholdID, req.RegistryID, ownerID, accID, institution, last4, broker)
+	pool, err := dematPool(ctx, q, req.HouseholdID, req.RegistryID, ownerID, accID, institution, last4, broker, "")
 	if err != nil {
 		return nil, err
 	}

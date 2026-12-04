@@ -118,6 +118,7 @@ func candidates(ctx context.Context, q db.Q, hh int64, now time.Time) ([]side, e
 		  AND NOT EXISTS (SELECT 1 FROM journal_entry rev WHERE rev.reverses_id = e.id)
 		  AND NOT EXISTS (SELECT 1 FROM txn_proposal tp WHERE tp.entry_id = e.id)
 		  AND NOT EXISTS (SELECT 1 FROM household_transfer t WHERE e.id IN (t.out_entry_id, t.in_entry_id))
+		  AND NOT EXISTS (SELECT 1 FROM investment_settlement inv WHERE inv.entry_id = e.id)
 		  AND NOT EXISTS (SELECT 1 FROM splitwise_match m WHERE m.bank_entry_id = e.id)
 		  AND NOT EXISTS (SELECT 1 FROM raw_event re WHERE re.id = e.raw_event_id AND re.source = 'splitwise')`, hh, since)
 	if err != nil {

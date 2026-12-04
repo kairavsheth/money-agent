@@ -204,9 +204,11 @@ Exit check: at least 60% auto-posted with under 2% edited.
 ## P5 Investments and capital-gains tax (built, not yet on real documents)
 
 Exit check (restated 2026-12-04, Kairav: broker P&L reports leave out deductible charges and need a
-manual download): from documents that arrive by email on their own, every contract note reconciles
-internally, every note's settlement matches a bank entry, and the holdings on each month's depository
-CAS match the replayed lots.
+manual download; brokers keep a running funds balance settled to the bank monthly or quarterly, and
+mutual funds settle with the bank directly): from documents that arrive by email on their own,
+every contract note reconciles internally, the holdings on each month's depository CAS match the
+replayed lots, each broker funds account's balance matches the broker's funds statements, every
+payout email matches a bank credit, and every mutual-fund purchase and redemption matches a bank entry.
 
 ### Built
 
@@ -222,7 +224,8 @@ CAS match the replayed lots.
 - `backend/invest/cas`: CAMS / KFintech mutual-fund CAS reader (locked PDFs via `secrets.Passwords`),
   with a per-scheme check that opening + transactions = closing units.
 - `backend/invest`: imports post to the ledger at cost (buys at value + deductible charges, sells at
-  value less them, STT to an expense, the net to the broker's or fund house's clearing account). The
+  value less them, STT to an expense, the net to the broker's funds account or the fund house's
+  clearing account). The
   realised gain is a separate entry from FIFO, reversed and posted again when a late trade changes the
   cost. Intraday square-offs are marked speculative and kept out of capital gains. Sales without a
   purchase on record open `missing_acquisition` and book no gain.
@@ -262,12 +265,27 @@ CAS match the replayed lots.
   client id's last four digits, else the participant's name) records every listed security's units,
   and zero for every security the trades say it held but the statement leaves out, as
   `holding_assertion`s; a difference from the replayed lots opens `holdings_mismatch`.
-- Migration 034, settlements (`invest.ReconcileSettlements`, daily `settlements` job at 10:00 IST): a
-  day's contract notes in one account are matched, as one amount and then one by one, to a bank
-  entry of the account owner's for the exact net obligation within 2 days (the entry naming the
-  broker wins a tie). A note unmatched 3 days after its trade opens `settlement_unmatched`; a bank
-  entry naming a broker (every distinctive word of a demat account's institution) with no note opens
-  `broker_txn_unmatched` (last 60 days). Both resolve themselves once matched.
+- Migration 035, broker funds accounts (`backend/invest/funds.go`; replaces 034's daily note-to-bank
+  matching): each broker and client code gets `Assets:Broker:<broker>:<code>:Funds`, a `wallet` in the
+  registry owned by the demat's owner, made with the first contract note; notes post their net there,
+  never to the bank. A bank debit or credit (statement line or unanswered phone proposal) that names
+  the broker (institution words, or known aliases in a narration or UPI handle) is re-booked as a
+  transfer with the funds account, so it is neither spending nor income (`broker_transfer`;
+  attribution, settle-up, subscriptions, bills, Splitwise and trip tagging leave it out through the
+  `investment_settlement` view). Payout emails (`backend/invest/brokermail`: a Zerodha-shaped and a
+  Groww-shaped template, then a generic one, then the `email_extract` task when a model is set) record
+  amount, date, bank last four and client code (`broker_payout`) and match the bank credit of that
+  amount within 3 days, even one that doesn't name the broker. Funds / ledger / quarterly-settlement
+  statements arriving as attachments record their closing balance (`funds_statement`) and are compared
+  with the funds account on that date. Mutual funds have no funds account: each CAS purchase, SIP,
+  redemption and dividend payout (`fund_settlement`) is matched to the owner's bank entry of the same
+  amount within 3 days whose narration names the fund house or a registrar / platform (CAMS, KFintech,
+  BSE StAR, MF Utilities ...), and re-booked against the fund house's clearing account. Inbox items
+  after 3 days: `payout_unmatched`, `broker_txn_unmatched` (a broker credit with no payout email, or a
+  narration that could be either of two accounts with one broker), `mf_settlement_unmatched` (only
+  from the owner's first bank entry on), and `funds_mismatch` (with the difference). Booking runs with
+  the `people` job before transfers are paired; payout emails and the items run in the daily
+  `settlements` job at 10:00 IST. Each item resolves itself once matched.
 
 ### Not yet / unverified
 
@@ -276,10 +294,14 @@ CAS match the replayed lots.
 - Surcharge and losses carried forward from earlier years are not computed (the run says so).
 - The CAS layouts (CAMS / KFintech, NSDL / CDSL) follow the statements as remembered, not yet
   checked on real ones.
-- Settlement matching assumes a broker pays out or collects each day's net. A broker that keeps a
-  running funds balance (money added in advance, payouts on request) will show unmatched notes and
-  unmatched transfers; a matched pair is recorded but the bank entry isn't yet re-booked against the
-  broker's clearing account.
+- Broker and fund-house recognition in bank narrations and the payout templates follow synthetic
+  shapes; real Zerodha / Groww / registrar narrations and mails are still to be checked. Funds
+  statements in an email's body can't be read (intake redacts balances); attachments can.
+- A narration naming a broker the owner has two client codes with, and a mutual-fund line with no
+  bank entry, can only be resolved by importing the missing entry for now: there is no API yet to
+  pick the account or the entry by hand.
+- Demat pools created before migration 035 move to the funds account from their next note on; the
+  earlier notes' nets stay on the old `Assets:Clearing:Brokers:...` account (test data only so far).
 - Equity fund units come in as a guess about their tax type and block the run until confirmed
   (`confirm-instrument`). No inbox item asks for it yet.
 - Advance-tax reminders give no instalment amount: that needs total income, which isn't recorded.

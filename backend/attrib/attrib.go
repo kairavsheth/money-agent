@@ -248,6 +248,7 @@ func Backfill(ctx context.Context, q db.Q, hh int64) (int, error) {
 		  AND NOT EXISTS (SELECT 1 FROM txn_attribution a WHERE a.entry_id = e.id)
 		  AND NOT EXISTS (SELECT 1 FROM txn_proposal tp WHERE tp.entry_id = e.id)
 		  AND NOT EXISTS (SELECT 1 FROM household_transfer t WHERE e.id IN (t.out_entry_id, t.in_entry_id))
+		  AND NOT EXISTS (SELECT 1 FROM investment_settlement inv WHERE inv.entry_id = e.id)
 		  AND NOT EXISTS (SELECT 1 FROM posting x JOIN account_registry rx ON rx.account_id = x.account_id
 		                  WHERE x.entry_id = e.id AND x.id <> p.id)
 		  AND NOT EXISTS (SELECT 1 FROM raw_event re WHERE re.id = e.raw_event_id AND re.source IN ('splitwise'))

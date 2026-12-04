@@ -417,7 +417,7 @@ func (in *Intake) process(ctx context.Context, a attachment, hint string, opt Op
 		ropt.Passwords = append(ropt.Passwords, secrets.Passwords(hint, ids...)...)
 	}
 	if kind := investKind(a, data); kind != "" {
-		a.doc = map[string]string{"contract_note": "contract note", "cas": "CAS"}[kind]
+		a.doc = map[string]string{"contract_note": "contract note", "cas": "CAS", "funds": "funds statement"}[kind]
 		return in.processInvest(ctx, a, data, ropt.Passwords, hint, kind, opt)
 	}
 	useDocling := in.Docling != nil && (opt.Final || opt.RegistryID != nil || opt.Password != "")

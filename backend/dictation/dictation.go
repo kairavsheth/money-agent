@@ -450,6 +450,7 @@ func usableAccounts(ctx context.Context, q db.Q, hh, m int64) ([]account, error)
 	rows, err := q.Query(ctx, `SELECT r.id, r.kind, r.institution, COALESCE(r.last4, ''), a.name
 		FROM account_registry r JOIN account a ON a.id = r.account_id
 		WHERE r.household_id = $1 AND r.kind <> 'demat' AND a.name NOT LIKE 'Assets:Cash:Float:%'
+		  AND NOT EXISTS (SELECT 1 FROM broker_funds bf WHERE bf.registry_id = r.id)
 		  AND (r.legal_owner_member_id = $2 OR EXISTS (SELECT 1 FROM account_access x WHERE x.registry_id = r.id
 		       AND x.member_id = $2 AND x.role IN ('manager','user')))
 		ORDER BY r.id`, hh, m)
