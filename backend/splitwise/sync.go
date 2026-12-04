@@ -23,11 +23,15 @@ type Connection struct {
 	MemberID        int64
 	MemberName      string
 	SplitwiseUserID int64
-	TokenEnv        string
+	TokenEnv        string // Transport.String(): which env vars hold the secrets
 }
 
-// Link records a member's Splitwise identity. The API key itself lives in a secret exposed to the
-// service as the environment variable named tokenEnv; only that name is stored.
+// Transport is how this connection reaches Splitwise.
+func (c Connection) Transport() (Transport, error) { return ParseTransport(c.TokenEnv) }
+
+// Link records a member's Splitwise identity. The secrets (a REST API key, or an MCP gateway's URL
+// and key) live in secrets exposed to the service as environment variables; tokenEnv names them
+// (Transport.String) and is all that is stored.
 func Link(ctx context.Context, q db.Q, householdID, memberID, splitwiseUserID int64, tokenEnv string) error {
 	_, err := q.Exec(ctx, `INSERT INTO splitwise_connection (household_id, member_id, splitwise_user_id, token_env)
 		VALUES ($1, $2, $3, $4) ON CONFLICT (member_id) DO UPDATE
@@ -74,7 +78,7 @@ const overlap = 2 * time.Minute
 //   - An edited expense reverses its previous entry and posts the new version; a deleted one is reversed.
 //
 // It runs as the system.
-func Sync(ctx context.Context, tx pgx.Tx, c Connection, api *Client, now time.Time) (SyncResult, error) {
+func Sync(ctx context.Context, tx pgx.Tx, c Connection, api API, now time.Time) (SyncResult, error) {
 	var res SyncResult
 	scope := fmt.Sprintf("member:%d", c.MemberID)
 	var cursor time.Time
@@ -368,7 +372,7 @@ type Mismatch struct {
 
 // CheckBalances compares Splitwise's INR balance with each friend against the ledger and opens an
 // inbox item for the member for every difference. This is the P0 exit check for Splitwise.
-func CheckBalances(ctx context.Context, tx pgx.Tx, c Connection, api *Client) ([]Mismatch, error) {
+func CheckBalances(ctx context.Context, tx pgx.Tx, c Connection, api API) ([]Mismatch, error) {
 	friends, err := api.Friends(ctx)
 	if err != nil {
 		return nil, err

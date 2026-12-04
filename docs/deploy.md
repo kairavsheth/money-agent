@@ -41,21 +41,21 @@ gcloud services enable run.googleapis.com cloudscheduler.googleapis.com secretma
 # One secret per value. BACKUP_KEY and SECRETS_KEY: openssl rand -base64 32 each (keep copies offline:
 # backups can't be read without BACKUP_KEY, nor members' statement-password details without SECRETS_KEY).
 # EMAIL_INGEST_SECRET: openssl rand -base64 32; the Email Worker signs with the same value (see Email intake)
-for s in DATABASE_URL APP_DATABASE_URL R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY BACKUP_KEY SECRETS_KEY EMAIL_INGEST_SECRET SPLITWISE_TOKEN_KAIRAV ANTHROPIC_API_KEY WORKERS_AI_TOKEN; do
+for s in DATABASE_URL APP_DATABASE_URL R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY BACKUP_KEY SECRETS_KEY EMAIL_INGEST_SECRET SPLITWISE_MCP_URL_KAIRAV SPLITWISE_MCP_KEY_KAIRAV ANTHROPIC_API_KEY WORKERS_AI_TOKEN; do
   printf '%s' "<value>" | gcloud secrets create $s --data-file=-
 done
 
 gcloud iam service-accounts create money-run
 gcloud iam service-accounts create money-scheduler
 # let the service read its secrets
-for s in DATABASE_URL APP_DATABASE_URL R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY BACKUP_KEY SECRETS_KEY EMAIL_INGEST_SECRET SPLITWISE_TOKEN_KAIRAV ANTHROPIC_API_KEY WORKERS_AI_TOKEN; do
+for s in DATABASE_URL APP_DATABASE_URL R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY BACKUP_KEY SECRETS_KEY EMAIL_INGEST_SECRET SPLITWISE_MCP_URL_KAIRAV SPLITWISE_MCP_KEY_KAIRAV ANTHROPIC_API_KEY WORKERS_AI_TOKEN; do
   gcloud secrets add-iam-policy-binding $s --member serviceAccount:money-run@$PROJECT.iam.gserviceaccount.com --role roles/secretmanager.secretAccessor
 done
 
 gcloud run deploy money-agent --source . --region $REGION \
   --service-account money-run@$PROJECT.iam.gserviceaccount.com \
   --min-instances 0 --max-instances 2 --memory 512Mi --timeout 900 --allow-unauthenticated \
-  --set-secrets DATABASE_URL=DATABASE_URL:latest,APP_DATABASE_URL=APP_DATABASE_URL:latest,R2_ACCESS_KEY_ID=R2_ACCESS_KEY_ID:latest,R2_SECRET_ACCESS_KEY=R2_SECRET_ACCESS_KEY:latest,BACKUP_KEY=BACKUP_KEY:latest,SECRETS_KEY=SECRETS_KEY:latest,EMAIL_INGEST_SECRET=EMAIL_INGEST_SECRET:latest,SPLITWISE_TOKEN_KAIRAV=SPLITWISE_TOKEN_KAIRAV:latest,ANTHROPIC_API_KEY=ANTHROPIC_API_KEY:latest,WORKERS_AI_TOKEN=WORKERS_AI_TOKEN:latest \
+  --set-secrets DATABASE_URL=DATABASE_URL:latest,APP_DATABASE_URL=APP_DATABASE_URL:latest,R2_ACCESS_KEY_ID=R2_ACCESS_KEY_ID:latest,R2_SECRET_ACCESS_KEY=R2_SECRET_ACCESS_KEY:latest,BACKUP_KEY=BACKUP_KEY:latest,SECRETS_KEY=SECRETS_KEY:latest,EMAIL_INGEST_SECRET=EMAIL_INGEST_SECRET:latest,SPLITWISE_MCP_URL_KAIRAV=SPLITWISE_MCP_URL_KAIRAV:latest,SPLITWISE_MCP_KEY_KAIRAV=SPLITWISE_MCP_KEY_KAIRAV:latest,ANTHROPIC_API_KEY=ANTHROPIC_API_KEY:latest,WORKERS_AI_TOKEN=WORKERS_AI_TOKEN:latest \
   --set-env-vars R2_ACCOUNT_ID=<id>,R2_BUCKET=money-agent,SCHEDULER_SA_EMAIL=money-scheduler@$PROJECT.iam.gserviceaccount.com,TICK_AUDIENCE=https://<service-url>/tick,DOCLING_URL=https://<docling-url>,WORKERS_AI_ACCOUNT_ID=<cloudflare-account-id>
 ```
 
@@ -80,8 +80,11 @@ nightly at 02:30 IST; encrypted `pg_dump` to R2 at 03:00 IST.
 
 ```sh
 moneyctl bootstrap -household "Sheth" -admin "Kairav"      # prints the admin's phone code
-moneyctl link-splitwise -member 1 -token-env SPLITWISE_TOKEN_KAIRAV
+SPLITWISE_MCP_URL_KAIRAV='<gateway url>' SPLITWISE_MCP_KEY_KAIRAV='<gateway key>' \
+  moneyctl link-splitwise -member 1 -mcp-url-env SPLITWISE_MCP_URL_KAIRAV -mcp-key-env SPLITWISE_MCP_KEY_KAIRAV
 ```
+
+(See *Splitwise* below for where the two values come from.)
 
 Until the Android app lands (P1), the API can be driven with any client that signs requests (see
 `backend/auth`), or with `moneyctl import-statement -member ID -account ID [-hint TEXT] FILE` for
@@ -135,8 +138,68 @@ gcloud run services add-iam-policy-binding docling --region $REGION \
 
 Set the backend's `DOCLING_URL` to the docling service URL (requests carry an ID token for it).
 
-The Splitwise key: register an app at https://secure.splitwise.com/apps and copy its API key. It
-reads everything your Splitwise account can see; P0 never writes to Splitwise.
+## Splitwise
+
+Splitwise's own API needs a Pro subscription, so the backend reaches Splitwise through a hosted MCP
+gateway instead: the gateway holds an OAuth grant on your Splitwise account and the backend calls
+three of its read tools over MCP (Streamable HTTP). The only new network destination is the gateway
+URL you configure. Nothing is ever written to Splitwise; on the gateway, enable only the read tools.
+
+### Composio (the supported gateway)
+
+1. Create an account at https://composio.dev and open its dashboard (platform.composio.dev).
+2. Connect the **Splitwise** toolkit: create an auth config for Splitwise with Composio-managed
+   OAuth2, then connect an account and sign in to Splitwise as yourself when the OAuth window opens.
+   Note the user id you connected it under (e.g. `kairav`).
+3. Create an MCP server (MCP config) for Splitwise using that auth config. Allow at least these tools,
+   and preferably only these:
+   `SPLITWISE_GET_CURRENT_USER`, `SPLITWISE_GET_EXPENSES`, `SPLITWISE_GET_FRIENDS`.
+4. Get the server's URL for your user id (the dashboard's connect / URL view, or the SDK's
+   `composio.mcp.generate(user_id="kairav", mcp_config_id=<id>)`, reading `url`). Use the URL exactly
+   as given; don't build it from the server id. Copy your project API key from the dashboard's
+   settings; Composio expects it in the `x-api-key` header.
+5. Store both as secrets and give the service access (skip this if you created them with the other
+   secrets in section 3):
+
+   ```sh
+   printf '%s' '<mcp url>' | gcloud secrets create SPLITWISE_MCP_URL_KAIRAV --data-file=-
+   printf '%s' '<api key>' | gcloud secrets create SPLITWISE_MCP_KEY_KAIRAV --data-file=-
+   for s in SPLITWISE_MCP_URL_KAIRAV SPLITWISE_MCP_KEY_KAIRAV; do
+     gcloud secrets add-iam-policy-binding $s --member serviceAccount:money-run@$PROJECT.iam.gserviceaccount.com --role roles/secretmanager.secretAccessor
+   done
+   ```
+
+   Both are already in the `--set-secrets` line above
+   (`SPLITWISE_MCP_URL_KAIRAV=SPLITWISE_MCP_URL_KAIRAV:latest,SPLITWISE_MCP_KEY_KAIRAV=SPLITWISE_MCP_KEY_KAIRAV:latest`);
+   redeploy after creating them.
+6. Link from your machine, with the same two values in the environment:
+
+   ```sh
+   SPLITWISE_MCP_URL_KAIRAV='<mcp url>' SPLITWISE_MCP_KEY_KAIRAV='<api key>' DATABASE_URL=... \
+     go run ./cmd/moneyctl link-splitwise -member 1 \
+       -mcp-url-env SPLITWISE_MCP_URL_KAIRAV -mcp-key-env SPLITWISE_MCP_KEY_KAIRAV
+   ```
+
+   It connects, checks the three tools are offered (and names any that are missing), reads your
+   Splitwise user and prints it. Only the variable names are stored on the connection. If your key
+   goes in `Authorization: Bearer` instead, add `-mcp-auth-header Authorization`.
+
+If Composio ever renames a tool, set `SPLITWISE_MCP_TOOL_CURRENT_USER`, `SPLITWISE_MCP_TOOL_EXPENSES`
+or `SPLITWISE_MCP_TOOL_FRIENDS` on the service to the new name; no code change is needed.
+
+### Zapier MCP (not enough today)
+
+Zapier's MCP offers only Splitwise "New Expense" (a trigger) and "Create Expense". It can't list
+expenses updated since a date (so edits and deletions would be missed), the current user or friend
+balances, so it can't run this sync. If Zapier adds those actions, point the same three
+`SPLITWISE_MCP_TOOL_*` variables at them and link with `-mcp-auth-header Authorization` if its URL
+needs a bearer key.
+
+### Splitwise Pro (direct API)
+
+With a Pro account you can skip the gateway: register an app at https://secure.splitwise.com/apps,
+store its API key as a secret (e.g. `SPLITWISE_TOKEN_KAIRAV`, added to `--set-secrets`) and link with
+`moneyctl link-splitwise -member 1 -token-env SPLITWISE_TOKEN_KAIRAV`.
 
 ## Home machine
 
