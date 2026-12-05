@@ -26,6 +26,10 @@ import money.agent.core.api.Contact
 import money.agent.core.api.ContactIn
 import money.agent.core.api.InboxItem
 import money.agent.core.api.Members
+import money.agent.core.api.GmailLinkRequest
+import money.agent.core.api.Mailbox
+import money.agent.core.api.MailboxUpdate
+import money.agent.core.api.SenderRule
 import money.agent.core.api.SplitwiseLink
 import money.agent.core.people.Phones
 import money.agent.core.people.Upi
@@ -173,6 +177,68 @@ class MainViewModel @Inject constructor(
         val api = engine.api() ?: return@work "Register this phone first"
         _people.value = _people.value.copy(splitwise = api.unlinkSplitwise())
         "Splitwise unlinked"
+    }
+
+    // ---- Email: the household's Gmail mailboxes and sender rules ----
+
+    data class Email(
+        val configured: Boolean = true,
+        val mailboxes: List<Mailbox> = emptyList(),
+        val senders: List<SenderRule> = emptyList(),
+        val members: Members? = null,
+    ) {
+        fun name(id: Long?): String = when (id) {
+            null -> "Household"
+            members?.me -> "You"
+            else -> members?.members?.firstOrNull { it.id == id }?.displayName ?: "Member $id"
+        }
+    }
+
+    private val _email = MutableStateFlow(Email(members = settings.members))
+    val email: StateFlow<Email> = _email
+
+    fun refreshEmail() = work {
+        val api = engine.api() ?: return@work "Register this phone first"
+        val members = api.members().also { settings.members = it }
+        val mbs = api.mailboxes()
+        _email.value = Email(mbs.configured, mbs.mailboxes, api.senderRules().senders, members)
+        null
+    }
+
+    /** Opens Google's sign-in for a new mailbox, or for [req].connectionId again. */
+    fun linkGmail(req: GmailLinkRequest, open: (String) -> Boolean) = work {
+        val api = engine.api() ?: return@work "Register this phone first"
+        val url = api.startGmailLink(req).url
+        val opened = withContext(Dispatchers.Main) { open(url) }
+        if (opened) "Sign in with Google and allow read access, then come back here" else "No browser to open the link"
+    }
+
+    fun updateMailbox(id: Long, u: MailboxUpdate) = work {
+        val api = engine.api() ?: return@work "Register this phone first"
+        val m = api.updateMailbox(id, u)
+        _email.value = _email.value.copy(mailboxes = _email.value.mailboxes.map { if (it.id == id) m else it })
+        "Saved"
+    }
+
+    fun removeMailbox(id: Long) = work {
+        val api = engine.api() ?: return@work "Register this phone first"
+        val m = api.removeMailbox(id)
+        _email.value = _email.value.copy(mailboxes = _email.value.mailboxes.map { if (it.id == id) m else it })
+        "${m.address} removed; its mail is no longer read"
+    }
+
+    fun putSenderRule(pattern: String, action: String) = work {
+        val api = engine.api() ?: return@work "Register this phone first"
+        api.putSenderRule(pattern, action)
+        _email.value = _email.value.copy(senders = api.senderRules().senders)
+        null
+    }
+
+    fun deleteSenderRule(id: Long) = work {
+        val api = engine.api() ?: return@work "Register this phone first"
+        api.deleteSenderRule(id)
+        _email.value = _email.value.copy(senders = _email.value.senders.filter { it.id != id })
+        null
     }
 
     /** Links a contact the member picked: only the hash of the number leaves the phone. */

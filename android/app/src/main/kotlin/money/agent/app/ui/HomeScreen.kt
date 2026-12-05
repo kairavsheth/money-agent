@@ -87,8 +87,12 @@ import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.launch
 import money.agent.app.nudge.ChangeActivity
 import money.agent.core.Money
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import money.agent.core.api.CardAction
 import money.agent.core.api.Glance
+import money.agent.core.api.GmailLinkRequest
 import money.agent.core.api.HomeCard
 import money.agent.core.api.MoneyContext
 import money.agent.core.api.TimelineRow
@@ -108,7 +112,9 @@ object HomeColors {
 }
 
 /** Pages the menu opens over the home screen; null is home. */
-enum class Page(val title: String) { PLANS("Plans, budgets and bills"), PEOPLE("People and Splitwise"), CAPTURED("Captured messages"), SETUP("Settings") }
+enum class Page(val title: String) {
+    PLANS("Plans, budgets and bills"), PEOPLE("People and Splitwise"), EMAIL("Email"), CAPTURED("Captured messages"), SETUP("Settings")
+}
 
 private enum class Sheet { SEARCH, HISTORY, PENDING }
 
@@ -143,6 +149,10 @@ fun HomeScreen(vm: MainViewModel, openPage: (Page) -> Unit) {
                 vm.toast.value = a.done ?: "Copied"
             }
             CardAction.LINK_SPLITWISE -> vm.linkSplitwise { url -> openUrl(context, url) }
+            CardAction.LINK_GMAIL -> {
+                val id = (a.body as? JsonObject)?.get("connection_id")?.jsonPrimitive?.longOrNull
+                vm.linkGmail(GmailLinkRequest(connectionId = id)) { url -> openUrl(context, url) }
+            }
         }
     }
 

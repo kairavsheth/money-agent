@@ -35,17 +35,6 @@ jobs:
           BEANCHECK_PYTHON: python3
         run: go test -race -count=1 ./...
 
-  email-worker:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-      - name: test
-        working-directory: email-worker
-        run: node --test
-
   # Ships the backend to Cloud Run after the tests pass on main. Only the image changes: env vars,
   # secrets, memory and the service account were set once by hand (docs/deploy.md, "Continuous
   # deployment") and every deploy keeps them. Auth is Workload Identity Federation, no JSON key.

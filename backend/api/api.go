@@ -24,6 +24,7 @@ import (
 	"github.com/kairavsheth/money-agent/backend/household"
 	"github.com/kairavsheth/money-agent/backend/ingest"
 	"github.com/kairavsheth/money-agent/backend/ingest/email"
+	"github.com/kairavsheth/money-agent/backend/ingest/gmail"
 	"github.com/kairavsheth/money-agent/backend/ingest/statement"
 	"github.com/kairavsheth/money-agent/backend/oblig"
 	"github.com/kairavsheth/money-agent/backend/secrets"
@@ -42,10 +43,10 @@ type Server struct {
 	// the upload.
 	SecretsKey []byte
 	Docling    *statement.Docling // nil: no fallback for PDFs whose text layer misreads
-	// Email takes mail from the Cloudflare Email Worker; nil turns /ingest/email off.
+	// Email stores the money mail the Gmail sync keeps; nil turns attachment retries off.
 	Email *email.Intake
-	// EmailSecret is the secret the Worker signs requests with (EMAIL_INGEST_SECRET).
-	EmailSecret []byte
+	// Gmail links, edits and removes the household's mailboxes (/gmail/...); nil answers 503.
+	Gmail *gmail.Linker
 	// Dictation reads what members say (POST /dictation); nil: deterministic only, no audio kept.
 	Dictation *dictation.Service
 	// SplitwiseLink links members' Splitwise through Composio (POST/GET/DELETE /splitwise/link); nil
@@ -90,8 +91,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /contacts", s.system(s.listContacts))
 	mux.HandleFunc("POST /contacts", s.system(s.linkContacts))
 	mux.HandleFunc("POST /tick", s.tick)
-	mux.HandleFunc("POST /ingest/email", s.ingestEmail)
 	mux.HandleFunc("POST /email/attachments/{id}/import", s.importAttachment)
+	s.gmailRoutes(mux)
 	s.investRoutes(mux)
 	s.obligationRoutes(mux)
 	s.contextRoutes(mux)
@@ -130,11 +131,12 @@ func (s *Server) fail(w http.ResponseWriter, err error) {
 		writeJSON(w, 400, map[string]string{"error": err.Error()})
 	case errors.Is(err, household.ErrConflict):
 		writeJSON(w, 409, map[string]string{"error": err.Error()})
-	case errors.Is(err, email.ErrUnknownRecipient):
-		writeJSON(w, 422, map[string]string{"error": "unknown recipient"})
-	case errors.Is(err, email.ErrNotEmail):
+	case errors.Is(err, gmail.ErrNotConfigured):
+		writeJSON(w, 503, map[string]string{"error": err.Error()})
+	case errors.Is(err, gmail.ErrInvalid):
 		writeJSON(w, 400, map[string]string{"error": err.Error()})
-	case errors.Is(err, ingest.ErrNotVisible), errors.Is(err, pgx.ErrNoRows), errors.Is(err, email.ErrNotFound):
+	case errors.Is(err, ingest.ErrNotVisible), errors.Is(err, pgx.ErrNoRows), errors.Is(err, email.ErrNotFound),
+		errors.Is(err, gmail.ErrNotFound):
 		writeJSON(w, 404, map[string]string{"error": "not found"})
 	default:
 		if s.Log != nil {

@@ -60,6 +60,8 @@ data class CardAction(
         const val PAY = "pay"
         const val COPY = "copy"
         const val LINK_SPLITWISE = "link_splitwise"
+        /** POST /gmail/link with [body] (connection_id), then open the returned url. */
+        const val LINK_GMAIL = "link_gmail"
         const val SNOOZE = "snooze"
     }
 }

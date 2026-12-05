@@ -123,10 +123,9 @@ No GitHub *secrets* are needed.
 
 ### 3d. Secrets
 
-One Secret Manager secret per value. Generate `BACKUP_KEY`, `SECRETS_KEY` and `EMAIL_INGEST_SECRET`
-with `openssl rand -base64 32` each. Keep offline copies of `BACKUP_KEY` and `SECRETS_KEY`: backups
-can't be read without the first, nor members' statement-password details without the second. The
-Email Worker signs with the same `EMAIL_INGEST_SECRET` (see *Email intake*).
+One Secret Manager secret per value. Generate `BACKUP_KEY` and `SECRETS_KEY` with
+`openssl rand -base64 32` each. Keep offline copies of both: backups can't be read without the first,
+nor members' statement-password details and the linked mailboxes' Google tokens without the second.
 
 | Secret | What it is | Needed |
 | --- | --- | --- |
@@ -134,8 +133,8 @@ Email Worker signs with the same `EMAIL_INGEST_SECRET` (see *Email intake*).
 | `APP_DATABASE_URL` | Neon `money_app_login` URL (member requests, under row-level security) | yes |
 | `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` | R2 token scoped to the bucket | yes |
 | `BACKUP_KEY` | encrypts the nightly `pg_dump` | yes |
-| `SECRETS_KEY` | seals members' DOB/PAN/mobile for statement passwords | yes (without it locked PDFs open only with a typed password) |
-| `EMAIL_INGEST_SECRET` | HMAC key shared with the Email Worker | yes, for email intake |
+| `SECRETS_KEY` | seals members' DOB/PAN/mobile for statement passwords, and linked mailboxes' Google refresh tokens | yes (without it no mailbox can be linked, and locked PDFs open only with a typed password) |
+| `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET` | the Google OAuth web client mailboxes sign in with (see *Email intake*) | yes, for email |
 | `COMPOSIO_API_KEY`, `COMPOSIO_SPLITWISE_AUTH_CONFIG_ID` | Composio project key and Splitwise auth config `ac_...` | for Splitwise |
 | `ANTHROPIC_API_KEY` | Claude API | at least one of Claude API / Bedrock |
 | `BEDROCK_ACCESS_KEY_ID`, `BEDROCK_SECRET_ACCESS_KEY` | IAM user keys for Bedrock (or one `BEDROCK_API_KEY` instead) | see *Amazon Bedrock* |
@@ -144,7 +143,7 @@ Email Worker signs with the same `EMAIL_INGEST_SECRET` (see *Email intake*).
 ```sh
 # Drop the ones you don't use (e.g. the BEDROCK_ pair, or swap it for BEDROCK_API_KEY).
 SECRETS="DATABASE_URL APP_DATABASE_URL R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY BACKUP_KEY SECRETS_KEY \
-EMAIL_INGEST_SECRET COMPOSIO_API_KEY COMPOSIO_SPLITWISE_AUTH_CONFIG_ID ANTHROPIC_API_KEY \
+GOOGLE_OAUTH_CLIENT_ID GOOGLE_OAUTH_CLIENT_SECRET COMPOSIO_API_KEY COMPOSIO_SPLITWISE_AUTH_CONFIG_ID ANTHROPIC_API_KEY \
 BEDROCK_ACCESS_KEY_ID BEDROCK_SECRET_ACCESS_KEY WORKERS_AI_TOKEN"
 
 for s in $SECRETS; do
@@ -182,7 +181,7 @@ gcloud run services update money-agent --region $REGION --update-env-vars \
 R2_ACCOUNT_ID=<cloudflare-account-id>,R2_BUCKET=money-agent,\
 WORKERS_AI_ACCOUNT_ID=<cloudflare-account-id>,BEDROCK_REGION=ap-south-1,\
 SCHEDULER_SA_EMAIL=money-scheduler@$PROJECT.iam.gserviceaccount.com,TICK_AUDIENCE=$URL/tick,\
-DOCLING_URL=$DOCLING_URL,PUBLIC_URL=$URL,MIGRATE_ON_START=1
+DOCLING_URL=$DOCLING_URL,PUBLIC_URL=$URL,MIGRATE_ON_START=1,GOOGLE_OAUTH_REDIRECT_URL=$URL/gmail/callback
 ```
 
 Then run both workflows once from the Actions tab (*ci* and *docling-image*, *Run workflow* on
@@ -198,6 +197,8 @@ Plain environment variables of the backend:
 | `SCHEDULER_SA_EMAIL`, `TICK_AUDIENCE` | who may call `/tick`, and the audience its OIDC token carries (`<url>/tick`) |
 | `DOCLING_URL` | the docling service URL; requests carry an ID token for it |
 | `PUBLIC_URL` | the backend URL; Composio returns members to `PUBLIC_URL/splitwise/linked` |
+| `GOOGLE_OAUTH_REDIRECT_URL` | `<url>/gmail/callback`, exactly as registered on the OAuth client |
+| `GMAIL_BACKFILL_DAYS` | optional; how far back a newly linked mailbox is read (default 45) |
 | `WORKERS_AI_ACCOUNT_ID` | Cloudflare account id, with the `WORKERS_AI_TOKEN` secret |
 | `BEDROCK_REGION` | default `ap-south-1` |
 | `MIGRATE_ON_START` | `1`: apply pending migrations at boot |
@@ -222,7 +223,8 @@ gcloud scheduler jobs create http money-tick --location $REGION --schedule '*/15
   --oidc-token-audience https://<service-url>/tick --attempt-deadline 600s
 ```
 
-Jobs `/tick` runs: Splitwise poll every 15 minutes per linked member; assertion check and books check
+Jobs `/tick` runs: Gmail sync every 15 minutes per linked mailbox; Splitwise poll every 15 minutes
+per linked member; assertion check and books check
 nightly at 02:30 IST; encrypted `pg_dump` to R2 at 03:00 IST.
 
 ## 5. First use
@@ -326,27 +328,85 @@ times out meanwhile falls through to the next route or model as usual.
 
 ## Email intake
 
-Bank mail reaches the backend through a Cloudflare Email Worker (`email-worker/`, deploy steps in
-[email-worker/README.md](../email-worker/README.md)):
+The backend reads the household's mailboxes through the Gmail API. Anyone in the household signs a
+mailbox in with Google from the app (Settings → Email) as often as needed: personal `@gmail.com`
+accounts, Workspace accounts, a family account with one alias per member, shared subscription
+mailboxes. Only the read-only Gmail scope is asked for.
 
-1. Each member's Gmail forwards bank mail (statements and alerts) to their own address on the owner's
-   domain, e.g. `kairav@money.<domain>`. Register each address for its member:
-   `moneyctl add-email-route -member <id> -address kairav@money.<domain>`. Mail to an unregistered
-   address is rejected by the Worker.
-2. The Worker signs each raw message with `EMAIL_INGEST_SECRET` and posts it to `/ingest/email`. If
-   the backend can't be reached it parks the mail in R2 under `mail/pending/`; `/tick` takes it from there.
-3. The backend keeps the raw message in R2 (`mail/raw/<sha256>.eml`, never expire this prefix) and one
-   `raw_event` (source `email`) with the redacted text. Statement attachments (password-protected PDFs,
-   or CSV/Excel) are unlocked with passwords built from the email's hint and the household's stored
-   details (`moneyctl set-member-secrets`), matched to the registry account by the last four digits
-   printed on the statement (or the sender domain, when an account's `sender_ids` lists it), and imported.
-4. A statement that can't be opened or matched opens an inbox item (`statement_locked`,
-   `statement_unmatched`, `statement_unreadable`). The member answers with
+### Owner: one-time Google Cloud setup
+
+The OAuth app is **External** and **published to production without verification**: some mail lives
+on `@gmail.com` accounts, which an Internal (Workspace-only) app can't sign in, and an app left in
+*Testing* loses its refresh tokens every 7 days. An unverified app is fine for a household: Google
+shows a "Google hasn't verified this app" screen (choose *Advanced*, then *Go to ...*) and allows up
+to 100 users over the project's lifetime. Gmail read-only is a *restricted* scope, so verification
+(with a security assessment) would only be needed to go beyond that.
+
+1. Enable the Gmail API in the project (`money-agent-516722`):
+
+   ```sh
+   gcloud services enable gmail.googleapis.com --project money-agent-516722
+   ```
+
+2. Console → **Google Auth Platform** → *Get started* (or **Branding** if it exists already): app
+   name (e.g. "Money agent"), your support email, **Audience: External**, your contact email. Agree
+   and create.
+3. **Data Access** → *Add or remove scopes* → filter for `gmail.readonly`, tick
+   `https://www.googleapis.com/auth/gmail.readonly` → *Update* → *Save*. Add nothing else.
+4. **Audience** → *Publishing status* → **Publish app** → confirm "In production". Ignore the prompt
+   to submit for verification. (Test users don't matter once published.)
+5. **Clients** → *Create client* → type **Web application**, name "money-agent backend". Under
+   *Authorized redirect URIs* add exactly `https://<service-url>/gmail/callback` (the Cloud Run URL,
+   the same value as `GOOGLE_OAUTH_REDIRECT_URL`). Create, then copy the client id and secret
+   (Google shows the secret once; download the JSON if you like, but don't commit it).
+6. Store them and point the service at the callback:
+
+   ```sh
+   printf '%s' '<client id>'     | gcloud secrets create GOOGLE_OAUTH_CLIENT_ID --data-file=-
+   printf '%s' '<client secret>' | gcloud secrets create GOOGLE_OAUTH_CLIENT_SECRET --data-file=-
+   for s in GOOGLE_OAUTH_CLIENT_ID GOOGLE_OAUTH_CLIENT_SECRET; do
+     gcloud secrets add-iam-policy-binding $s --member serviceAccount:$RUN_SA --role roles/secretmanager.secretAccessor
+   done
+   gcloud run services update money-agent --region $REGION \
+     --update-secrets GOOGLE_OAUTH_CLIENT_ID=GOOGLE_OAUTH_CLIENT_ID:latest,GOOGLE_OAUTH_CLIENT_SECRET=GOOGLE_OAUTH_CLIENT_SECRET:latest \
+     --update-env-vars GOOGLE_OAUTH_REDIRECT_URL=$URL/gmail/callback
+   ```
+
+7. Workspace mailboxes only: if the Workspace admin console restricts third-party apps (Security →
+   Access and data control → API controls → App access control), mark this client id as *Trusted*.
+   Personal Gmail accounts need nothing.
+
+To link the first mailbox before the app is set up: `moneyctl gmail-link -member 1` (add `-shared`
+for a household mailbox) prints a sign-in URL that works for 30 minutes.
+
+### How mail is read
+
+1. Each mailbox is a `gmail_connection`: whose mail it is by default (a member, or the household when
+   shared), a label, and aliases (`gmail_alias`) that hand mail addressed to an alias (To, Cc,
+   Delivered-To, also with a `+tag`) to a member. Anyone in the household can link, relabel, re-own,
+   remove a mailbox and edit its aliases (`GET /gmail/mailboxes`, `POST /gmail/link`,
+   `PUT/DELETE /gmail/mailboxes/{id}`).
+2. The refresh token is sealed with `SECRETS_KEY`. Removing a mailbox revokes it at Google. If Google
+   refuses it later (password change, access removed), the mailbox goes *expired* and a
+   `gmail_relink` card asks for a new sign-in; signing the same address in again keeps its settings.
+3. `/tick` runs `gmail_sync` per mailbox: new message ids from Gmail's history (and, once, everything
+   from the last `GMAIL_BACKFILL_DAYS`), then a first pass over headers only. Sender rules
+   (`/email/senders`, always/never, by address or domain) and the registry's `sender_ids` decide
+   first; then Gmail's labels (spam, sent, social, forums and promotions are skipped), money words in
+   the subject, known bank and broker domains, and personal senders. What is still open goes to the
+   `email_triage` model task as redacted "sender | subject" lines, 25 at a time. Only kept mail is
+   fetched in full; skipped mail leaves nothing behind (not even its id once the batch is done).
+4. Kept mail goes through the email intake as before: the raw message in R2
+   (`mail/raw/<sha256>.eml`, never expire this prefix), one `raw_event` (source `email`) with the
+   redacted text, `email_message` kind `alert` (read by the P2 parsers) or `other` (bookings, payouts,
+   bills), or `statement` when it carries one. Statement attachments are unlocked with passwords built
+   from the email's hint and the household's stored details (`moneyctl set-member-secrets`), matched
+   to the registry account by last four digits or sender domain, and imported.
+5. A statement that can't be opened or matched opens an inbox item (`statement_locked`,
+   `statement_unmatched`, `statement_unreadable`); the member answers with
    `POST /email/attachments/{id}/import` and `{"account_id": ..., "password": ...}`. Locked statements
-   are also retried by `/tick` once someone in the household saves their details.
-
-PDFs whose text layer doesn't add up wait for `/tick`, which sends them to docling, so the Worker's
-request stays short.
+   are retried by `/tick` once someone saves their details; PDFs whose text layer doesn't add up wait
+   for docling there too.
 
 ## Docling (PDF fallback)
 

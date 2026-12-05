@@ -26,6 +26,9 @@ const (
 	Copy = "copy"
 	// LinkSplitwise starts linking the member's own Splitwise.
 	LinkSplitwise = "link_splitwise"
+	// LinkGmail signs a mailbox in with Google: POST /gmail/link with Body (connection_id to sign
+	// an existing mailbox in again), then open the returned url.
+	LinkGmail = "link_gmail"
 	// Snooze hides the card on this phone for Hours.
 	Snooze = "snooze"
 )
@@ -248,6 +251,10 @@ func inboxCards(it InboxItem) []Card {
 	case "splitwise_relink":
 		c.Actions = []Action{{Label: "Link Splitwise", Primary: true, Type: LinkSplitwise}, dismiss(it.ID, "Not now", false)}
 		return []Card{c}
+	case "gmail_relink":
+		c.Actions = []Action{{Label: "Sign in again", Primary: true, Type: LinkGmail, Body: map[string]any{"connection_id": p["connection_id"]}},
+			dismiss(it.ID, "Not now", false)}
+		return []Card{c}
 	}
 	c.Actions = []Action{dismiss(it.ID, "Got it", true)}
 	return []Card{c}
@@ -290,6 +297,8 @@ func tagFor(kind string) (string, int) {
 		return "Splitwise", 4
 	case "statement_locked", "statement_unmatched", "statement_unreadable":
 		return "Statement", 4
+	case "gmail_relink":
+		return "Email", 4
 	case "model_ask", "model_promotion", "gate_disabled", "gate_widened":
 		return "To approve", 4
 	case "registry_prompt":

@@ -26,6 +26,7 @@ import (
 	"github.com/kairavsheth/money-agent/backend/floats"
 	"github.com/kairavsheth/money-agent/backend/gate"
 	"github.com/kairavsheth/money-agent/backend/ingest/email"
+	"github.com/kairavsheth/money-agent/backend/ingest/gmail"
 	"github.com/kairavsheth/money-agent/backend/invest"
 	"github.com/kairavsheth/money-agent/backend/ledger"
 	"github.com/kairavsheth/money-agent/backend/oblig"
@@ -44,6 +45,8 @@ const (
 	KindBackup    = "backup"
 	KindShadow    = "model_shadow"
 	KindEmail     = "email_intake"
+	// KindGmail reads one linked mailbox (scope "gmail:<connection id>").
+	KindGmail     = "gmail_sync"
 	KindHeartbeat = "heartbeat_watch"
 	KindDigest    = "evening_digest"
 	KindLadder    = "autonomy_ladder"
@@ -90,6 +93,7 @@ type Runner struct {
 	Bookings      booking.LLM      // nil: booking emails are read by the templates only
 	Payouts       invest.PayoutLLM // nil: broker payout emails are read by the templates only
 	Email         *email.Intake    // nil: no email intake job
+	Gmail         *gmail.Syncer    // nil: mailboxes are not read
 	Now           func() time.Time
 	Budget        time.Duration
 	// Shadows runs the model router's queued shadow calls until the deadline (router.RunShadows).
@@ -173,6 +177,13 @@ func (r *Runner) ensureJobs(ctx context.Context) error {
 		if _, err := tx.Exec(ctx, `INSERT INTO job (kind, household_id, scope)
 			SELECT DISTINCT $1, c.household_id, '' FROM splitwise_connection c ON CONFLICT DO NOTHING`, KindSWMatch); err != nil {
 			return err
+		}
+		if r.Gmail != nil {
+			if _, err := tx.Exec(ctx, `INSERT INTO job (kind, household_id, scope)
+				SELECT $1, c.household_id, 'gmail:' || c.id FROM gmail_connection c WHERE c.status = 'active'
+				ON CONFLICT DO NOTHING`, KindGmail); err != nil {
+				return err
+			}
 		}
 		for _, kind := range []string{KindBackup, KindEmail, KindShadow, KindPrices} {
 			if (kind == KindEmail && r.Email == nil) || (kind == KindShadow && r.Shadows == nil) || (kind == KindPrices && r.AMFIURL == "") {
@@ -347,18 +358,28 @@ func (r *Runner) runOne(ctx context.Context, c *claimed) (any, error) {
 		if r.Email == nil {
 			return nil, fmt.Errorf("email intake is not configured")
 		}
-		// A quarter of the budget for parked mail, then up to half for statements waiting on docling
-		// or on member details.
+		// Up to half the budget for statements waiting on docling or on member details.
 		budget := r.Budget
 		if budget == 0 {
 			budget = defaultBudget
 		}
-		drained, err := r.Email.DrainPending(ctx, time.Now().Add(budget/4))
-		if err != nil {
-			return map[string]any{"parked_received": drained}, err
-		}
 		done, err := r.Email.ProcessPending(ctx, time.Now().Add(budget/2))
-		return map[string]any{"parked_received": drained, "statements_retried": done}, err
+		return map[string]any{"statements_retried": done}, err
+
+	case KindGmail:
+		if r.Gmail == nil {
+			return nil, fmt.Errorf("gmail sync is not configured")
+		}
+		var id int64
+		if _, err := fmt.Sscanf(c.scope, "gmail:%d", &id); err != nil {
+			return nil, err
+		}
+		// A third of the budget per mailbox, so several mailboxes share one tick; the rest waits queued.
+		budget := r.Budget
+		if budget == 0 {
+			budget = defaultBudget
+		}
+		return r.Gmail.Sync(ctx, id, time.Now().Add(budget/3))
 
 	case KindHeartbeat:
 		var n int

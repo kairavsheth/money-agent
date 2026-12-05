@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/kairavsheth/money-agent/backend/books"
 	"github.com/kairavsheth/money-agent/backend/db"
 	"github.com/kairavsheth/money-agent/backend/ingest/email"
+	"github.com/kairavsheth/money-agent/backend/ingest/gmail"
 	"github.com/kairavsheth/money-agent/backend/ingest/statement"
 	"github.com/kairavsheth/money-agent/backend/invest"
 	"github.com/kairavsheth/money-agent/backend/router"
@@ -71,9 +73,16 @@ func Runner(e Env, sys, app *pgxpool.Pool, log *slog.Logger) *tick.Runner {
 		SplitwiseLink: &splitwise.Linker{Sys: sys, Composio: sw},
 		AMFIURL:       amfiURL(),
 	}
+	skey, err := SecretsKey()
+	if err != nil {
+		log.Error("SECRETS_KEY ignored", "err", err)
+	}
+	r.Email = Email(sys, app, r.Store, skey, log)
+	var triage gmail.Triager
 	if rt, err := router.FromEnv(os.Getenv, sys, log); err != nil {
 		log.Error("model router not configured", "err", err)
 	} else if len(rt.Providers) > 0 {
+		triage = &gmail.RouterTriage{R: rt} // what the header rules leave undecided: email_triage
 		r.Shadows = func(ctx context.Context, deadline time.Time) (any, error) {
 			return rt.RunShadows(ctx, 50, deadline)
 		}
@@ -81,12 +90,8 @@ func Runner(e Env, sys, app *pgxpool.Pool, log *slog.Logger) *tick.Runner {
 		r.Bookings = &booking.RouterLLM{R: rt}     // booking emails the templates can't read: email_extract
 		r.Payouts = &invest.PayoutRouterLLM{R: rt} // broker payout emails the templates can't read: email_extract
 	}
-	if EmailSecret() != nil {
-		skey, err := SecretsKey()
-		if err != nil {
-			log.Error("SECRETS_KEY ignored", "err", err)
-		}
-		r.Email = Email(sys, app, r.Store, skey, log)
+	if l := Gmail(sys, skey); l.Configured() && r.Email != nil {
+		r.Gmail = &gmail.Syncer{Sys: sys, Google: l.Google, Key: skey, Intake: r.Email, LLM: triage, Log: log}
 	}
 	if k := os.Getenv("BACKUP_KEY"); k != "" {
 		key, err := backup.ParseKey(k)
@@ -114,16 +119,18 @@ func Router(sys *pgxpool.Pool, log *slog.Logger) (*router.Router, error) {
 	return router.FromEnv(os.Getenv, sys, log)
 }
 
-// EmailSecret reads EMAIL_INGEST_SECRET, which the Cloudflare Email Worker signs requests with.
-// Unset turns /ingest/email off.
-func EmailSecret() []byte {
-	if s := strings.TrimSpace(os.Getenv("EMAIL_INGEST_SECRET")); s != "" {
-		return []byte(s)
+// Gmail builds the mailbox linker from GOOGLE_OAUTH_CLIENT_ID, GOOGLE_OAUTH_CLIENT_SECRET,
+// GOOGLE_OAUTH_REDIRECT_URL and GMAIL_BACKFILL_DAYS (how far back a new mailbox is read, default
+// 45). Without the client or SECRETS_KEY it reports itself unconfigured.
+func Gmail(sys *pgxpool.Pool, secretsKey []byte) *gmail.Linker {
+	l := &gmail.Linker{Sys: sys, Google: gmail.GoogleFromEnv(os.Getenv), Key: secretsKey}
+	if d, err := strconv.Atoi(strings.TrimSpace(os.Getenv("GMAIL_BACKFILL_DAYS"))); err == nil && d > 0 {
+		l.Backfill = time.Duration(d) * 24 * time.Hour
 	}
-	return nil
+	return l
 }
 
-// Email builds the email intake. It shares the runner's store (R2, where the Worker parks mail).
+// Email builds the email intake. It shares the runner's store (R2 keeps raw mail and attachments).
 func Email(sys, app *pgxpool.Pool, store storage.Store, secretsKey []byte, log *slog.Logger) *email.Intake {
 	st, ok := store.(email.Store)
 	if !ok || app == nil {

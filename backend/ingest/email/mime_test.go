@@ -8,7 +8,6 @@ import (
 	"os"
 	"strings"
 	"testing"
-	"time"
 )
 
 // mail builds a synthetic message. parts are MIME parts already written with their headers.
@@ -123,34 +122,6 @@ func TestParseHTMLAlertAndForward(t *testing.T) {
 	}
 	if _, err := Parse([]byte("garbage without headers")); err == nil {
 		t.Fatal("garbage parsed")
-	}
-}
-
-func TestSignature(t *testing.T) {
-	// Same vector as email-worker/test: the Worker and the backend must agree.
-	sum := "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
-	got := Sign([]byte("test-secret"), "1764720000", "a@b.c", "kairav@mail.example.in", sum)
-	if got != "1ebd942a3588c8be33adb3737d5ad9cb42f21dd5487488c6340c84ab667fc8c2" {
-		t.Fatalf("signature %s", got)
-	}
-	now := time.Unix(1764720000, 0)
-	ok := func(secret, ts, to, body, sig string, at time.Time) bool {
-		return Verify([]byte(secret), ts, "a@b.c", to, []byte(body), sig, at) == nil
-	}
-	if !ok("test-secret", "1764720000", "kairav@mail.example.in", "hello", got, now.Add(4*time.Minute)) {
-		t.Fatal("valid request refused")
-	}
-	for name, bad := range map[string]bool{
-		"stale":        ok("test-secret", "1764720000", "kairav@mail.example.in", "hello", got, now.Add(6*time.Minute)),
-		"wrong body":   ok("test-secret", "1764720000", "kairav@mail.example.in", "hellO", got, now),
-		"wrong to":     ok("test-secret", "1764720000", "dad@mail.example.in", "hello", got, now),
-		"no secret":    ok("", "1764720000", "kairav@mail.example.in", "hello", got, now),
-		"bad ts":       ok("test-secret", "soon", "kairav@mail.example.in", "hello", got, now),
-		"wrong secret": ok("other", "1764720000", "kairav@mail.example.in", "hello", got, now),
-	} {
-		if bad {
-			t.Errorf("%s accepted", name)
-		}
 	}
 }
 

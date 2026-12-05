@@ -102,6 +102,28 @@ class ApiClient(
 
     fun unlinkSplitwise(): SplitwiseLink = call("DELETE", "/splitwise/link", null, null, SplitwiseLink.serializer())
 
+    // ---- Gmail: the household's mailboxes and sender rules ----
+
+    fun mailboxes(): Mailboxes = call("GET", "/gmail/mailboxes", null, null, Mailboxes.serializer())
+
+    /** Starts a Google sign-in; open [LinkUrl.url] in the browser. */
+    fun startGmailLink(req: GmailLinkRequest): LinkUrl =
+        call("POST", "/gmail/link", req, GmailLinkRequest.serializer(), LinkUrl.serializer())
+
+    fun updateMailbox(id: Long, u: MailboxUpdate): Mailbox =
+        call("PUT", "/gmail/mailboxes/$id", u, MailboxUpdate.serializer(), Mailbox.serializer())
+
+    fun removeMailbox(id: Long): Mailbox = call("DELETE", "/gmail/mailboxes/$id", null, null, Mailbox.serializer())
+
+    fun senderRules(): SenderRules = call("GET", "/email/senders", null, null, SenderRules.serializer())
+
+    fun putSenderRule(pattern: String, action: String): SenderRule =
+        call("PUT", "/email/senders", SenderRuleIn(pattern, action), SenderRuleIn.serializer(), SenderRule.serializer())
+
+    fun deleteSenderRule(id: Long) {
+        call<Unit, Unit>("DELETE", "/email/senders/$id", null, null, null)
+    }
+
     // ---- P4 ----
 
     fun obligations(status: String? = null): Obligations =

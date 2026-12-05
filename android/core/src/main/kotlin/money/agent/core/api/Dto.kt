@@ -198,3 +198,59 @@ data class Contact(
 
 @Serializable
 data class Contacts(val contacts: List<Contact> = emptyList())
+
+/** An address a mailbox receives for one member (an alias of a family account). */
+@Serializable
+data class MailAlias(val address: String, @SerialName("member_id") val memberId: Long)
+
+/** One of the household's linked mailboxes (GET /gmail/mailboxes). */
+@Serializable
+data class Mailbox(
+    val id: Long,
+    val address: String,
+    val label: String = "",
+    /** Whose mail it is by default; null when it is the household's. */
+    @SerialName("member_id") val memberId: Long? = null,
+    val shared: Boolean = false,
+    @SerialName("linked_by") val linkedBy: Long? = null,
+    /** active, expired (sign in again) or revoked (removed). */
+    val status: String,
+    val reason: String? = null,
+    @SerialName("linked_at") val linkedAt: String? = null,
+    @SerialName("last_synced_at") val lastSyncedAt: String? = null,
+    val aliases: List<MailAlias> = emptyList(),
+)
+
+@Serializable
+data class Mailboxes(val configured: Boolean = false, val mailboxes: List<Mailbox> = emptyList())
+
+/** POST /gmail/link: a new mailbox (whose, or shared, and a label), or connectionId to sign one in again. */
+@Serializable
+data class GmailLinkRequest(
+    @SerialName("connection_id") val connectionId: Long? = null,
+    @SerialName("member_id") val memberId: Long? = null,
+    val shared: Boolean = false,
+    val label: String? = null,
+)
+
+@Serializable
+data class LinkUrl(val url: String)
+
+/** PUT /gmail/mailboxes/{id}: null fields stay as they are; aliases, when set, replaces the list. */
+@Serializable
+data class MailboxUpdate(
+    val label: String? = null,
+    @SerialName("member_id") val memberId: Long? = null,
+    val shared: Boolean? = null,
+    val aliases: List<MailAlias>? = null,
+)
+
+/** A sender the household always or never wants read: an address, or a domain and its subdomains. */
+@Serializable
+data class SenderRule(val id: Long, val pattern: String, val action: String)
+
+@Serializable
+data class SenderRuleIn(val pattern: String, val action: String)
+
+@Serializable
+data class SenderRules(val senders: List<SenderRule> = emptyList())

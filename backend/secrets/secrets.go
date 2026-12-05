@@ -169,3 +169,33 @@ func Household(ctx context.Context, q db.Q, key []byte, householdID, firstMember
 	}
 	return out, nil
 }
+
+// SealBytes encrypts any secret (an OAuth refresh token) under SECRETS_KEY, bound to label (e.g.
+// "gmail_connection:7") so a value copied to another row does not open.
+func SealBytes(key []byte, label string, plain []byte) ([]byte, error) {
+	g, err := gcm(key)
+	if err != nil {
+		return nil, err
+	}
+	nonce := make([]byte, g.NonceSize())
+	if _, err := rand.Read(nonce); err != nil {
+		return nil, err
+	}
+	return g.Seal(nonce, nonce, plain, []byte(label)), nil
+}
+
+// OpenBytes reverses SealBytes.
+func OpenBytes(key []byte, label string, sealed []byte) ([]byte, error) {
+	g, err := gcm(key)
+	if err != nil {
+		return nil, err
+	}
+	if len(sealed) < g.NonceSize() {
+		return nil, errors.New("sealed value: too short")
+	}
+	plain, err := g.Open(nil, sealed[:g.NonceSize()], sealed[g.NonceSize():], []byte(label))
+	if err != nil {
+		return nil, errors.New("sealed value: cannot decrypt (wrong SECRETS_KEY?)")
+	}
+	return plain, nil
+}

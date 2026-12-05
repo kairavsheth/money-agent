@@ -123,6 +123,7 @@ private fun App(vm: MainViewModel) {
                         when (p) {
                             Page.PLANS -> PlansScreen(vm)
                             Page.PEOPLE -> PeopleScreen(vm)
+                            Page.EMAIL -> EmailScreen(vm)
                             Page.CAPTURED -> CapturedScreen(vm) { page = Page.PLANS }
                             Page.SETUP -> SetupScreen(vm)
                         }

@@ -51,13 +51,7 @@ func setup(t *testing.T, withSecrets bool) *world {
 		rand.Read(pub)
 		dev, err := household.RegisterDevice(ctx, tx, code, pub, "phone", nil)
 		w.me = dev.MemberID
-		if err != nil {
-			return err
-		}
-		if err := AddRoute(ctx, tx, w.me, " Kairav@Mail.Example.in "); err != nil {
-			return err
-		}
-		return AddRoute(ctx, tx, w.dad, "dad@mail.example.in")
+		return err
 	}))
 	w.in = &Intake{Sys: d.Sys, App: d.App, Store: w.store}
 	if withSecrets {
@@ -93,7 +87,13 @@ func (w *world) accounts(bank, card bool) {
 
 func (w *world) receive(to string, raw []byte) Result {
 	w.t.Helper()
-	res, err := w.in.Receive(context.Background(), Envelope{From: "kairav@gmail.example", To: to}, raw)
+	// The mailbox decides the member: dad@... is Dad's, anything else is Kairav's.
+	member := w.me
+	if strings.HasPrefix(strings.ToLower(to), "dad@") {
+		member = w.dad
+	}
+	res, err := w.in.Receive(context.Background(), Envelope{HouseholdID: w.hh, MemberID: member,
+		From: "sender@bank.example", To: strings.ToLower(to)}, raw)
 	w.must(err)
 	return res
 }
@@ -184,8 +184,8 @@ func TestAlertEmail(t *testing.T) {
 		strings.Contains(body, "12,345") || strings.Contains(body, "123456") || !strings.Contains(body, "Rs.1,250.00 debited from a/c XX2210") {
 		t.Fatalf("redaction: %q / %q", subject, body)
 	}
-	if _, err := w.in.Receive(context.Background(), Envelope{To: "stranger@mail.example.in"}, alert); !errors.Is(err, ErrUnknownRecipient) {
-		t.Fatalf("unknown recipient: %v", err)
+	if _, err := w.in.Receive(context.Background(), Envelope{To: "stranger@mail.example.in"}, alert); err == nil {
+		t.Fatal("mail with no member accepted")
 	}
 }
 
@@ -280,26 +280,6 @@ func TestNonStatementAttachmentIgnored(t *testing.T) {
 		filePart("estatement.pdf", "application/pdf", []byte("%PDF-1.4\nbroken")))
 	if res := w.receive("kairav@mail.example.in", raw); res.Attachments[0].Status != "unreadable" {
 		t.Fatalf("broken statement: %+v", res)
-	}
-}
-
-func TestDrainPending(t *testing.T) {
-	w := setup(t, true)
-	w.accounts(false, true)
-	ctx := context.Background()
-	w.must(w.store.PutMeta(ctx, "mail/pending/1764720000-abc.eml", cardMail(t),
-		map[string]string{"envelope_from": "kairav@gmail.example", "envelope_to": "kairav@mail.example.in"}))
-	w.must(w.store.PutMeta(ctx, "mail/pending/1764720001-def.eml", cardMail(t),
-		map[string]string{"envelope_from": "x@gmail.example", "envelope_to": "nobody@mail.example.in"}))
-	n, err := w.in.DrainPending(ctx, farFuture())
-	if err != nil || n != 2 {
-		t.Fatalf("drain: %d %v", n, err)
-	}
-	if keys, _ := w.store.List(ctx, "mail/pending/"); len(keys) != 0 {
-		t.Fatalf("left behind: %v", keys)
-	}
-	if n := w.count(`SELECT count(*) FROM email_attachment WHERE status = 'imported'`); n != 1 {
-		t.Fatalf("parked card statement not imported: %d", n)
 	}
 }
 

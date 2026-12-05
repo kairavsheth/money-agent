@@ -15,8 +15,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 )
 
-// Reader reads, lists and removes objects. The email intake uses it to drain mail the Worker parked
-// in mail/pending/ (with its envelope as object metadata) and to re-read attachments for retries.
+// Reader reads, lists and removes objects. The email intake uses it to re-read raw mail and
+// attachments for retries.
 type Reader interface {
 	Get(ctx context.Context, key string) (data []byte, meta map[string]string, err error)
 	List(ctx context.Context, prefix string) ([]string, error)
