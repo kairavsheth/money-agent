@@ -47,7 +47,7 @@ If they disagree, stop and ask the owner.
 | Files | Cloudflare R2: raw emails, statement PDFs, dictation audio. Postgres stores pointers only |
 | Scheduling | One Cloud Scheduler job calls `/tick` every 15 minutes (OIDC-authenticated) |
 | Backups | Nightly encrypted `pg_dump` to R2 from `/tick`. The owner's home machine pulls a copy. The home machine does no other work |
-| Email intake | Gmail filters forward to an address on the owner's domain, then a Cloudflare Email Worker posts to `/ingest/email`. The Gmail API is only a fallback |
+| Email intake | Gmail API, read-only scope, through the owner's External Google OAuth client (published, unverified; owner's choice on 2026-12-05). Anyone in the household links any number of mailboxes (personal, shared, alias-per-member); `/tick` triages each new message on sender and subject and fetches only money mail. Forwarding and the Cloudflare Email Worker were removed |
 | Push | FCM from server to phone |
 | Models | Chosen per call by `backend/router` from `models.yaml` and `tasks.yaml` (see Model routing). Initial set: Workers AI Qwen3-30B-A3B, Qwen3-embedding-0.6b, Whisper large-v3-turbo, gpt-oss-120b (tax-rule checker); Claude Haiku 5.5, Claude Sonnet 5.5 (Claude API, and the same models through Amazon Bedrock); Jev optional, shadow only |
 
@@ -89,7 +89,7 @@ docs/PROGRESS.md  phase log with exit-check evidence
 
 ## API between phone and backend
 
-All requests are HTTPS to the Cloud Run service. Every phone request is signed with the device key. Email Worker requests use a shared secret, and Scheduler requests use Google OIDC. Reject anything else. All bodies are JSON with amounts in paise.
+All requests are HTTPS to the Cloud Run service. Every phone request is signed with the device key, and Scheduler requests use Google OIDC. Google's sign-in redirect (`/gmail/callback`) carries a single-use state instead. Reject anything else. All bodies are JSON with amounts in paise.
 
 | Endpoint | Purpose |
 | --- | --- |
@@ -103,12 +103,14 @@ All requests are HTTPS to the Cloud Run service. Every phone request is signed w
 | `POST /dictation` | Audio upload; returns the parsed intent and a confirm card |
 | `POST /confirm` | Confirm or reject a proposal or card |
 | `GET  /inbox`, `/timeline`, `/people`, `/contexts`, `/reminders` | Screens |
-| `GET  /home` | The phone's one screen: glance figures (month spent, active budget, net with people) and the cards that need the member, each with the one-tap actions the phone runs (`call`, `change`, `pay`, `copy`, `link_splitwise`, `snooze`) |
+| `GET  /home` | The phone's one screen: glance figures (month spent, active budget, net with people) and the cards that need the member, each with the one-tap actions the phone runs (`call`, `change`, `pay`, `copy`, `link_splitwise`, `link_gmail`, `snooze`) |
 | `GET  /timeline` | History and search: one row per transaction (`?q=`, `?context_id=`, `?before=`, `?days=`) |
 | `POST /inbox/{id}/dismiss` | "Got it" on a card |
 | `POST /ask` | Chat with the agent |
 | `POST /contacts/link` | Link a contact to a Splitwise user and UPI IDs (phone hash only) |
 | `POST/GET/DELETE /splitwise/link` | The member links (consent URL), checks or unlinks their own Splitwise through Composio |
+| `GET /gmail/mailboxes`, `POST /gmail/link`, `PUT/DELETE /gmail/mailboxes/{id}` | The household's mailboxes: link (Google sign-in URL), relabel, set whose mail it is or share it, edit aliases, remove |
+| `GET/PUT /email/senders`, `DELETE /email/senders/{id}` | Senders the household always or never wants read |
 
 ## Module contracts
 
@@ -147,6 +149,10 @@ All requests are HTTPS to the Cloud Run service. Every phone request is signed w
   - A connection whose grant stops working is marked expired and the member gets one `splitwise_relink` inbox item; synced data is never removed on unlink or expiry.
   - `create_expense` and settle-ups only after confirmation.
   - Never delete anything in Splitwise unless explicitly told to.
+- **email (Gmail)**
+  - Read mail only through `gmail.Syncer` with the read-only scope. Every new message is triaged on its headers first (sender rules, registry senders, labels, subject words; then the `email_triage` task on redacted sender and subject lines). Only money mail is fetched in full and stored; skipped mail leaves nothing behind.
+  - A mailbox is the household's thing, not a member's: it has a default member or is shared, and aliases send mail addressed to them to a member. Anyone in the household may link, edit or remove one.
+  - Refresh tokens are sealed with `SECRETS_KEY`; a refused grant marks the mailbox expired with one `gmail_relink` item. Google's OAuth and Gmail endpoints are the approved network destinations for this.
 - **contexts**
   - Propose a context from bookings, new Splitwise groups, calendar events, out-of-city spending clusters or dictation. It becomes active only after confirmation.
   - Tag transactions in the window, and ask when confidence is low.

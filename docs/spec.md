@@ -115,8 +115,7 @@ The backend is a Python container on Google Cloud Run in Mumbai (asia-south1), w
 | Source | How | Notes |
 | --- | --- | --- |
 | Android app | HTTPS with a per-device key; FCM for server-to-phone pushes | Events arrive already redacted |
-| Email | Recommended: Gmail filters forward bank, broker, booking and bill mail to an address on your domain, where a Cloudflare Email Worker posts it to the backend | Avoids Gmail API OAuth verification. A Gmail OAuth app left in "Testing" mode has refresh tokens that expire every 7 days |
-| Email (alternative) | Gmail API with a read-only scope and label filter, plus push via Pub/Sub | Use if forwarding misses mail |
+| Email | Gmail API with the read-only scope. Each mailbox (personal, shared, or one with an alias per member) is signed in once from the app through your own External OAuth client, published but unverified | Works for @gmail.com and Workspace accounts alike. A published app keeps its refresh tokens (a "Testing" app loses them every 7 days); unverified apps are capped at 100 users, plenty for a household. The whole inbox is triaged on sender and subject; only money mail is fetched and kept |
 | Splitwise | Official API with your own key or OAuth. Poll `get_expenses` with `updated_after` every 15 minutes; `create_expense` only after you confirm | Store `splitwise_expense_id` against each matched ledger entry |
 | Statements | Monthly import: bank PDF or CSV, card statements, CAS for mutual funds and demat, broker tradebook and P&L, AIS | The source of truth that alerts are reconciled against |
 | Contract notes | Your existing Rust parser, run as a CLI that prints JSON | Lots and fees |
@@ -392,10 +391,10 @@ Access is enforced in the database with Postgres row-level security keyed on mem
 **Privacy and security**
 
 - **Redaction on the phone.** Account and card numbers (except the last 4 digits), OTPs and balances are stripped before text leaves the device. Raw text stays on the phone, encrypted.
-- **Backend access.** The Cloud Run service accepts only requests signed with a device key, or coming from the Email Worker or Cloud Scheduler. Neon encrypts data at rest. An encrypted nightly pg_dump goes to R2, and your home machine pulls a copy.
+- **Backend access.** The Cloud Run service accepts only requests signed with a device key, or coming from Cloud Scheduler (plus Google's sign-in redirect, which carries a single-use state). Neon encrypts data at rest. An encrypted nightly pg_dump goes to R2, and your home machine pulls a copy.
 - **Contacts.** The app syncs only contacts you link, and stores a phone-number hash rather than the number itself.
 - **Location.** Locations are stored as place clusters. Raw coordinates are kept 30 days and then dropped.
-- **LLMs.** The LLM sees redacted text only. Gmail access, if used, is read-only and limited to one label.
+- **LLMs.** The LLM sees redacted text only. Gmail access is read-only. Mail is triaged on sender and subject; only money mail is fetched in full, and nothing of the rest is stored.
 - **Logs.** Every agent action is logged and can be undone.
 
 ## Cost estimate
@@ -428,7 +427,7 @@ The chosen setup costs **about $****0.25**** a month** with Haiku answering agen
 | --- | --- | --- |
 | P0 Foundation | Backend, household members and account registry, statement import, Splitwise read sync | One month of ledger matches the bank statement and Splitwise balances |
 | P1 Capture and nudge | Android SMS and notification capture, on-device templates, nudges with actions, sync | 2 weeks with at least 95% of debits captured and no duplicates |
-| P2 Learning | Confidence gate, merchant memory, LLM fallback, email forwarding, evening digest | At least 60% auto-posted with under 2% edited |
+| P2 Learning | Confidence gate, merchant memory, LLM fallback, Gmail intake, evening digest | At least 60% auto-posted with under 2% edited |
 | P3 People and pay | Contacts and UPI IDs, attribution and routing, family and Splitwise settlements | UPI flow works in each app you use; every Splitwise item matched or explained |
 | P4 Context | Dictation, trips and contexts, bookings, refunds, card bills, subscriptions | One real budgeted context (a trip, event, project or renovation) tagged at least 90% correctly, and no refund missed |
 | P5 Investments and tax | Lots, multi-broker capital gains, harvesting nudges, advance tax, filing pack | Last financial year matches broker P&L to the paisa |
@@ -458,6 +457,6 @@ Capture and nudges come first because every later feature depends on complete da
 
 - [ ] Backend language (Python; Go if you prefer it)
 - [ ] Hosting: decided. Cloud Run + Neon + R2, with the home machine for backups only
-- [ ] Email intake (forwarding to a Cloudflare Email Worker; Gmail API if forwarding misses mail)
+- [ ] Email intake (Gmail API sign-in per mailbox, two-pass money triage)
 - [ ] Background location (only when an alert arrives; always-on only if trip detection needs it)
 - [ ] Beancount export for audit and reporting (optional, after P2)

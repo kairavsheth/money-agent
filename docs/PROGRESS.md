@@ -138,28 +138,37 @@ they need real use; each stage records what is still unverified.
 
 Exit check: at least 60% auto-posted with under 2% edited.
 
-### Email intake (built)
+### Email intake (built; switched to the Gmail API on 2026-12-05)
 
-- Cloudflare Email Worker (`email-worker/`, plain JavaScript, no dependencies, `node --test`) posts each
-  raw message to `POST /ingest/email`, signed with HMAC-SHA256 over timestamp, envelope and body hash
-  (`EMAIL_INGEST_SECRET`, 5-minute window). Unknown recipient: 422, and the Worker rejects the mail. Any
-  other failure: the Worker parks it in R2 `mail/pending/`, and the `email_intake` /tick job drains it.
-- Migration 020: `email_route` (recipient address to member), `email_message` (pointer to the raw mail in
-  R2), `email_attachment` (each possible statement and its state), three inbox kinds, RLS so members see
-  only their own mail.
-- Every email is one `raw_event` with source `email`, keyed on its Message-ID (else its bytes), holding
-  the redacted subject and text (HTML bodies flattened to text). Alerts stop there for the parsers.
+- The first version (PR #3) took forwarded mail from a Cloudflare Email Worker. The owner replaced it
+  on 2026-12-05 with direct Gmail API sign-in, External OAuth client published unverified, so
+  @gmail.com accounts work and tokens don't expire weekly. The Worker, `/ingest/email`,
+  `EMAIL_INGEST_SECRET`, `email_route` and the R2 `mail/pending/` queue are gone.
+- Migration 042: `gmail_connection` (a mailbox: default member or shared, label, sealed refresh token,
+  history cursor, queue of ids, look-back page), `gmail_alias` (address to member),
+  `gmail_link_state` (hashed OAuth state), `email_sender_rule` (always/never), `email_message`
+  gains `gmail_connection_id`, `gmail_id`, `household_shared` (every member may read those),
+  inbox kind `gmail_relink`.
+- `backend/ingest/gmail`: Linker (sign-in, edit, remove; anyone in the household), Syncer (one
+  `gmail_sync` /tick job per mailbox), two-pass triage: header rules first, then the `email_triage`
+  task (Qwen3, then Haiku) on redacted sender and subject lines, 25 per call. Only kept mail is
+  fetched in full. A refused grant marks the mailbox expired with one `gmail_relink` card.
+- Every kept email is one `raw_event` with source `email`, keyed on its Message-ID (else its bytes),
+  holding the redacted subject and text. `email_message.kind` is `alert` (P2 parsers), `other`
+  (bookings, payouts, bills) or `statement`. Whose it is: the first alias it was addressed to, else
+  the mailbox's member, else the household's (filed under whoever linked it).
 - Statement attachments go through `ingest.ReadStatement`. The password hint is the email's sentences
   about the password, and passwords are built from every household member's sealed details, the
   recipient's first. The account is found by the statement's last four digits among accounts the
   recipient can see, else from the email text, narrowed by sender domain via `sender_ids`. Imports run
   as the recipient under RLS, so the existing idempotency holds (the same PDF in two emails imports once).
-- Docling never runs inside the Worker's request: a PDF that needs it waits for /tick.
+- Docling never runs inside a sync batch's critical path: a PDF that needs it waits for /tick.
 
 ### Not yet / unverified
 
-- No real Cloudflare account yet: the Worker is tested with stand-ins only. Deploy steps are in
-  `email-worker/README.md` and `docs/deploy.md`.
+- Tested against a fake of Google's endpoints only. The OAuth client needs creating (docs/deploy.md,
+  *Email intake*) before the first real mailbox can be linked.
+- The header rules' word lists and bank domains are a first cut; real mail will show what to add.
 - Not yet tried on real bank mail. Password hints from real banks may use wording the hint reader
   doesn't know; every pattern is still tried, so this costs attempts, not imports.
 - The app has no screen yet for the statement inbox items. They are answered with the API.

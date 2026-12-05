@@ -1,0 +1,439 @@
+package gmail
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/kairavsheth/money-agent/backend/db"
+	"github.com/kairavsheth/money-agent/backend/inbox"
+	"github.com/kairavsheth/money-agent/backend/ingest/email"
+	"github.com/kairavsheth/money-agent/backend/secrets"
+)
+
+const (
+	// batch is how many messages are triaged together (one model call for the undecided ones).
+	batch = 25
+	// refillBelow: new ids are looked for only when the queue is shorter than this.
+	refillBelow = 500
+)
+
+// Syncer reads linked mailboxes. One Sync call handles one mailbox and stops at the deadline;
+// whatever is left stays queued (as Gmail ids only) for the next /tick.
+type Syncer struct {
+	Sys    *pgxpool.Pool
+	Google *Google
+	Key    []byte
+	Intake *email.Intake
+	LLM    Triager // nil: what the rules leave undecided is skipped
+	Now    func() time.Time
+	Log    *slog.Logger
+}
+
+func (s *Syncer) now() time.Time {
+	if s.Now != nil {
+		return s.Now()
+	}
+	return time.Now()
+}
+
+func (s *Syncer) log() *slog.Logger {
+	if s.Log != nil {
+		return s.Log
+	}
+	return slog.New(slog.DiscardHandler)
+}
+
+// SyncResult is what one run did.
+type SyncResult struct {
+	Found   int            `json:"found"`   // new ids queued
+	Checked int            `json:"checked"` // triaged
+	Kept    int            `json:"kept"`    // stored as email
+	Skipped int            `json:"skipped"` // not money mail; nothing kept
+	Queued  int            `json:"queued"`  // left for the next run
+	Status  string         `json:"status,omitempty"`
+	Why     map[string]int `json:"why,omitempty"` // triage reasons, counted
+}
+
+type conn struct {
+	id, household, linkedBy int64
+	address, status         string
+	member                  *int64
+	shared                  bool
+	sealed                  []byte
+	historyID               *string
+	queue                   []string
+	backfillAfter           *time.Time
+	backfillPage            *string
+	backfillDone            bool
+	lastSynced              *time.Time
+	linkedAt                time.Time
+}
+
+func (s *Syncer) load(ctx context.Context, id int64) (conn, error) {
+	var c conn
+	err := s.Sys.QueryRow(ctx, `SELECT id, household_id, linked_by, address, status, member_id, shared, refresh_token_sealed,
+			history_id, queue, backfill_after, backfill_page, backfill_done, last_synced_at, linked_at
+		FROM gmail_connection WHERE id = $1`, id).Scan(&c.id, &c.household, &c.linkedBy, &c.address, &c.status, &c.member,
+		&c.shared, &c.sealed, &c.historyID, &c.queue, &c.backfillAfter, &c.backfillPage, &c.backfillDone, &c.lastSynced, &c.linkedAt)
+	return c, err
+}
+
+// Sync reads one mailbox: finds new message ids, then triages and stores what it can before the
+// deadline. A grant Google refuses marks the mailbox expired and asks for a new sign-in (once);
+// that is not an error.
+func (s *Syncer) Sync(ctx context.Context, id int64, deadline time.Time) (SyncResult, error) {
+	res := SyncResult{Why: map[string]int{}}
+	c, err := s.load(ctx, id)
+	if err != nil {
+		return res, err
+	}
+	if c.status != "active" {
+		res.Status = c.status
+		return res, nil
+	}
+	if s.Google == nil || len(s.Key) != 32 || s.Intake == nil {
+		return res, ErrNotConfigured
+	}
+	tok, err := secrets.OpenBytes(s.Key, tokenLabel(c.id), c.sealed)
+	if err != nil {
+		return res, err
+	}
+	access, err := s.Google.Access(ctx, string(tok))
+	if errors.Is(err, ErrGrantRevoked) {
+		res.Status = "expired"
+		return res, s.expire(ctx, c, err.Error())
+	}
+	if err != nil {
+		return res, err
+	}
+	mb := s.Google.Session(access)
+
+	if len(c.queue) < refillBelow {
+		n, err := s.refill(ctx, mb, &c)
+		res.Found = n
+		if errors.Is(err, ErrGrantRevoked) {
+			res.Status = "expired"
+			return res, s.expire(ctx, c, err.Error())
+		}
+		if err != nil {
+			return res, err
+		}
+	}
+
+	rules, err := s.rules(ctx, c.household)
+	if err != nil {
+		return res, err
+	}
+	aliases, err := s.aliases(ctx, c.id)
+	if err != nil {
+		return res, err
+	}
+	var runErr error
+	for len(c.queue) > 0 && s.now().Before(deadline) && time.Now().Before(deadline) {
+		n := min(batch, len(c.queue))
+		if err := s.process(ctx, mb, c, rules, aliases, c.queue[:n], &res); err != nil {
+			if errors.Is(err, ErrGrantRevoked) {
+				res.Status = "expired"
+				runErr = s.expire(ctx, c, err.Error())
+			} else {
+				runErr = err
+			}
+			break
+		}
+		c.queue = c.queue[n:]
+		if _, err := s.Sys.Exec(ctx, `UPDATE gmail_connection SET queue = $2 WHERE id = $1`, c.id, c.queue); err != nil {
+			return res, err
+		}
+	}
+	res.Queued = len(c.queue)
+	if runErr == nil {
+		_, runErr = s.Sys.Exec(ctx, `UPDATE gmail_connection SET last_synced_at = $2, status_reason = NULL WHERE id = $1 AND status = 'active'`,
+			c.id, s.now())
+	}
+	return res, runErr
+}
+
+// refill queues the ids Gmail's history lists since the cursor, then one page of the look back.
+func (s *Syncer) refill(ctx context.Context, mb *Session, c *conn) (int, error) {
+	seen := map[string]bool{}
+	for _, id := range c.queue {
+		seen[id] = true
+	}
+	var found []string
+	add := func(ids []string) {
+		for _, id := range ids {
+			if !seen[id] {
+				seen[id] = true
+				found = append(found, id)
+			}
+		}
+	}
+	history := ""
+	if c.historyID != nil {
+		history = *c.historyID
+	}
+	if history == "" {
+		p, err := mb.Profile(ctx)
+		if err != nil {
+			return 0, err
+		}
+		history = p.HistoryID
+	} else {
+		page, latest := "", history
+		for {
+			ids, next, hid, err := mb.History(ctx, history, page)
+			if errors.Is(err, ErrHistoryGone) {
+				// The cursor is older than Gmail keeps (about a week): read by date from the last sync.
+				p, perr := mb.Profile(ctx)
+				if perr != nil {
+					return 0, perr
+				}
+				since := c.linkedAt
+				if c.lastSynced != nil {
+					since = *c.lastSynced
+				}
+				since = since.Add(-24 * time.Hour)
+				c.backfillAfter, c.backfillPage, c.backfillDone = &since, nil, false
+				latest, found = p.HistoryID, nil
+				break
+			}
+			if err != nil {
+				return 0, err
+			}
+			add(ids)
+			if hid != "" {
+				latest = hid
+			}
+			if next == "" {
+				break
+			}
+			page = next
+		}
+		history = latest
+	}
+	if !c.backfillDone && c.backfillAfter != nil {
+		page := ""
+		if c.backfillPage != nil {
+			page = *c.backfillPage
+		}
+		ids, next, err := mb.List(ctx, fmt.Sprintf("after:%d", c.backfillAfter.Unix()), page)
+		if err != nil {
+			return 0, err
+		}
+		add(ids)
+		if next == "" {
+			c.backfillDone, c.backfillPage = true, nil
+		} else {
+			c.backfillPage = &next
+		}
+	} else if c.backfillAfter == nil {
+		c.backfillDone = true
+	}
+	c.queue = append(c.queue, found...)
+	c.historyID = &history
+	_, err := s.Sys.Exec(ctx, `UPDATE gmail_connection SET queue = $2, history_id = $3, backfill_after = $4, backfill_page = $5,
+		backfill_done = $6 WHERE id = $1`, c.id, c.queue, history, c.backfillAfter, c.backfillPage, c.backfillDone)
+	return len(found), err
+}
+
+func (s *Syncer) rules(ctx context.Context, household int64) (Rules, error) {
+	var r Rules
+	rows, err := s.Sys.Query(ctx, `SELECT pattern, action FROM email_sender_rule WHERE household_id = $1`, household)
+	if err != nil {
+		return r, err
+	}
+	for rows.Next() {
+		var p, a string
+		if err := rows.Scan(&p, &a); err != nil {
+			return r, err
+		}
+		if a == "always" {
+			r.Always = append(r.Always, p)
+		} else {
+			r.Never = append(r.Never, p)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return r, err
+	}
+	// Registry senders that look like addresses or domains (the rest are SMS ids and app packages).
+	rows, err = s.Sys.Query(ctx, `SELECT DISTINCT unnest(sender_ids) FROM account_registry WHERE household_id = $1`, household)
+	if err != nil {
+		return r, err
+	}
+	for rows.Next() {
+		var p string
+		if err := rows.Scan(&p); err != nil {
+			return r, err
+		}
+		p = strings.ToLower(strings.TrimPrefix(strings.TrimSpace(p), "@"))
+		if strings.Contains(p, "@") || (strings.Count(p, ".") >= 1 && !strings.HasPrefix(p, "com.") && !strings.HasPrefix(p, "in.")) {
+			r.Registry = append(r.Registry, p)
+		}
+	}
+	return r, rows.Err()
+}
+
+func (s *Syncer) aliases(ctx context.Context, connID int64) (map[string]int64, error) {
+	rows, err := s.Sys.Query(ctx, `SELECT address, member_id FROM gmail_alias WHERE connection_id = $1`, connID)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]int64{}
+	for rows.Next() {
+		var a string
+		var m int64
+		if err := rows.Scan(&a, &m); err != nil {
+			return nil, err
+		}
+		out[a] = m
+	}
+	return out, rows.Err()
+}
+
+// unplus drops a plus tag: kairav+hdfc@x.in -> kairav@x.in.
+func unplus(addr string) string {
+	at := strings.LastIndex(addr, "@")
+	if at < 0 {
+		return addr
+	}
+	if p := strings.Index(addr[:at], "+"); p >= 0 {
+		return addr[:p] + addr[at:]
+	}
+	return addr
+}
+
+// Recipient decides whose an email is: the first alias it was addressed to, else the mailbox's
+// member; a shared mailbox's mail that no alias claims is the household's (filed under the member
+// who linked it, unless the mailbox names one).
+func Recipient(aliases map[string]int64, to []string, owner *int64, shared bool, linkedBy int64) (member int64, householdShared bool) {
+	for _, a := range Addresses(to) {
+		if m, ok := aliases[a]; ok {
+			return m, false
+		}
+		if m, ok := aliases[unplus(a)]; ok {
+			return m, false
+		}
+	}
+	switch {
+	case owner != nil:
+		return *owner, shared
+	default:
+		return linkedBy, true
+	}
+}
+
+func (s *Syncer) process(ctx context.Context, mb *Session, c conn, rules Rules, aliases map[string]int64, ids []string, res *SyncResult) error {
+	// Messages stored before (a second run over the same ids) are not fetched again.
+	var known []string
+	rows, err := s.Sys.Query(ctx, `SELECT gmail_id FROM email_message WHERE gmail_connection_id = $1 AND gmail_id = ANY($2)`, c.id, ids)
+	if err != nil {
+		return err
+	}
+	if known, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+		return err
+	}
+	var heads []Header
+	var verdicts []Verdict
+	var open []int // positions the model decides
+	for _, id := range ids {
+		if slices.Contains(known, id) {
+			continue
+		}
+		h, err := mb.Metadata(ctx, id)
+		if err != nil {
+			if strings.Contains(err.Error(), ": 404 ") {
+				continue // deleted since it was listed
+			}
+			return err
+		}
+		v, ok := FirstPass(h, rules)
+		heads = append(heads, h)
+		verdicts = append(verdicts, v)
+		if !ok {
+			open = append(open, len(heads)-1)
+		}
+	}
+	if len(open) > 0 {
+		if s.LLM == nil {
+			for _, i := range open {
+				verdicts[i] = Verdict{Why: "undecided, no model"}
+			}
+		} else {
+			items := make([]TriageItem, len(open))
+			for j, i := range open {
+				items[j] = RedactedItem(heads[i])
+			}
+			got, err := s.LLM.Triage(ctx, c.household, items)
+			if err != nil {
+				return fmt.Errorf("email triage: %w", err)
+			}
+			for j, i := range open {
+				if j < len(got) {
+					verdicts[i] = got[j]
+					verdicts[i].Why = "model"
+				}
+			}
+		}
+	}
+	for i, h := range heads {
+		v := verdicts[i]
+		res.Checked++
+		res.Why[v.Why]++
+		if !v.Keep {
+			res.Skipped++
+			continue
+		}
+		raw, err := mb.Raw(ctx, h.ID)
+		if err != nil {
+			return err
+		}
+		member, shared := Recipient(aliases, h.To, c.member, c.shared, c.linkedBy)
+		_, err = s.Intake.Receive(ctx, email.Envelope{HouseholdID: c.household, MemberID: member, From: Address(h.From),
+			To: c.address, Kind: v.Kind, GmailConnectionID: c.id, GmailID: h.ID, Shared: shared}, raw)
+		if errors.Is(err, email.ErrNotEmail) {
+			s.log().Warn("gmail message is not readable mail", "connection", c.id, "gmail_id", h.ID)
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		res.Kept++
+	}
+	return nil
+}
+
+// expire marks the mailbox as needing a new sign-in and asks for one.
+func (s *Syncer) expire(ctx context.Context, c conn, reason string) error {
+	return db.InTx(ctx, s.Sys, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `UPDATE gmail_connection SET status = 'expired', status_reason = $2 WHERE id = $1`, c.id, reason); err != nil {
+			return err
+		}
+		who := c.linkedBy
+		if c.member != nil {
+			who = *c.member
+		}
+		_, err := inbox.Open(ctx, tx, inbox.Item{HouseholdID: c.household, MemberID: &who, Kind: "gmail_relink",
+			DedupeKey: fmt.Sprintf("gmail_relink:%d:%d", c.id, s.now().Unix()),
+			Title:     "Sign in to " + c.address + " again so its mail keeps being read",
+			Payload:   map[string]any{"connection_id": c.id, "address": c.address, "reason": reason}})
+		return err
+	})
+}
+
+// Active lists the mailboxes to sync, for /tick.
+func Active(ctx context.Context, q db.Q) ([]int64, error) {
+	rows, err := q.Query(ctx, `SELECT id FROM gmail_connection WHERE status = 'active' ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[int64])
+}

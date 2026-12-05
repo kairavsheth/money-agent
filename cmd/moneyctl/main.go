@@ -22,7 +22,7 @@ import (
 	"github.com/kairavsheth/money-agent/backend/db"
 	"github.com/kairavsheth/money-agent/backend/household"
 	"github.com/kairavsheth/money-agent/backend/ingest"
-	"github.com/kairavsheth/money-agent/backend/ingest/email"
+	"github.com/kairavsheth/money-agent/backend/ingest/gmail"
 	"github.com/kairavsheth/money-agent/backend/ingest/statement"
 	"github.com/kairavsheth/money-agent/backend/invest"
 	"github.com/kairavsheth/money-agent/backend/invest/cas"
@@ -78,7 +78,9 @@ const usage = `moneyctl <command> [flags]
   filing-pack -member ID -fy 2025-26 [-csv FILE]
   broker-pnl -member ID [-account ID] -fy 2025-26 -file REPORT
                                              the year-end pack (stored as a tax run)
-  add-email-route -member ID -address ADDR   mail sent to ADDR (via the Email Worker) belongs to this member
+  gmail-link -member ID [-shared] [-label L]  print a Google sign-in URL that links a mailbox (the
+                                             member's, or the household's with -shared)
+  gmail-mailboxes -household ID              list linked mailboxes and their aliases
   check-assertions -household ID             open "missing transaction" items for balance gaps
   tick                                       run due jobs now (as /tick does)
   decrypt-backup -in FILE -out FILE          decrypt a nightly backup with $BACKUP_KEY
@@ -616,15 +618,32 @@ func run(ctx context.Context, cmd string, fs *flag.FlagSet, args []string) error
 			return err
 		})
 
-	case "add-email-route":
-		member := fs.Int64("member", 0, "")
-		address := fs.String("address", "", "recipient address on the owner's domain")
+	case "gmail-link":
+		member := fs.Int64("member", 0, "who signs in (and whose mail it is, unless -shared)")
+		shared := fs.Bool("shared", false, "the household's mailbox")
+		label := fs.String("label", "", "")
 		fs.Parse(args)
-		if err := email.AddRoute(ctx, sys, *member, *address); err != nil {
+		var hh int64
+		if err := sys.QueryRow(ctx, `SELECT household_id FROM member WHERE id = $1`, *member).Scan(&hh); err != nil {
+			return fmt.Errorf("member %d: %w", *member, err)
+		}
+		skey, err := config.SecretsKey()
+		if err != nil {
 			return err
 		}
-		out(map[string]any{"member_id": *member, "address": *address})
+		url, err := config.Gmail(sys, skey).Start(ctx, hh, *member, gmail.LinkRequest{Shared: *shared, Label: *label})
+		if err != nil {
+			return err
+		}
+		out(map[string]any{"open_within_30_minutes": url})
 		return nil
+
+	case "gmail-mailboxes":
+		hh := fs.Int64("household", 0, "")
+		fs.Parse(args)
+		ms, err := (&gmail.Linker{Sys: sys}).List(ctx, *hh)
+		out(ms)
+		return err
 
 	case "check-assertions":
 		hh := fs.Int64("household", 0, "")

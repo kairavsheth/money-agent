@@ -1,4 +1,5 @@
-// Package email takes bank mail forwarded by the Cloudflare Email Worker (POST /ingest/email).
+// Package email stores the money mail that the Gmail sync (package gmail) picked out of a member's
+// mailbox, and imports any statement it carries.
 //
 // Every email becomes one raw_event (source 'email') holding its redacted subject and text, and its
 // raw bytes go to R2 under mail/raw/<sha256>.eml. Attachments that may be statements (PDF, usually
@@ -9,13 +10,11 @@
 // the password, the account or the layout can't be worked out, an inbox item asks the member; the
 // attachment can then be imported with POST /email/attachments/{id}/import.
 //
-// The Worker parks mail it could not deliver in mail/pending/; /tick drains it (DrainPending) and
-// also finishes attachments left for docling or waiting for a member's details (ProcessPending).
+// /tick finishes attachments left for docling or waiting for a member's details (ProcessPending).
 package email
 
 import (
 	"context"
-	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -24,7 +23,6 @@ import (
 	"path"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -40,17 +38,12 @@ import (
 	"github.com/kairavsheth/money-agent/backend/storage"
 )
 
-// MaxSize is the largest message accepted; Cloudflare Email Routing stops at 25 MiB.
+// MaxSize is the largest message read; Gmail stops at 25 MB.
 const MaxSize = 26 << 20
 
-// SignatureWindow is how far a request's timestamp may be from now.
-const SignatureWindow = 5 * time.Minute
-
 var (
-	ErrUnknownRecipient = errors.New("unknown recipient")
-	ErrBadSignature     = errors.New("bad signature")
-	ErrNotFound         = errors.New("attachment not found")
-	ErrNotEmail         = errors.New("not an email")
+	ErrNotFound = errors.New("attachment not found")
+	ErrNotEmail = errors.New("not an email")
 )
 
 // Store is where raw mail and attachments live (R2, or a directory in development).
@@ -84,38 +77,21 @@ func (in *Intake) log() *slog.Logger {
 	return slog.New(slog.DiscardHandler)
 }
 
-// Sign is the Worker's request signature: hex HMAC-SHA256 over
-// "<unix seconds>\n<envelope from>\n<envelope to>\n<hex sha256 of the body>".
-func Sign(secret []byte, ts, from, to, bodySHA string) string {
-	m := hmac.New(sha256.New, secret)
-	fmt.Fprintf(m, "%s\n%s\n%s\n%s", ts, from, to, bodySHA)
-	return hex.EncodeToString(m.Sum(nil))
-}
-
-// Verify checks a Worker request's signature and timestamp.
-func Verify(secret []byte, ts, from, to string, body []byte, sig string, now time.Time) error {
-	if len(secret) == 0 {
-		return ErrBadSignature
-	}
-	sec, err := strconv.ParseInt(ts, 10, 64)
-	if err != nil {
-		return ErrBadSignature
-	}
-	if d := now.Sub(time.Unix(sec, 0)); d > SignatureWindow || d < -SignatureWindow {
-		return ErrBadSignature
-	}
-	sum := sha256.Sum256(body)
-	want := Sign(secret, ts, from, to, hex.EncodeToString(sum[:]))
-	if !hmac.Equal([]byte(want), []byte(strings.ToLower(sig))) {
-		return ErrBadSignature
-	}
-	return nil
-}
-
-// Envelope is the SMTP envelope the Worker saw.
+// Envelope says whose mailbox an email came from and what the triage made of it.
 type Envelope struct {
-	From string
-	To   string
+	HouseholdID, MemberID int64
+	From                  string // the sender's address
+	To                    string // the mailbox's address
+	// Kind is what the triage decided: "alert" (a bank or card transaction alert, read by the P2
+	// parsers) or "other" (orders, bookings, bills, subscriptions, refunds). "" means "alert". An
+	// email with a statement attachment is "statement" whatever this says.
+	Kind string
+	// GmailConnectionID and GmailID name the Gmail message (0 and "" for mail from elsewhere).
+	GmailConnectionID int64
+	GmailID           string
+	// Shared: the mail is the household's (a shared mailbox, no member's alias); every member sees
+	// it. MemberID is still who is asked about its statements.
+	Shared bool
 }
 
 type AttachmentResult struct {
@@ -133,18 +109,6 @@ type Result struct {
 	Kind        string             `json:"kind"`
 	Duplicate   bool               `json:"duplicate,omitempty"`
 	Attachments []AttachmentResult `json:"attachments"`
-}
-
-type route struct{ household, member int64 }
-
-func (in *Intake) route(ctx context.Context, to string) (route, error) {
-	var r route
-	err := in.Sys.QueryRow(ctx, `SELECT household_id, member_id FROM email_route WHERE address = $1`,
-		strings.ToLower(strings.TrimSpace(to))).Scan(&r.household, &r.member)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return r, ErrUnknownRecipient
-	}
-	return r, err
 }
 
 // statementFile reports whether an attachment may be a statement: a PDF, CSV, workbook or text export.
@@ -173,10 +137,10 @@ func hexSHA(b []byte) string {
 // (by Message-ID, else by its bytes) is recognised and its earlier result returned.
 func (in *Intake) Receive(ctx context.Context, env Envelope, raw []byte) (Result, error) {
 	var res Result
-	rt, err := in.route(ctx, env.To)
-	if err != nil {
-		return res, err
+	if env.HouseholdID == 0 || env.MemberID == 0 {
+		return res, errors.New("email: no recipient member")
 	}
+	rt := struct{ household, member int64 }{env.HouseholdID, env.MemberID}
 	msg, err := Parse(raw)
 	if err != nil {
 		return res, err
@@ -203,6 +167,9 @@ func (in *Intake) Receive(ctx context.Context, env Envelope, raw []byte) (Result
 		atts = append(atts, att{a, s, k})
 	}
 	res.Kind = "alert"
+	if env.Kind == "other" {
+		res.Kind = "other"
+	}
 	if len(atts) > 0 {
 		res.Kind = "statement"
 	}
@@ -232,10 +199,11 @@ func (in *Intake) Receive(ctx context.Context, env Envelope, raw []byte) (Result
 		}
 		res.RawEventID = id
 		if _, err := tx.Exec(ctx, `INSERT INTO email_message (raw_event_id, household_id, member_id, envelope_from, envelope_to,
-			header_from, subject, message_id, sent_at, object_key, size_bytes, kind)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+			header_from, subject, message_id, sent_at, object_key, size_bytes, kind, gmail_connection_id, gmail_id,
+			household_shared) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`,
 			id, rt.household, rt.member, strings.ToLower(env.From), strings.ToLower(env.To), msg.From, subject,
-			nullStr(msg.MessageID), msg.Date, key, len(raw), res.Kind); err != nil {
+			nullStr(msg.MessageID), msg.Date, key, len(raw), res.Kind, nullID(env.GmailConnectionID), nullStr(env.GmailID),
+			env.Shared); err != nil {
 			return err
 		}
 		for i, a := range atts {
@@ -259,6 +227,13 @@ func (in *Intake) Receive(ctx context.Context, env Envelope, raw []byte) (Result
 	}
 	res.Attachments, err = in.attachmentResults(ctx, res.RawEventID)
 	return res, err
+}
+
+func nullID(id int64) *int64 {
+	if id == 0 {
+		return nil
+	}
+	return &id
 }
 
 func nullStr(s string) *string {
@@ -701,56 +676,4 @@ func (in *Intake) ProcessPending(ctx context.Context, deadline time.Time) (int, 
 		n++
 	}
 	return n, errors.Join(errs...)
-}
-
-// DrainPending takes mail the Worker parked in mail/pending/ (when the backend was unreachable)
-// and receives it. Delivered or undeliverable (unknown recipient, not an email) objects are removed.
-func (in *Intake) DrainPending(ctx context.Context, deadline time.Time) (int, error) {
-	keys, err := in.Store.List(ctx, "mail/pending/")
-	if err != nil {
-		return 0, err
-	}
-	n := 0
-	for _, k := range keys {
-		if time.Now().After(deadline) {
-			break
-		}
-		raw, meta, err := in.Store.Get(ctx, k)
-		if errors.Is(err, storage.ErrNotFound) {
-			continue
-		}
-		if err != nil {
-			return n, err
-		}
-		_, err = in.Receive(ctx, Envelope{From: meta["envelope_from"], To: meta["envelope_to"]}, raw)
-		if err != nil && !errors.Is(err, ErrUnknownRecipient) && !errors.Is(err, ErrNotEmail) {
-			return n, fmt.Errorf("%s: %w", k, err)
-		}
-		if err != nil {
-			in.log().Warn("parked mail dropped", "key", k, "err", err)
-		}
-		if err := in.Store.Delete(ctx, k); err != nil {
-			return n, err
-		}
-		n++
-	}
-	return n, nil
-}
-
-// AddRoute registers a recipient address for a member. q must be the owner role.
-func AddRoute(ctx context.Context, q db.Q, memberID int64, address string) error {
-	address = strings.ToLower(strings.TrimSpace(address))
-	if !strings.Contains(address, "@") {
-		return fmt.Errorf("%q is not an email address", address)
-	}
-	tag, err := q.Exec(ctx, `INSERT INTO email_route (household_id, member_id, address)
-		SELECT household_id, id, $2 FROM member WHERE id = $1
-		ON CONFLICT (address) DO UPDATE SET household_id = EXCLUDED.household_id, member_id = EXCLUDED.member_id`, memberID, address)
-	if err != nil {
-		return err
-	}
-	if tag.RowsAffected() == 0 {
-		return fmt.Errorf("member %d not found", memberID)
-	}
-	return nil
 }
