@@ -5,15 +5,20 @@ on:
     paths: [android/**, .github/workflows/android.yml]
   pull_request:
     paths: [android/**, .github/workflows/android.yml]
-  # android-release.yml calls this on app-v* tags (a tag push can't share the path filter above).
+  # android-release.yml calls this to publish (a release can't share the path filter above).
   workflow_call:
+    inputs:
+      release:
+        description: Publish this build to R2 as the app's update
+        type: boolean
+        default: false
 
 # Runs the pure-logic tests (redactor, templates and fixtures, signing, dedupe) and builds the
 # sideloadable APKs. Debug and release go up as two separate, unzipped artifacts. Release builds are
 # signed with the household key from the ANDROID_KEYSTORE_* secrets, so each installs over the last.
 #
-# Publishing an update: push a tag like app-v0.3.0 (see docs/android.md). android-release.yml runs
-# this job for the tag, which also uploads the release APK and app/latest.json to R2. The backend's
+# Publishing an update: bump android/RELEASE on main (see docs/android.md). android-release.yml runs
+# this job with release: true, which also uploads the release APK and app/latest.json to R2. The backend's
 # /app/latest.json and /app/download serve them, and the app offers the update on its next launch.
 jobs:
   build:
@@ -36,8 +41,8 @@ jobs:
         run: |
           code=$(( ($(date +%s) - 1735689600) / 60 ))
           echo "VERSION_CODE=$code" >> "$GITHUB_ENV"
-          if [[ "$GITHUB_REF" == refs/tags/app-v* ]]; then
-            name="${GITHUB_REF#refs/tags/app-v}"
+          if [ "${{ inputs.release }}" = "true" ]; then
+            name="$(tr -d ' \r\n' < RELEASE)"
           else
             name="0.0.${code}-${GITHUB_SHA::7}"
           fi
@@ -97,7 +102,7 @@ jobs:
           path: dist/money-agent-${{ env.VERSION_NAME }}-debug.apk
           archive: false
       - name: publish update to R2
-        if: startsWith(github.ref, 'refs/tags/app-v')
+        if: inputs.release
         working-directory: dist
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}

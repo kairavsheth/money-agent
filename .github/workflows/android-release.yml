@@ -1,11 +1,15 @@
 name: android-release
 on:
+  # Publish by changing the version in android/RELEASE (e.g. 0.2.1) and merging it to main.
   push:
-    tags: ["app-v*"]
+    branches: [main]
+    paths: [android/RELEASE]
 
-# Builds and signs the tagged version with android.yml, then publishes it to R2 so the app offers it
-# as an update. Tag from main: git tag app-v0.3.0 && git push origin app-v0.3.0
+# Builds and signs that version with android.yml, then publishes it to R2 so the app offers it as
+# an update.
 jobs:
   release:
     uses: ./.github/workflows/android.yml
+    with:
+      release: true
     secrets: inherit

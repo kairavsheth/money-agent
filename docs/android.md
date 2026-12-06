@@ -125,13 +125,14 @@ The app is sideloaded (Play won't allow `RECEIVE_SMS`), so it updates itself:
   (Kairav's keys folder). Losing the key means every phone must uninstall once to move to a new one.
   Without the secrets (local builds) release falls back to the debug key.
 - **Versions.** CI sets the version code to minutes since 2025-01-01, so every CI build installs over
-  any older one. The version name is the tag on releases, else `0.0.<code>-<sha>`.
+  any older one. The version name is `android/RELEASE` on releases, else `0.0.<code>-<sha>`.
 - **Artifacts.** Each `android` run uploads `money-agent-<version>-release.apk` and `...-debug.apk` as
   two separate unzipped artifacts. Debug builds use the runner's debug key and don't install over release ones.
-- **Publishing.** From main: `git tag app-v0.3.0 && git push origin app-v0.3.0`. `android-release.yml`
-  builds it and uploads `app/money-agent-<version>-release.apk` and `app/latest.json` to R2 (secrets
-  `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`; bucket `money-agent`). It refuses to
-  publish without the signing key.
+- **Publishing.** Change the version in `android/RELEASE` (e.g. `0.3.0`) and merge it to main.
+  `android-release.yml` builds that version and uploads `app/money-agent-<version>-release.apk` and
+  `app/latest.json` to R2 (secrets `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`;
+  bucket `money-agent`). It refuses to publish without the signing key. (Not tags: the cloud
+  sessions can't push tags.)
 - **Serving.** The backend reads them from its own R2 bucket: `GET /app/latest.json` (version code,
   name, SHA-256, size), `GET /app/download` (redirect to a 30-minute signed R2 link), `GET /app` (a
   download page for new phones). All public; the APK holds no secrets.
