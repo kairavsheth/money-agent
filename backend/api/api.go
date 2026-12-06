@@ -52,8 +52,10 @@ type Server struct {
 	// SplitwiseLink links members' Splitwise through Composio (POST/GET/DELETE /splitwise/link); nil
 	// answers 503.
 	SplitwiseLink *splitwise.Linker
-	Now           func() time.Time
-	Log           *slog.Logger
+	// AppFiles holds the Android app's releases (/app/...); nil answers 404.
+	AppFiles AppFiles
+	Now      func() time.Time
+	Log      *slog.Logger
 }
 
 func (s *Server) now() time.Time {
@@ -99,6 +101,7 @@ func (s *Server) Handler() http.Handler {
 	s.familyRoutes(mux)
 	s.splitwiseRoutes(mux)
 	s.homeRoutes(mux)
+	s.appRoutes(mux)
 	publicRoutes(mux)
 	return mux
 }

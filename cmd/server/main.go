@@ -66,6 +66,9 @@ func main() {
 		Tick:          runner,
 		SplitwiseLink: runner.SplitwiseLink,
 	}
+	if files, ok := runner.Store.(api.AppFiles); ok {
+		s.AppFiles = files
+	}
 	s.Dictation = &dictation.Service{Sys: sys, App: app, Store: runner.Store, Log: log}
 	if rt, err := config.Router(sys, log); err == nil && len(rt.Providers) > 0 {
 		s.Dictation.Models = dictation.RouterModels{R: rt}

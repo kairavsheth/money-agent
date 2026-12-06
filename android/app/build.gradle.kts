@@ -15,17 +15,33 @@ android {
         applicationId = "money.agent"
         minSdk = 29
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        // CI passes -PversionCode (the workflow run number, so every build can install over the last)
+        // and -PversionName (the tag on releases). The update check compares versionCode.
+        versionCode = (findProperty("versionCode") as String?)?.toInt() ?: 1
+        versionName = (findProperty("versionName") as String?) ?: "0.1.0"
         // The backend's base URL can be changed on the registration screen.
         buildConfigField("String", "DEFAULT_SERVER", "\"\"")
+    }
+
+    // Release builds are signed with the household's stable key so each one installs over the last.
+    // CI decodes it from the ANDROID_KEYSTORE_* secrets; without them (local builds) release falls
+    // back to the debug key.
+    val releaseKeystore = System.getenv("ANDROID_KEYSTORE_FILE")?.let { file(it) }?.takeIf { it.exists() }
+    signingConfigs {
+        if (releaseKeystore != null) {
+            create("release") {
+                storeFile = releaseKeystore
+                storePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("ANDROID_KEY_ALIAS")
+                keyPassword = System.getenv("ANDROID_KEY_PASSWORD")
+            }
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
-            // Sideloaded only: CI signs release builds with the debug key unless a keystore is configured.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
         }
     }
 
