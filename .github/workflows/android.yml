@@ -5,9 +5,16 @@ on:
     paths: [android/**, .github/workflows/android.yml]
   pull_request:
     paths: [android/**, .github/workflows/android.yml]
+  # android-release.yml calls this on app-v* tags (a tag push can't share the path filter above).
+  workflow_call:
 
 # Runs the pure-logic tests (redactor, templates and fixtures, signing, dedupe) and builds the
-# sideloadable APK. The APK is uploaded as a workflow artifact.
+# sideloadable APKs. Debug and release go up as two separate, unzipped artifacts. Release builds are
+# signed with the household key from the ANDROID_KEYSTORE_* secrets, so each installs over the last.
+#
+# Publishing an update: push a tag like app-v0.3.0 (see docs/android.md). android-release.yml runs
+# this job for the tag, which also uploads the release APK and app/latest.json to R2. The backend's
+# /app/latest.json and /app/download serve them, and the app offers the update on its next launch.
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -23,12 +30,45 @@ jobs:
           java-version: "17"
       # ubuntu-latest ships the Android SDK at $ANDROID_HOME; AGP fetches any missing platform.
       - uses: gradle/actions/setup-gradle@v4
+      - name: version
+        # The version code is minutes since 2025-01-01, so every build, from either workflow, gets a
+        # higher one than the last and installs over it. The update check compares version codes.
+        run: |
+          code=$(( ($(date +%s) - 1735689600) / 60 ))
+          echo "VERSION_CODE=$code" >> "$GITHUB_ENV"
+          if [[ "$GITHUB_REF" == refs/tags/app-v* ]]; then
+            name="${GITHUB_REF#refs/tags/app-v}"
+          else
+            name="0.0.${code}-${GITHUB_SHA::7}"
+          fi
+          echo "VERSION_NAME=$name" >> "$GITHUB_ENV"
+          echo "Building $name (code $code)"
+      - name: release keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+        run: |
+          if [ -z "$KEYSTORE_B64" ]; then
+            echo "::warning::ANDROID_KEYSTORE_B64 is not set: the release APK is signed with the runner's debug key and won't install over earlier releases."
+            exit 0
+          fi
+          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
+          echo "ANDROID_KEYSTORE_FILE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
       - name: core tests
         run: ./gradlew --no-daemon :core:test
       - name: app unit tests and lint
         run: ./gradlew --no-daemon :app:testDebugUnitTest :app:lintDebug
       - name: assemble
-        run: ./gradlew --no-daemon :app:assembleDebug :app:assembleRelease
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          ./gradlew --no-daemon :app:assembleDebug :app:assembleRelease \
+            -PversionCode="$VERSION_CODE" -PversionName="$VERSION_NAME"
+          mkdir -p ../dist
+          cp app/build/outputs/apk/debug/app-debug.apk "../dist/money-agent-$VERSION_NAME-debug.apk"
+          cp app/build/outputs/apk/release/app-release.apk "../dist/money-agent-$VERSION_NAME-release.apk"
+          rm -f "$RUNNER_TEMP/release.jks"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -37,7 +77,40 @@ jobs:
             android/core/build/reports/
             android/app/build/reports/
           if-no-files-found: ignore
-      - uses: actions/upload-artifact@v4
+      # archive: false uploads each APK as itself, so it downloads ready to install, not as a zip.
+      - uses: actions/upload-artifact@v7
         with:
-          name: money-agent-apk
-          path: android/app/build/outputs/apk/**/*.apk
+          path: dist/money-agent-${{ env.VERSION_NAME }}-release.apk
+          archive: false
+      - uses: actions/upload-artifact@v7
+        with:
+          path: dist/money-agent-${{ env.VERSION_NAME }}-debug.apk
+          archive: false
+      - name: publish update to R2
+        if: startsWith(github.ref, 'refs/tags/app-v')
+        working-directory: dist
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_BUCKET: money-agent
+          HAS_KEY: ${{ secrets.ANDROID_KEYSTORE_B64 != '' }}
+        run: |
+          if [ "$HAS_KEY" != "true" ]; then
+            echo "::error::Not publishing: this release isn't signed with the household key."
+            exit 1
+          fi
+          apk="money-agent-$VERSION_NAME-release.apk"
+          key="app/$apk"
+          endpoint="https://$R2_ACCOUNT_ID.r2.cloudflarestorage.com"
+          jq -n --argjson code "$VERSION_CODE" --arg name "$VERSION_NAME" --arg apk "$key" \
+            --arg sha "$(sha256sum "$apk" | cut -d' ' -f1)" --argjson size "$(stat -c %s "$apk")" \
+            --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            '{version_code:$code, version_name:$name, apk:$apk, sha256:$sha, size:$size, published:$at}' > latest.json
+          cat latest.json
+          # The APK first, so latest.json never points at a file that isn't there yet.
+          aws s3 cp "$apk" "s3://$R2_BUCKET/$key" --endpoint-url "$endpoint" \
+            --content-type application/vnd.android.package-archive
+          aws s3 cp latest.json "s3://$R2_BUCKET/app/latest.json" --endpoint-url "$endpoint" \
+            --content-type application/json --cache-control no-cache

@@ -65,6 +65,7 @@ import money.agent.app.capture.Health
 import money.agent.app.data.CaptureRow
 import money.agent.app.nudge.ChangeActivity
 import money.agent.app.nudge.Nudger
+import money.agent.app.update.Updater
 import money.agent.core.Direction
 import money.agent.core.Money
 import money.agent.core.ParsedTxn
@@ -113,6 +114,11 @@ private fun App(vm: MainViewModel) {
             RegisterScreen(vm, reg?.serverUrl)
         } else {
             var page by rememberSaveable { mutableStateOf<Page?>(null) }
+            val lifecycle = LocalLifecycleOwner.current.lifecycle
+            LaunchedEffect(reg?.serverUrl) {
+                lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { vm.checkForUpdate() }
+            }
+            UpdateBar(vm)
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 val p = page
                 if (p == null) {
@@ -133,6 +139,40 @@ private fun App(vm: MainViewModel) {
         }
         message?.let {
             Text(it, Modifier.fillMaxWidth().clickable { vm.message.value = null }.padding(12.dp), style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}
+
+/** "Update available" across the top while a newer release is waiting; tap to download and install. */
+@Composable
+private fun UpdateBar(vm: MainViewModel) {
+    val state by vm.updater.state.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val (text, action) = when (val s = state) {
+        is Updater.State.Idle -> return
+        is Updater.State.Available -> "Update available: version ${s.release.versionName}" to "Update"
+        is Updater.State.Downloading -> "Downloading update… ${s.percent}%" to null
+        is Updater.State.Installing -> "Installing update…" to null
+        is Updater.State.Failed -> "Update failed: ${s.reason}" to "Retry"
+    }
+    Surface(color = MaterialTheme.colorScheme.secondaryContainer, modifier = Modifier.fillMaxWidth()) {
+        Row(Modifier.padding(horizontal = 16.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(text, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+            if (action != null) {
+                TextButton(onClick = {
+                    val release = when (val s = state) {
+                        is Updater.State.Available -> s.release
+                        is Updater.State.Failed -> s.release
+                        else -> return@TextButton
+                    }
+                    if (!vm.updater.canInstall()) {
+                        // Android's "Install unknown apps" switch for this app; the user comes back and taps again.
+                        context.startActivity(vm.updater.unknownSourcesIntent())
+                    } else {
+                        vm.installUpdate(release)
+                    }
+                }) { Text(action) }
+            }
         }
     }
 }

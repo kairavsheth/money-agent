@@ -1,0 +1,11 @@
+name: android-release
+on:
+  push:
+    tags: ["app-v*"]
+
+# Builds and signs the tagged version with android.yml, then publishes it to R2 so the app offers it
+# as an update. Tag from main: git tag app-v0.3.0 && git push origin app-v0.3.0
+jobs:
+  release:
+    uses: ./.github/workflows/android.yml
+    secrets: inherit

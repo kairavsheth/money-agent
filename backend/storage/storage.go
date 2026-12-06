@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/credentials"
@@ -65,4 +66,19 @@ func FromEnv() Store {
 		dir = "var/objects"
 	}
 	return Local{Dir: dir}
+}
+
+// Presigner hands out short-lived download links, so large files (the app's APK) go straight from
+// the bucket to the phone instead of through the backend.
+type Presigner interface {
+	PresignGet(ctx context.Context, key string, ttl time.Duration) (string, error)
+}
+
+func (r *R2) PresignGet(ctx context.Context, key string, ttl time.Duration) (string, error) {
+	req, err := s3.NewPresignClient(r.client).PresignGetObject(ctx,
+		&s3.GetObjectInput{Bucket: aws.String(r.bucket), Key: aws.String(key)}, s3.WithPresignExpires(ttl))
+	if err != nil {
+		return "", err
+	}
+	return req.URL, nil
 }
