@@ -15,6 +15,7 @@ import money.agent.core.Dedupe
 import money.agent.core.ParsedTxn
 import money.agent.core.Source
 import money.agent.core.api.ApiJson
+import money.agent.core.api.SmsBackfill
 import java.time.Instant
 import java.time.OffsetDateTime
 import java.time.ZoneId
@@ -39,9 +40,28 @@ class CaptureProcessor @Inject constructor(
     private val settings: Settings,
 ) {
     suspend fun process(source: Source, sender: String, text: String, receivedAtMillis: Long) {
+        store(source, sender, text, receivedAtMillis, backfill = false)?.let { finish(it) }
+    }
+
+    /**
+     * An SMS read back from the inbox: stored and queued like a live one (same client id, so one
+     * captured live is skipped), never nudged. True when it was queued.
+     */
+    suspend fun backfill(sender: String, text: String, receivedAtMillis: Long): Boolean {
+        val clientId = CapturePolicy.clientId(Source.SMS, sender, text, receivedAtMillis)
+        val hash = clientId.substringAfterLast('-')
+        val w = SmsBackfill.WINDOW_MS
+        if (captures.countNear("sms", hash, receivedAtMillis - w, receivedAtMillis + w) > 0) return false
+        return store(Source.SMS, sender, text, receivedAtMillis, backfill = true) != null
+    }
+
+    /** Filters, parses, redacts and stores one alert; the new row's id, or null (not money, or seen). */
+    private suspend fun store(source: Source, sender: String, text: String, receivedAtMillis: Long, backfill: Boolean): Long? {
         val receivedAt = OffsetDateTime.ofInstant(Instant.ofEpochMilli(receivedAtMillis), ZoneId.systemDefault())
         val clientId = CapturePolicy.clientId(source, sender, text, receivedAtMillis)
-        val captured = policy.capture(source, sender, text, receivedAt, clientId, settings.contextFor(receivedAt.toLocalDate())) ?: return
+        // A trip switched on now says nothing about an old message.
+        val trip = if (backfill) null else settings.contextFor(receivedAt.toLocalDate())
+        val captured = policy.capture(source, sender, text, receivedAt, clientId, trip) ?: return null
         val e = captured.event
         val rowId = captures.insert(
             CaptureRow(
@@ -54,9 +74,11 @@ class CaptureProcessor @Inject constructor(
                 receivedAtMillis = receivedAtMillis,
                 parsedJson = e.parsed?.let { ApiJson.encodeToString(ParsedTxn.serializer(), it) },
                 contextId = e.contextId,
+                backfill = backfill,
+                nudgeShown = backfill,
             ),
         )
-        if (rowId <= 0) return // the same alert again (a listener re-post); already handled
+        if (rowId <= 0) return null // the same alert again (a listener re-post); already handled
 
         e.parsed?.let { parsed ->
             val since = receivedAtMillis - Dedupe.WINDOW.toMillis()
@@ -70,7 +92,10 @@ class CaptureProcessor @Inject constructor(
             }
             Dedupe.findDuplicate(parsed, source, receivedAt, recent)?.let { captures.markDuplicate(rowId, it.clientId) }
         }
+        return rowId
+    }
 
+    private suspend fun finish(rowId: Long) {
         val synced = withTimeoutOrNull(SYNC_BUDGET_MS) { engine.sync() } == SyncEngine.Outcome.DONE
         val row = captures.byId(rowId) ?: return
         if (!synced || row.state == CaptureRow.STATE_PENDING) {

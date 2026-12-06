@@ -125,6 +125,7 @@ private fun App(vm: MainViewModel) {
                             Page.PEOPLE -> PeopleScreen(vm)
                             Page.EMAIL -> EmailScreen(vm)
                             Page.CAPTURED -> CapturedScreen(vm) { page = Page.PLANS }
+                            Page.BACKFILL -> BackfillScreen(vm)
                             Page.SETUP -> SetupScreen(vm)
                         }
                     }

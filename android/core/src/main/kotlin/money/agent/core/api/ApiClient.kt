@@ -199,6 +199,15 @@ class ApiClient(
 
     fun home(): Home = call("GET", "/home", null, null, Home.serializer())
 
+    fun backfill(): BackfillStatus = call("GET", "/backfill", null, null, BackfillStatus.serializer())
+
+    fun startBackfill(since: String): BackfillStatus =
+        call("POST", "/backfill", StartBackfill(since), StartBackfill.serializer(), BackfillStatus.serializer())
+
+    fun reportBackfill(runId: Long, r: BackfillReport) {
+        call<BackfillReport, Unit>("POST", "/backfill/$runId/device", r, BackfillReport.serializer(), null)
+    }
+
     fun timeline(query: String? = null, contextId: Long? = null, before: String? = null, days: Int? = null): Timeline {
         val params = buildList {
             query?.trim()?.takeIf { it.isNotEmpty() }?.let { add("q=" + java.net.URLEncoder.encode(it, "UTF-8").replace("+", "%20")) }

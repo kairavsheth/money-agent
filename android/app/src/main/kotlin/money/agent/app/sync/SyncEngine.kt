@@ -101,7 +101,9 @@ class SyncEngine @Inject constructor(
         for (row in batch) {
             val r = byClient[row.clientId] ?: continue // not answered: stays pending, retried next run
             captures.markSent(row.clientId, r.status, r.proposalId, r.nudgeId, r.suggested, r.message, r.nudgeKind)
-            captures.byId(row.id)?.let { nudger.onSynced(it, r) }
+            val synced = captures.byId(row.id) ?: continue
+            // Read back from the inbox: it waits on the pending list, never a notification.
+            if (!synced.backfill) nudger.onSynced(synced, r)
         }
     }
 
@@ -140,6 +142,8 @@ class SyncEngine @Inject constructor(
         for (p in api.pendingProposals().proposals) {
             val kind = p.nudgeKind
             if (settings.wasProposalNudged(p.id, kind)) continue
+            // An old payment (read back by a backfill, on this phone or another) waits on the list.
+            if (isOld(p.occurredAt)) continue
             // A backlog (first install, a long time offline) stays on the To answer tab instead.
             if (posted >= MAX_PROPOSAL_NUDGES) { settings.markProposalNudged(p.id, kind); continue }
             if (answers.countForProposal(p.id, who = kind == NudgeKind.WHO_MADE) > 0) {
@@ -149,6 +153,11 @@ class SyncEngine @Inject constructor(
             nudger.showProposal(p)
             posted++
         }
+    }
+
+    private fun isOld(occurredAt: String?): Boolean {
+        val at = occurredAt?.let { runCatching { java.time.OffsetDateTime.parse(it).toInstant() }.getOrNull() } ?: return false
+        return at.isBefore(java.time.Instant.now().minus(java.time.Duration.ofDays(OLD_DAYS)))
     }
 
     /** "Who made this?" buttons name the household's members; kept for a day. */
@@ -185,6 +194,8 @@ class SyncEngine @Inject constructor(
     companion object {
         private const val TAG = "SyncEngine"
         private const val MAX_PROPOSAL_NUDGES = 5
+        /** Proposals for payments older than this are never pushed as notifications. */
+        private const val OLD_DAYS = 3L
 
         fun toEvent(row: CaptureRow) = CaptureEvent(
             clientId = row.clientId,
