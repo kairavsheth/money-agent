@@ -7,8 +7,9 @@ Scheduler job. You need accounts on Google Cloud (with a billing card, and a bud
 ## 1. Neon
 
 1. Create a project in the region closest to Mumbai (asia-south1), Postgres 16 or 17.
-2. The default owner role (e.g. `neondb_owner`) runs migrations and the system jobs. Its pooled
-   connection string becomes the `DATABASE_URL` secret.
+2. The default owner role (e.g. `neondb_owner`) runs migrations and the system jobs. Its **direct**
+   (non-pooled) connection string becomes the `DATABASE_URL` secret: migrations hold a session
+   advisory lock, which PgBouncer's transaction pooling can't keep on one server connection.
 3. Apply the schema once, from your machine:
 
    ```sh
@@ -23,7 +24,9 @@ Scheduler job. You need accounts on Google Cloud (with a billing card, and a bud
    CREATE ROLE money_app_login LOGIN PASSWORD '<generate one>' IN ROLE money_app;
    ```
 
-   Its connection string becomes the `APP_DATABASE_URL` secret.
+   Its pooled connection string (host with `-pooler`) becomes the `APP_DATABASE_URL` secret. Member
+   requests set their RLS settings with `set_config(..., true)` inside a transaction, which is safe
+   under transaction pooling.
 5. Set an alert on compute-hour use at 70% of the monthly allowance. Nothing in the service polls
    the database or holds connections open, so the compute can sleep between requests.
 
@@ -129,8 +132,8 @@ nor members' statement-password details and the linked mailboxes' Google tokens 
 
 | Secret | What it is | Needed |
 | --- | --- | --- |
-| `DATABASE_URL` | Neon owner role, pooled URL (migrations, system jobs) | yes |
-| `APP_DATABASE_URL` | Neon `money_app_login` URL (member requests, under row-level security) | yes |
+| `DATABASE_URL` | Neon owner role, direct (non-pooled) URL (migrations, system jobs) | yes |
+| `APP_DATABASE_URL` | Neon `money_app_login` pooled URL (member requests, under row-level security) | yes |
 | `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` | R2 token scoped to the bucket | yes |
 | `BACKUP_KEY` | encrypts the nightly `pg_dump` | yes |
 | `SECRETS_KEY` | seals members' DOB/PAN/mobile for statement passwords, and linked mailboxes' Google refresh tokens | yes (without it no mailbox can be linked, and locked PDFs open only with a typed password) |
