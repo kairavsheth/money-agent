@@ -129,7 +129,10 @@ func Apply(ctx context.Context, q db.Q, c Caller, a Answer, now time.Time) (Answ
 		return res, fmt.Errorf("%w: action must be confirm, change, reject or who", ErrInvalid)
 	}
 	if pr.regID == nil {
-		return res, fmt.Errorf("%w: the account isn't in the registry yet; add it first", ErrInvalid)
+		// Captured before its account was known: register it now rather than refuse the answer.
+		if err := ensureProposalRegistry(ctx, q, &pr); err != nil {
+			return res, fmt.Errorf("register account: %w", err)
+		}
 	}
 
 	// The category account.
@@ -279,7 +282,10 @@ func who(ctx context.Context, q db.Q, c Caller, a Answer, pr proposalRow, now ti
 		return res, fmt.Errorf("%w: %v", ErrInvalid, err)
 	}
 	if pr.regID == nil {
-		return res, fmt.Errorf("%w: the account isn't in the registry yet; add it first", ErrInvalid)
+		// Captured before its account was known: register it now rather than refuse the answer.
+		if err := ensureProposalRegistry(ctx, q, &pr); err != nil {
+			return res, fmt.Errorf("register account: %w", err)
+		}
 	}
 	f, err := loadFacts(ctx, q, pr.id)
 	if err != nil {

@@ -210,25 +210,73 @@ func TestIngestUnparsedRejectedUnknownAccount(t *testing.T) {
 	if r := e.one(e.kairav, bad); r.Status != "rejected" {
 		t.Fatalf("rejected: %+v", r)
 	}
-	unk := e.debit("k1", 0, func(p *capture.Parsed) { p.AccountLast4 = "9999" })
-	if r := e.one(e.kairav, unk); r.Status != "new" {
+	// An account the registry doesn't have is registered from the message, owned by the member
+	// whose phone saw it, with a prompt to check it; the answer posts straight away.
+	unk := e.debit("k1", 0, func(p *capture.Parsed) { p.AccountLast4 = "9999"; p.Reference = "" })
+	unk.Sender = "VM-HDFCBK-S"
+	r := e.one(e.kairav, unk)
+	if r.Status != "new" {
 		t.Fatalf("unknown account: %+v", r)
 	}
-	var kind string
-	var member *int64
+	var kind, name string
+	var member, owner *int64
 	e.sys(func(tx pgx.Tx) error {
 		return tx.QueryRow(e.ctx, `SELECT kind, member_id FROM inbox_item WHERE household_id = $1 AND kind = 'registry_prompt'`, e.hh).Scan(&kind, &member)
 	})
 	if member == nil || *member != e.kairav {
 		t.Fatalf("registry_prompt member: %v", member)
 	}
-	// Answering a proposal with no registry account fails.
-	var pid int64
 	e.sys(func(tx pgx.Tx) error {
-		return tx.QueryRow(e.ctx, `SELECT id FROM txn_proposal WHERE registry_id IS NULL`).Scan(&pid)
+		return tx.QueryRow(e.ctx, `SELECT a.name, r.legal_owner_member_id FROM txn_proposal p
+			JOIN account_registry r ON r.id = p.registry_id JOIN account a ON a.id = r.account_id WHERE p.id = $1`, *r.ProposalID).
+			Scan(&name, &owner)
 	})
-	if _, err := e.apply(e.kairav, capture.Answer{ProposalID: pid, Action: "change", Category: "Expenses:Food"}); !errors.Is(err, capture.ErrInvalid) {
-		t.Fatalf("unknown account answer: %v", err)
+	if name != "Assets:Bank:HDFC-9999" || owner == nil || *owner != e.kairav {
+		t.Fatalf("auto-registered: %s %v", name, owner)
+	}
+	if res, err := e.apply(e.kairav, capture.Answer{ProposalID: *r.ProposalID, Action: "change", Category: "Expenses:Food"}); err != nil || res.EntryID == nil {
+		t.Fatalf("answer on auto-registered account: %+v %v", res, err)
+	}
+	// The next message from that account finds it: no second account.
+	again := e.debit("k2", time.Hour, func(p *capture.Parsed) { p.AccountLast4 = "9999"; p.Reference = ""; p.AmountPaise = 100 })
+	again.Sender = "AD-HDFCBK"
+	e.one(e.kairav, again)
+	if n := e.count(`SELECT count(*) FROM account_registry WHERE household_id = $1 AND last4 = '9999'`, e.hh); n != 1 {
+		t.Fatalf("registry accounts for 9999: %d", n)
+	}
+}
+
+func TestAnswerWithoutAccount(t *testing.T) {
+	e := setup(t)
+	// A payment that names no account: answered, it goes to the member's Unknown account.
+	none := e.debit("n1", 0, func(p *capture.Parsed) { p.AccountLast4 = ""; p.VPA = ""; p.Reference = "" })
+	none.TextRedacted = "You paid Rs.450.00 to Swiggy"
+	r := e.one(e.priya, none)
+	if r.Status != "new" {
+		t.Fatalf("no account: %+v", r)
+	}
+	if _, err := e.apply(e.priya, capture.Answer{ProposalID: *r.ProposalID, Action: "change", Category: "Expenses:Food"}); err != nil {
+		t.Fatalf("answer without account: %v", err)
+	}
+	if b := e.balances(); b["Assets:Other:Unknown-Priya"] != -45000 || b["Expenses:Food"] != 45000 {
+		t.Fatalf("balances: %v", b)
+	}
+
+	// A proposal captured before proposals kept the account (stuck answers on a phone): the answer
+	// registers the account from the redacted text and posts.
+	old := e.debit("o1", time.Hour, func(p *capture.Parsed) { p.AccountLast4 = ""; p.VPA = ""; p.Reference = ""; p.AmountPaise = 12000 })
+	old.Sender = "JD-ICICIB"
+	old.TextRedacted = "INR 120.00 spent on ICICI Bank Card XX4417 at Zomato"
+	r = e.one(e.kairav, old)
+	e.sys(func(tx pgx.Tx) error {
+		_, err := tx.Exec(e.ctx, `UPDATE txn_proposal SET registry_id = NULL, account_last4 = NULL WHERE id = $1`, *r.ProposalID)
+		return err
+	})
+	if _, err := e.apply(e.kairav, capture.Answer{ProposalID: *r.ProposalID, Action: "change", Category: "Expenses:Food"}); err != nil {
+		t.Fatalf("legacy answer: %v", err)
+	}
+	if b := e.balances(); b["Assets:Bank:ICICI-4417"] != -12000 {
+		t.Fatalf("legacy balances: %v", b)
 	}
 }
 

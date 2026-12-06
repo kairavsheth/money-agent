@@ -28,7 +28,6 @@ import (
 	"github.com/kairavsheth/money-agent/backend/contexts"
 	"github.com/kairavsheth/money-agent/backend/db"
 	"github.com/kairavsheth/money-agent/backend/gate"
-	"github.com/kairavsheth/money-agent/backend/inbox"
 	"github.com/kairavsheth/money-agent/backend/ingest"
 	"github.com/kairavsheth/money-agent/backend/oblig"
 )
@@ -248,13 +247,15 @@ func Propose(ctx context.Context, q db.Q, c Caller, src Source, p Parsed, confid
 	} else if regID, accID, err = findRegistry(ctx, q, c.HouseholdID, src.Sender, p); err != nil {
 		return res, err
 	}
-	if regID == nil && p.AccountLast4 != "" {
-		if _, err := inbox.Open(ctx, q, inbox.Item{HouseholdID: c.HouseholdID, MemberID: &c.MemberID, Kind: "registry_prompt",
-			DedupeKey: fmt.Sprintf("registry:%s:%s", strings.ToUpper(src.Sender), p.AccountLast4),
-			Title:     fmt.Sprintf("Which account ends in %s? (%s)", p.AccountLast4, src.Sender),
-			Payload:   map[string]any{"sender": src.Sender, "last4": p.AccountLast4, "kind": p.AccountKind}}); err != nil {
-			return res, err
+	if last4 := keptLast4(p.AccountLast4); regID == nil && last4 != "" {
+		// An account the registry doesn't have yet is registered from the message (with a prompt to
+		// check it), so the member's answer can be posted (see ensureRegistry).
+		r, a, err := ensureRegistry(ctx, q, autoAccount{HouseholdID: c.HouseholdID, MemberID: c.MemberID,
+			Sender: src.Sender, Last4: last4, Kind: p.AccountKind})
+		if err != nil {
+			return res, fmt.Errorf("register account: %w", err)
 		}
+		regID, accID = &r, &a
 	}
 
 	// The same payment seen before (SMS and notification, or another phone)?
@@ -304,12 +305,12 @@ func Propose(ctx context.Context, q db.Q, c Caller, src Source, p Parsed, confid
 	var pid int64
 	err = q.QueryRow(ctx, `INSERT INTO txn_proposal (household_id, member_id, raw_event_id, dedupe_key, occurred_on, occurred_at,
 		amount_paise, direction, counterparty, merchant_key, suggested_account_id, confidence, registry_id, reference, device_id, place_id,
-		parser_id, drafted_template_id, context_id)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$16,$12,$13,$14,$15,$17,$18,$19)
+		parser_id, drafted_template_id, context_id, account_last4, account_kind)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$16,$12,$13,$14,$15,$17,$18,$19,NULLIF($20, ''),NULLIF($21, ''))
 		ON CONFLICT (household_id, dedupe_key) DO NOTHING RETURNING id`,
 		c.HouseholdID, c.MemberID, evID, key, occurred.In(IST).Format("2006-01-02"), occurred, p.AmountPaise, p.Direction,
 		cpArg, mkArg, suggested, regID, refArg, src.DeviceID, src.PlaceID, confidence,
-		src.ParserID, src.DraftedTemplateID, src.ContextID).Scan(&pid)
+		src.ParserID, src.DraftedTemplateID, src.ContextID, keptLast4(p.AccountLast4), keptKind(p.AccountKind)).Scan(&pid)
 	if errors.Is(err, pgx.ErrNoRows) {
 		res.Status = "duplicate"
 		q.QueryRow(ctx, `SELECT id FROM txn_proposal WHERE household_id = $1 AND dedupe_key = $2`, c.HouseholdID, key).Scan(&res.ProposalID)
