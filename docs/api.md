@@ -619,3 +619,30 @@ The tick sends the responsible member one `deadline_due` item 30, 7 and 1 days b
 resolves the earlier; one created 5 days out gets the 7-day one only). Once the date passes, its
 items resolve and a recurring deadline rolls to its next date (day clamped to short months); a
 one-off becomes `done`.
+
+## Backfill: read past history
+
+Any member picks a date in the app ("Read past history" in the menu) and every source of the
+household is read back to it. Re-running is safe: everything dedupes on its source id.
+
+| Source | What happens | Limit |
+| --- | --- | --- |
+| Gmail (every active mailbox) | Lists mail from the date up to what the mailbox has already read (`covered_from`), a page per `/tick`, through the usual two-pass triage. Only money mail is fetched and stored; stored mail is never fetched again. The mailbox's job keeps running each tick while there is a backlog. | Undecided senders cost one `email_triage` model call per 25 messages |
+| Splitwise (every linked member) | The first sync already reads the whole history. The cursor moves back to the date and the next poll re-checks every expense changed since; one already seen is skipped. | None |
+| Phones (SMS) | Each phone sees the run (`GET /backfill`, from the page or its 6-hourly heartbeat), reads its SMS inbox back to the date through the same filter, parser and redactor as live SMS (needs `READ_SMS`), queues bank messages for `POST /events` with the same `client_id` a live capture would have, and reports. Old payments go to the pending list without a notification. | Only what is still in the phone's SMS inbox |
+| Notifications | Can't be read back: Android keeps no history of them. | |
+
+`POST /backfill` `{"since": "2026-04-01"}` starts a run (at most ten years back) and answers like `GET /backfill`:
+
+```json
+{"run": {"id": 3, "since": "2026-04-01", "requested_by": 2, "created_at": "..."},
+ "mailboxes": [{"id": 1, "address": "k@gmail.com", "state": "reading", "listed": 900, "queued": 120, "covered_from": null}],
+ "splitwise": [{"member_id": 2, "member": "Kairav", "state": "done"}],
+ "phones": [{"device_id": 5, "label": "Pixel", "member": "Kairav", "state": "done", "scanned": 4200, "captured": 310, "oldest": "2024-02-01T..."}],
+ "done": true}
+```
+
+States: mailbox `reading | done | waiting | expired`; Splitwise `waiting | done | expired | pending`;
+phone `waiting | reading | done`. `done` covers mail and Splitwise; phones report on their own.
+
+`POST /backfill/{id}/device` `{"scanned", "captured", "oldest"?, "note"?, "done"}` is the phone's report.

@@ -32,7 +32,7 @@ object AppModule {
         System.loadLibrary("sqlcipher")
         return Room.databaseBuilder(context, AppDb::class.java, "capture.db")
             .openHelperFactory(SupportOpenHelperFactory(DbPassphrase.get(context)))
-            .addMigrations(AppDb.MIGRATION_1_2, AppDb.MIGRATION_2_3)
+            .addMigrations(AppDb.MIGRATION_1_2, AppDb.MIGRATION_2_3, AppDb.MIGRATION_3_4)
             .build()
     }
 

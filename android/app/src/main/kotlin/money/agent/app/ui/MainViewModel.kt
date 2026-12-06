@@ -59,6 +59,8 @@ import money.agent.core.api.Obligation
 import money.agent.core.api.CardAction
 import money.agent.core.api.Home
 import money.agent.core.api.HomeCard
+import money.agent.core.api.BackfillStatus
+import money.agent.app.sync.BackfillProgress
 import money.agent.core.api.TimelineRow
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -189,6 +191,28 @@ class MainViewModel @Inject constructor(
         val api = engine.api() ?: return@work "Register this phone first"
         _people.value = _people.value.copy(splitwise = api.unlinkSplitwise())
         "Splitwise unlinked"
+    }
+
+    // ---- Backfill: read every source back to a date ----
+
+    private val _backfill = MutableStateFlow<BackfillStatus?>(null)
+    val backfill: StateFlow<BackfillStatus?> = _backfill
+
+    /** The household's latest run; this phone starts its own SMS read-back if it hasn't yet. */
+    fun refreshBackfill() = work {
+        val api = engine.api() ?: return@work "Register this phone first"
+        val st = api.backfill()
+        _backfill.value = st
+        st.run?.let { if (it.id > settings.backfillDoneRun) BackfillProgress.start(app, it.id, it.since) }
+        null
+    }
+
+    fun startBackfill(since: java.time.LocalDate) = work {
+        val api = engine.api() ?: return@work "Register this phone first"
+        val st = api.startBackfill(since.toString())
+        _backfill.value = st
+        st.run?.let { BackfillProgress.start(app, it.id, it.since) }
+        "Reading everything back to $since. Mail is read a batch every 15 minutes, so a long look back takes a while."
     }
 
     // ---- Email: the household's Gmail mailboxes and sender rules ----

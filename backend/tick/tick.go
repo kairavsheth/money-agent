@@ -104,6 +104,9 @@ type Runner struct {
 	HTTPClient *http.Client
 }
 
+// runEndKey carries the end of this /tick's budget to jobs that work until a deadline.
+type runEndKey struct{}
+
 // JobResult is one job's outcome in the /tick response.
 type JobResult struct {
 	Kind        string `json:"kind"`
@@ -247,6 +250,7 @@ func (r *Runner) Run(ctx context.Context) ([]JobResult, error) {
 		budget = defaultBudget
 	}
 	deadline := time.Now().Add(budget)
+	ctx = context.WithValue(ctx, runEndKey{}, deadline)
 	var out []JobResult
 	for time.Now().Before(deadline) {
 		c, err := r.claim(ctx)
@@ -265,8 +269,14 @@ func (r *Runner) Run(ctx context.Context) ([]JobResult, error) {
 			res.Error = err.Error()
 			errText = &res.Error
 		}
+		next := r.next(c.kind, r.now())
+		if sr, ok := detail.(gmail.SyncResult); ok && res.OK && sr.More {
+			// A backlog (a look back, or a big queue): carry on as soon as there is time, behind
+			// whatever else is due.
+			next = r.now()
+		}
 		if _, uerr := r.Sys.Exec(ctx, `UPDATE job SET last_run_at = now(), last_ok = $2, last_error = $3, runs = runs + 1,
-			next_run_at = $4 WHERE id = $1`, c.id, res.OK, errText, r.next(c.kind, r.now())); uerr != nil {
+			next_run_at = $4 WHERE id = $1`, c.id, res.OK, errText, next); uerr != nil {
 			return out, uerr
 		}
 		out = append(out, res)
@@ -379,7 +389,11 @@ func (r *Runner) runOne(ctx context.Context, c *claimed) (any, error) {
 		if budget == 0 {
 			budget = defaultBudget
 		}
-		return r.Gmail.Sync(ctx, id, time.Now().Add(budget/3))
+		until := time.Now().Add(budget / 3)
+		if end, ok := ctx.Value(runEndKey{}).(time.Time); ok && end.Before(until) {
+			until = end
+		}
+		return r.Gmail.Sync(ctx, id, until)
 
 	case KindHeartbeat:
 		var n int

@@ -155,6 +155,16 @@ class Settings @Inject constructor(@ApplicationContext context: Context) {
         get() = prefs.getLong("last_sync", 0)
         set(v) { prefs.edit().putLong("last_sync", v).apply() }
 
+    /** The last backfill run this phone finished reading its SMS for. */
+    var backfillDoneRun: Long
+        get() = prefs.getLong("backfill_done_run", 0)
+        set(v) { prefs.edit().putLong("backfill_done_run", v).apply() }
+
+    /** When this phone last asked the backend for a backfill run (GET /backfill). */
+    var backfillCheckedMillis: Long
+        get() = prefs.getLong("backfill_checked", 0)
+        set(v) { prefs.edit().putLong("backfill_checked", v).apply() }
+
     var lastSyncError: String?
         get() = prefs.getString("last_sync_error", null)
         set(v) { prefs.edit().putString("last_sync_error", v).apply() }

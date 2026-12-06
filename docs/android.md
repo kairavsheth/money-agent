@@ -72,7 +72,8 @@ To add a template: write the pattern (named groups `amount`, `last4`, `ref`, `pa
 
 | Permission | Why |
 | --- | --- |
-| `RECEIVE_SMS` | Live bank alerts. No `READ_SMS`: the past-SMS scan for onboarding is not built yet |
+| `RECEIVE_SMS` | Live bank alerts |
+| `READ_SMS` | "Read past history": reads the SMS inbox back to a date the member picks, through the same filter and redactor as live alerts. Asked for only when a backfill starts |
 | Notification listener | Bank and UPI app alerts that never arrive as SMS |
 | `POST_NOTIFICATIONS` | Nudges |
 | `INTERNET` | The backend, over HTTPS only (cleartext is blocked) |

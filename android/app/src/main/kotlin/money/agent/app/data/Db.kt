@@ -1,5 +1,6 @@
 package money.agent.app.data
 
+import androidx.room.ColumnInfo
 import androidx.room.Dao
 import androidx.room.Database
 import androidx.room.Entity
@@ -43,6 +44,8 @@ data class CaptureRow(
     val nudgeKind: String? = null,
     /** P4: the trip the member had switched on when this arrived. */
     val contextId: Long? = null,
+    /** Read back from the SMS inbox by a backfill: sent like any capture, never nudged. */
+    @ColumnInfo(defaultValue = "0") val backfill: Boolean = false,
 ) {
     companion object {
         const val STATE_PENDING = "pending"
@@ -123,6 +126,17 @@ interface CaptureDao {
 
     @Query("SELECT COUNT(*) FROM capture WHERE state = 'pending'")
     fun pendingCount(): Flow<Int>
+
+    /** Captures of a message (same source, sender and text: the client id's hash) near a time. */
+    @Query("SELECT COUNT(*) FROM capture WHERE clientId LIKE :prefix || '-%-' || :hash AND receivedAtMillis BETWEEN :from AND :to")
+    suspend fun countNear(prefix: String, hash: String, from: Long, to: Long): Int
+
+    /** Bank messages read back from the inbox since a time (this run's, and earlier runs' of the same days). */
+    @Query("SELECT COUNT(*) FROM capture WHERE backfill = 1 AND receivedAtMillis >= :fromMillis")
+    suspend fun countBackfill(fromMillis: Long): Int
+
+    @Query("SELECT COUNT(*) FROM capture WHERE backfill = 1 AND state = 'pending'")
+    suspend fun pendingBackfill(): Int
 }
 
 @Dao
@@ -153,7 +167,7 @@ interface AnswerDao {
     fun lastError(): Flow<String?>
 }
 
-@Database(entities = [CaptureRow::class, AnswerRow::class], version = 3, exportSchema = true)
+@Database(entities = [CaptureRow::class, AnswerRow::class], version = 4, exportSchema = true)
 abstract class AppDb : RoomDatabase() {
     abstract fun captures(): CaptureDao
     abstract fun answers(): AnswerDao
@@ -173,6 +187,13 @@ abstract class AppDb : RoomDatabase() {
         val MIGRATION_2_3 = object : Migration(2, 3) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE capture ADD COLUMN contextId INTEGER")
+            }
+        }
+
+        /** Backfill: SMS read back from the inbox are marked so they are never nudged. */
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE capture ADD COLUMN backfill INTEGER NOT NULL DEFAULT 0")
             }
         }
     }

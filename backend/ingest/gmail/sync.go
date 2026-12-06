@@ -53,13 +53,15 @@ func (s *Syncer) log() *slog.Logger {
 
 // SyncResult is what one run did.
 type SyncResult struct {
-	Found   int            `json:"found"`   // new ids queued
-	Checked int            `json:"checked"` // triaged
-	Kept    int            `json:"kept"`    // stored as email
-	Skipped int            `json:"skipped"` // not money mail; nothing kept
-	Queued  int            `json:"queued"`  // left for the next run
-	Status  string         `json:"status,omitempty"`
-	Why     map[string]int `json:"why,omitempty"` // triage reasons, counted
+	Found   int    `json:"found"`   // new ids queued
+	Checked int    `json:"checked"` // triaged
+	Kept    int    `json:"kept"`    // stored as email
+	Skipped int    `json:"skipped"` // not money mail; nothing kept
+	Queued  int    `json:"queued"`  // left for the next run
+	Status  string `json:"status,omitempty"`
+	// More: mail is still queued or a look back still has pages, so the job should run again soon.
+	More bool           `json:"more,omitempty"`
+	Why  map[string]int `json:"why,omitempty"` // triage reasons, counted
 }
 
 type conn struct {
@@ -73,6 +75,9 @@ type conn struct {
 	backfillAfter           *time.Time
 	backfillPage            *string
 	backfillDone            bool
+	backfillBefore          *time.Time
+	backfillListed          int
+	coveredFrom             *time.Time
 	lastSynced              *time.Time
 	linkedAt                time.Time
 }
@@ -80,9 +85,11 @@ type conn struct {
 func (s *Syncer) load(ctx context.Context, id int64) (conn, error) {
 	var c conn
 	err := s.Sys.QueryRow(ctx, `SELECT id, household_id, linked_by, address, status, member_id, shared, refresh_token_sealed,
-			history_id, queue, backfill_after, backfill_page, backfill_done, last_synced_at, linked_at
+			history_id, queue, backfill_after, backfill_page, backfill_done, last_synced_at, linked_at, backfill_before, backfill_listed,
+			covered_from
 		FROM gmail_connection WHERE id = $1`, id).Scan(&c.id, &c.household, &c.linkedBy, &c.address, &c.status, &c.member,
-		&c.shared, &c.sealed, &c.historyID, &c.queue, &c.backfillAfter, &c.backfillPage, &c.backfillDone, &c.lastSynced, &c.linkedAt)
+		&c.shared, &c.sealed, &c.historyID, &c.queue, &c.backfillAfter, &c.backfillPage, &c.backfillDone, &c.lastSynced, &c.linkedAt,
+		&c.backfillBefore, &c.backfillListed, &c.coveredFrom)
 	return c, err
 }
 
@@ -154,6 +161,7 @@ func (s *Syncer) Sync(ctx context.Context, id int64, deadline time.Time) (SyncRe
 		}
 	}
 	res.Queued = len(c.queue)
+	res.More = res.Queued > 0 || (!c.backfillDone && c.backfillAfter != nil)
 	if runErr == nil {
 		_, runErr = s.Sys.Exec(ctx, `UPDATE gmail_connection SET last_synced_at = $2, status_reason = NULL WHERE id = $1 AND status = 'active'`,
 			c.id, s.now())
@@ -201,7 +209,11 @@ func (s *Syncer) refill(ctx context.Context, mb *Session, c *conn) (int, error) 
 					since = *c.lastSynced
 				}
 				since = since.Add(-24 * time.Hour)
-				c.backfillAfter, c.backfillPage, c.backfillDone = &since, nil, false
+				if !c.backfillDone && c.backfillAfter != nil && c.backfillAfter.Before(since) {
+					// A look back to an older date is running: widen it to now rather than lose it.
+					since = *c.backfillAfter
+				}
+				c.backfillAfter, c.backfillPage, c.backfillDone, c.backfillBefore = &since, nil, false, nil
 				latest, found = p.HistoryID, nil
 				break
 			}
@@ -224,13 +236,18 @@ func (s *Syncer) refill(ctx context.Context, mb *Session, c *conn) (int, error) 
 		if c.backfillPage != nil {
 			page = *c.backfillPage
 		}
-		ids, next, err := mb.List(ctx, fmt.Sprintf("after:%d", c.backfillAfter.Unix()), page)
+		ids, next, err := mb.List(ctx, LookBackQuery(*c.backfillAfter, c.backfillBefore), page)
 		if err != nil {
 			return 0, err
 		}
+		before := len(found)
 		add(ids)
+		c.backfillListed += len(found) - before
 		if next == "" {
-			c.backfillDone, c.backfillPage = true, nil
+			c.backfillDone, c.backfillPage, c.backfillBefore = true, nil, nil
+			if c.coveredFrom == nil || c.backfillAfter.Before(*c.coveredFrom) {
+				c.coveredFrom = c.backfillAfter
+			}
 		} else {
 			c.backfillPage = &next
 		}
@@ -240,8 +257,19 @@ func (s *Syncer) refill(ctx context.Context, mb *Session, c *conn) (int, error) 
 	c.queue = append(c.queue, found...)
 	c.historyID = &history
 	_, err := s.Sys.Exec(ctx, `UPDATE gmail_connection SET queue = $2, history_id = $3, backfill_after = $4, backfill_page = $5,
-		backfill_done = $6 WHERE id = $1`, c.id, c.queue, history, c.backfillAfter, c.backfillPage, c.backfillDone)
+		backfill_done = $6, backfill_before = $7, backfill_listed = $8, covered_from = $9 WHERE id = $1`,
+		c.id, c.queue, history, c.backfillAfter, c.backfillPage, c.backfillDone, c.backfillBefore, c.backfillListed, c.coveredFrom)
 	return len(found), err
+}
+
+// LookBackQuery is the Gmail search for a look back: mail after the date, and before what an earlier
+// look back already read (with a day of overlap; stored messages are not fetched again).
+func LookBackQuery(after time.Time, before *time.Time) string {
+	q := fmt.Sprintf("after:%d", after.Unix())
+	if before != nil {
+		q += fmt.Sprintf(" before:%d", before.Add(24*time.Hour).Unix())
+	}
+	return q
 }
 
 func (s *Syncer) rules(ctx context.Context, household int64) (Rules, error) {

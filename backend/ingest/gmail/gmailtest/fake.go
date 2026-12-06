@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/kairavsheth/money-agent/backend/ingest/gmail"
 )
@@ -22,7 +23,8 @@ type Message struct {
 	ID      string
 	Labels  []string
 	Raw     []byte
-	History int // the history id it was added at
+	History int       // the history id it was added at (0: old mail that history never shows)
+	Date    time.Time // when it arrived; zero means now
 }
 
 // Google fakes one Google account per access token.
@@ -38,6 +40,8 @@ type Google struct {
 	issued    int
 	// HistoryGone makes history.list answer 404 once.
 	HistoryGone bool
+	// Queries are the q= searches messages.list was called with.
+	Queries []string
 }
 
 func New(t *testing.T, address string) *Google {
@@ -75,6 +79,39 @@ func (g *Google) Add(id string, raw []byte, labels ...string) {
 	defer g.mu.Unlock()
 	g.HistoryID++
 	g.Messages = append(g.Messages, Message{ID: id, Labels: append([]string{"INBOX"}, labels...), Raw: raw, History: g.HistoryID})
+}
+
+// AddOld puts mail that arrived at a past time in the mailbox: only a search by date finds it.
+func (g *Google) AddOld(id string, raw []byte, at time.Time) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.Messages = append(g.Messages, Message{ID: id, Labels: []string{"INBOX"}, Raw: raw, Date: at})
+}
+
+// matches applies the after:/before: (epoch seconds) terms of a search.
+func matches(m Message, q string) bool {
+	at := m.Date
+	if at.IsZero() {
+		at = time.Now()
+	}
+	for _, term := range strings.Fields(q) {
+		k, v, ok := strings.Cut(term, ":")
+		n, err := strconv.ParseInt(v, 10, 64)
+		if !ok || err != nil {
+			continue
+		}
+		switch k {
+		case "after":
+			if !at.After(time.Unix(n, 0)) {
+				return false
+			}
+		case "before":
+			if !at.Before(time.Unix(n, 0)) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func writeJSON(w http.ResponseWriter, v any) {
@@ -146,9 +183,13 @@ func (g *Google) list(w http.ResponseWriter, r *http.Request) {
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	q := r.URL.Query().Get("q")
+	g.Queries = append(g.Queries, q)
 	var out []any
 	for i := len(g.Messages) - 1; i >= 0; i-- {
-		out = append(out, map[string]string{"id": g.Messages[i].ID})
+		if matches(g.Messages[i], q) {
+			out = append(out, map[string]string{"id": g.Messages[i].ID})
+		}
 	}
 	writeJSON(w, map[string]any{"messages": out})
 }

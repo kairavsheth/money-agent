@@ -59,6 +59,7 @@ class HeartbeatWorker @AssistedInject constructor(
     @Assisted context: Context,
     @Assisted params: WorkerParameters,
     private val engine: SyncEngine,
+    private val settings: money.agent.app.data.Settings,
 ) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
         val api = engine.api() ?: return Result.success()
@@ -72,6 +73,8 @@ class HeartbeatWorker @AssistedInject constructor(
             )
             // A heartbeat is also a chance to flush anything the immediate path missed.
             engine.sync()
+            // ...and to pick up a backfill another phone of the household started.
+            BackfillProgress.check(applicationContext, api, settings)
             Result.success()
         } catch (e: ApiException) {
             if (e.retryable) Result.retry() else Result.failure()

@@ -111,6 +111,7 @@ All requests are HTTPS to the Cloud Run service. Every phone request is signed w
 | `POST/GET/DELETE /splitwise/link` | The member links (consent URL), checks or unlinks their own Splitwise through Composio |
 | `GET /gmail/mailboxes`, `POST /gmail/link`, `PUT/DELETE /gmail/mailboxes/{id}` | The household's mailboxes: link (Google sign-in URL), relabel, set whose mail it is or share it, edit aliases, remove |
 | `GET/PUT /email/senders`, `DELETE /email/senders/{id}` | Senders the household always or never wants read |
+| `GET/POST /backfill`, `POST /backfill/{id}/device` | Read every source (mailboxes, Splitwise, each phone's SMS inbox) back to a date a member picks, with per-source progress (docs/api.md) |
 
 ## Module contracts
 
