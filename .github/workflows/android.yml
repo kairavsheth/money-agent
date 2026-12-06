@@ -66,9 +66,12 @@ jobs:
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          # Secrets set from PowerShell can carry a trailing CRLF.
+          # Secrets set from PowerShell can carry a BOM, a trailing CRLF or spaces.
           for v in ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
-            export "$v=$(printf '%s' "${!v}" | tr -d '\r\n')"
+            raw="${!v}"
+            clean="$(printf '%s' "$raw" | sed 's/^\xEF\xBB\xBF//' | tr -d ' \r\n\t')"
+            echo "$v: ${#raw} chars as stored, ${#clean} after cleanup"
+            export "$v=$clean"
           done
           ./gradlew --no-daemon :app:assembleDebug :app:assembleRelease \
             -PversionCode="$VERSION_CODE" -PversionName="$VERSION_NAME"
@@ -109,7 +112,7 @@ jobs:
             exit 1
           fi
           for v in AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY R2_ACCOUNT_ID; do
-            export "$v=$(printf '%s' "${!v}" | tr -d '\r\n ')"
+            export "$v=$(printf '%s' "${!v}" | sed 's/^\xEF\xBB\xBF//' | tr -d ' \r\n\t')"
           done
           apk="money-agent-$VERSION_NAME-release.apk"
           key="app/$apk"
