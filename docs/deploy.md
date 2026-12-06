@@ -225,9 +225,34 @@ Plain environment variables of the backend:
 local runs and tests only.
 
 `--allow-unauthenticated` is deliberate: Cloud Run's IAM can't check phone signatures, so the service
-does it itself. Every route except `/health`, `/healthz` and `/devices/register` (which needs a
-one-time code) rejects unsigned requests, and `/tick` accepts only an OIDC token from the scheduler's
+does it itself. Every route except `/health`, `/healthz`, the static public pages (`/`, `/privacy`, `/terms`) and
+`/devices/register` (which needs a one-time code) rejects unsigned requests, and `/tick` accepts only an OIDC token from the scheduler's
 service account for the exact `TICK_AUDIENCE`.
+
+### 3f. Custom domain: money.nitinsheth.com
+
+The backend's public address is `https://money.nitinsheth.com` (DNS for nitinsheth.com is at
+Hostinger). The Gmail consent screen needs it, and it keeps `PUBLIC_URL`, `TICK_AUDIENCE` and the
+OAuth redirect stable if the service is ever recreated.
+
+1. Verify the domain: [Search Console](https://search.google.com/search-console) → add a *Domain*
+   property `nitinsheth.com` → add the `google-site-verification=...` TXT record it shows at
+   Hostinger (host `@`) → *Verify*. Use the same Google account that owns the GCP project.
+2. Cloud Run → **Domain mappings** (region asia-southeast1) → *Add mapping* → service `money-agent`
+   → `money.nitinsheth.com`. It shows the DNS record to add, normally a `CNAME` for host `money`
+   pointing at `ghs.googlehosted.com.` Add it at Hostinger. Google issues the certificate on its
+   own, usually within an hour of the record resolving.
+3. Point the backend and scheduler at the domain:
+
+   ```sh
+   D=https://money.nitinsheth.com
+   gcloud run services update money-agent --region $REGION --update-env-vars \
+     PUBLIC_URL=$D,TICK_AUDIENCE=$D/tick,GOOGLE_OAUTH_REDIRECT_URL=$D/gmail/callback
+   gcloud scheduler jobs update http money-tick --location $REGION --uri $D/tick \
+     --oidc-token-audience $D/tick
+   ```
+
+The CI deploy check still probes the `run.app` URL, which keeps working alongside the domain.
 
 ## 4. Scheduler
 
@@ -366,27 +391,21 @@ to 100 users over the project's lifetime. Gmail read-only is a *restricted* scop
 2. Console → **Google Auth Platform** → *Get started* (or **Branding** if it exists already): app
    name (e.g. "Money agent"), your support email, **Audience: External**, your contact email. Agree
    and create.
-3. **Data Access** → *Add or remove scopes* → filter for `gmail.readonly`, tick
+3. **Branding**: application home page `https://money.nitinsheth.com/`, privacy policy
+   `https://money.nitinsheth.com/privacy`, terms `https://money.nitinsheth.com/terms` (the backend
+   serves these three pages without sign-in), and authorized domain `nitinsheth.com`. Google won't
+   publish the app until these links are on a domain verified in Search Console, so do *Custom
+   domain* below first. A `run.app` URL can't be an authorized domain.
+4. **Data Access** → *Add or remove scopes* → filter for `gmail.readonly`, tick
    `https://www.googleapis.com/auth/gmail.readonly` → *Update* → *Save*. Add nothing else.
-4. **Audience** → *Publishing status* → **Publish app** → confirm "In production". Ignore the prompt
+5. **Audience** → *Publishing status* → **Publish app** → confirm "In production". Ignore the prompt
    to submit for verification. (Test users don't matter once published.)
-5. **Clients** → *Create client* → type **Web application**, name "money-agent backend". Under
-   *Authorized redirect URIs* add exactly `https://<service-url>/gmail/callback` (the Cloud Run URL,
-   the same value as `GOOGLE_OAUTH_REDIRECT_URL`). Create, then copy the client id and secret
-   (Google shows the secret once; download the JSON if you like, but don't commit it).
-6. Store them and point the service at the callback:
-
-   ```sh
-   printf '%s' '<client id>'     | gcloud secrets create GOOGLE_OAUTH_CLIENT_ID --data-file=-
-   printf '%s' '<client secret>' | gcloud secrets create GOOGLE_OAUTH_CLIENT_SECRET --data-file=-
-   for s in GOOGLE_OAUTH_CLIENT_ID GOOGLE_OAUTH_CLIENT_SECRET; do
-     gcloud secrets add-iam-policy-binding $s --member serviceAccount:$RUN_SA --role roles/secretmanager.secretAccessor
-   done
-   gcloud run services update money-agent --region $REGION \
-     --update-secrets GOOGLE_OAUTH_CLIENT_ID=GOOGLE_OAUTH_CLIENT_ID:latest,GOOGLE_OAUTH_CLIENT_SECRET=GOOGLE_OAUTH_CLIENT_SECRET:latest \
-     --update-env-vars GOOGLE_OAUTH_REDIRECT_URL=$URL/gmail/callback
-   ```
-
+6. **Clients** → *Create client* → type **Web application**, name "money-agent backend". Under
+   *Authorized redirect URIs* add exactly `https://money.nitinsheth.com/gmail/callback` (the same
+   value as `GOOGLE_OAUTH_REDIRECT_URL`). Create, then copy the client id and secret (Google shows
+   the secret once; don't commit it). Add them to the `BACKEND_ENV` bundle as
+   `GOOGLE_OAUTH_CLIENT_ID=...` and `GOOGLE_OAUTH_CLIENT_SECRET=...` lines (new secret version,
+   then destroy the old one), and set `GOOGLE_OAUTH_REDIRECT_URL` on the service.
 7. Workspace mailboxes only: if the Workspace admin console restricts third-party apps (Security →
    Access and data control → API controls → App access control), mark this client id as *Trusted*.
    Personal Gmail accounts need nothing.
