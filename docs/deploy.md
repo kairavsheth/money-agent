@@ -1,12 +1,12 @@
 # Deploying
 
-Everything runs on free tiers: Cloud Run (asia-south1), Neon Postgres, Cloudflare R2 and one Cloud
+Everything runs on free tiers: Cloud Run (asia-southeast1, Singapore), Neon Postgres, Cloudflare R2 and one Cloud
 Scheduler job. You need accounts on Google Cloud (with a billing card, and a budget alert of about
 ₹100 a month), Neon and Cloudflare. No secret goes in the repository.
 
 ## 1. Neon
 
-1. Create a project in the region closest to Mumbai (asia-south1), Postgres 16 or 17.
+1. Create a project in AWS Singapore (aws-ap-southeast-1), next to Cloud Run.
 2. The default owner role (e.g. `neondb_owner`) runs migrations and the system jobs. Its **direct**
    (non-pooled) connection string becomes the `DATABASE_URL` secret: migrations hold a session
    advisory lock, which PgBouncer's transaction pooling can't keep on one server connection.
@@ -56,7 +56,7 @@ is no JSON key to store or rotate.
 ### 3a. Project, APIs, image repository
 
 ```sh
-PROJECT=<gcp-project>; REGION=asia-south1; REPO=kairavsheth/money-agent
+PROJECT=<gcp-project>; REGION=asia-southeast1; REPO=kairavsheth/money-agent
 PROJECT_NUMBER=$(gcloud projects describe $PROJECT --format 'value(projectNumber)')
 gcloud config set project $PROJECT
 
@@ -119,7 +119,7 @@ these are secret), add:
 | `GCP_PROJECT_ID` | the project id |
 | `GCP_WIF_PROVIDER` | printed above: `projects/<number>/locations/global/workloadIdentityPools/github/providers/github` |
 | `GCP_DEPLOY_SA` | printed above: `github-deploy@<project>.iam.gserviceaccount.com` |
-| `GCP_REGION` | optional, default `asia-south1` |
+| `GCP_REGION` | optional, default `asia-southeast1` |
 | `BACKEND_SERVICE`, `DOCLING_SERVICE` | optional, defaults `money-agent` and `docling` |
 
 No GitHub *secrets* are needed.
