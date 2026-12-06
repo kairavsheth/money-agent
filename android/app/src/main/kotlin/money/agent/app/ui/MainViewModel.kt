@@ -19,6 +19,7 @@ import money.agent.app.security.DeviceKey
 import money.agent.app.service.KeepAliveService
 import money.agent.app.sync.SyncEngine
 import money.agent.app.sync.SyncScheduler
+import money.agent.app.update.Updater
 import money.agent.core.QuietHours
 import money.agent.core.api.Answer
 import money.agent.core.api.Balances
@@ -79,6 +80,7 @@ class MainViewModel @Inject constructor(
     captures: CaptureDao,
     answers: AnswerDao,
     private val engine: SyncEngine,
+    val updater: Updater,
 ) : AndroidViewModel(app) {
     val recent = captures.recent(50).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     val pendingEvents = captures.pendingCount().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
@@ -107,6 +109,16 @@ class MainViewModel @Inject constructor(
         KeepAliveService.start(app)
         engine.refreshTemplates()
         "Registered as device ${res.deviceId}"
+    }
+
+    fun checkForUpdate() {
+        val url = settings.registration.value?.serverUrl ?: return
+        viewModelScope.launch { updater.check(url) }
+    }
+
+    fun installUpdate(release: Updater.Release) {
+        val url = settings.registration.value?.serverUrl ?: return
+        viewModelScope.launch { updater.downloadAndInstall(url, release) }
     }
 
     fun syncNow() = work {

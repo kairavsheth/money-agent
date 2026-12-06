@@ -81,6 +81,7 @@ To add a template: write the pattern (named groups `amount`, `last4`, `ref`, `pa
 | `RECEIVE_BOOT_COMPLETED` | Restart that service and the periodic sync after a reboot |
 | `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` | The Setup tab's "Fix" button for battery optimisation |
 | `RECORD_AUDIO` | Dictation, asked the first time the "Say it" button is held |
+| `REQUEST_INSTALL_PACKAGES` | Installing its own updates (the user confirms each one) |
 
 Backups and device transfer are disabled: the database key lives in this phone's Keystore.
 
@@ -105,12 +106,38 @@ Backups and device transfer are disabled: the database key lives in this phone's
 
 ## Install and set up
 
-1. Download `money-agent-apk` from the latest green `android` workflow run and install the release APK.
+1. On the phone, open `https://money.nitinsheth.com/app` and download the app (or take
+   `money-agent-<version>-release.apk` from a green `android` workflow run). Allow the browser to
+   install apps when Android asks.
 2. Android 13+: App info, ⋮, "Allow restricted settings", then grant SMS and notification access.
 3. Exempt the app from battery optimisation; on Xiaomi, Oppo, Vivo, Realme and similar, turn on autostart.
 4. Get an invite code (`moneyctl invite -household 1 -name NAME`, or `-member ID` for another phone of
    an existing member) and register with the server's https address.
 5. Register each account the alerts name (`POST /accounts`) so answers can post; until then they wait.
+
+## Releases and updates
+
+The app is sideloaded (Play won't allow `RECEIVE_SMS`), so it updates itself:
+
+- **Signing.** Release builds are signed with the household key from the repo secrets
+  `ANDROID_KEYSTORE_B64` (base64 of the PKCS12 keystore), `ANDROID_KEYSTORE_PASSWORD`,
+  `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`. The keystore and its passwords are kept off the repo
+  (Kairav's keys folder). Losing the key means every phone must uninstall once to move to a new one.
+  Without the secrets (local builds) release falls back to the debug key.
+- **Versions.** CI sets the version code to minutes since 2025-01-01, so every CI build installs over
+  any older one. The version name is the tag on releases, else `0.0.<code>-<sha>`.
+- **Artifacts.** Each `android` run uploads `money-agent-<version>-release.apk` and `...-debug.apk` as
+  two separate unzipped artifacts. Debug builds use the runner's debug key and don't install over release ones.
+- **Publishing.** From main: `git tag app-v0.3.0 && git push origin app-v0.3.0`. `android-release.yml`
+  builds it and uploads `app/money-agent-<version>-release.apk` and `app/latest.json` to R2 (secrets
+  `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`; bucket `money-agent`). It refuses to
+  publish without the signing key.
+- **Serving.** The backend reads them from its own R2 bucket: `GET /app/latest.json` (version code,
+  name, SHA-256, size), `GET /app/download` (redirect to a 30-minute signed R2 link), `GET /app` (a
+  download page for new phones). All public; the APK holds no secrets.
+- **On the phone.** Release builds check `/app/latest.json` when the app comes to the front. A newer
+  version code shows an "Update available" bar; tapping it downloads the APK, checks its SHA-256 and
+  hands it to Android's installer. The first time, Android asks to allow installs from this app.
 
 ## End-to-end test
 
