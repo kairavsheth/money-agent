@@ -51,7 +51,10 @@ jobs:
             echo "::warning::ANDROID_KEYSTORE_B64 is not set: the release APK is signed with the runner's debug key and won't install over earlier releases."
             exit 0
           fi
-          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
+          # Tolerate how Windows tools write base64: CRLFs, a BOM, certutil's BEGIN/END lines.
+          printf '%s' "$KEYSTORE_B64" | sed 's/^\xEF\xBB\xBF//' | grep -v -- '-----' | tr -d ' \r\n\t' \
+            | base64 -d > "$RUNNER_TEMP/release.jks"
+          echo "keystore: $(stat -c %s "$RUNNER_TEMP/release.jks") bytes"
           echo "ANDROID_KEYSTORE_FILE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
       - name: core tests
         run: ./gradlew --no-daemon :core:test
@@ -63,6 +66,13 @@ jobs:
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
+          # Secrets set from PowerShell can carry a BOM, a trailing CRLF or spaces.
+          for v in ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+            raw="${!v}"
+            clean="$(printf '%s' "$raw" | sed 's/^\xEF\xBB\xBF//' | tr -d ' \r\n\t')"
+            echo "$v: ${#raw} chars as stored, ${#clean} after cleanup"
+            export "$v=$clean"
+          done
           ./gradlew --no-daemon :app:assembleDebug :app:assembleRelease \
             -PversionCode="$VERSION_CODE" -PversionName="$VERSION_NAME"
           mkdir -p ../dist
@@ -101,6 +111,9 @@ jobs:
             echo "::error::Not publishing: this release isn't signed with the household key."
             exit 1
           fi
+          for v in AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY R2_ACCOUNT_ID; do
+            export "$v=$(printf '%s' "${!v}" | sed 's/^\xEF\xBB\xBF//' | tr -d ' \r\n\t')"
+          done
           apk="money-agent-$VERSION_NAME-release.apk"
           key="app/$apk"
           endpoint="https://$R2_ACCOUNT_ID.r2.cloudflarestorage.com"
