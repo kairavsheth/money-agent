@@ -126,9 +126,17 @@ No GitHub *secrets* are needed.
 
 ### 3d. Secrets
 
-One Secret Manager secret per value. Generate `BACKUP_KEY` and `SECRETS_KEY` with
-`openssl rand -base64 32` each. Keep offline copies of both: backups can't be read without the first,
-nor members' statement-password details and the linked mailboxes' Google tokens without the second.
+All secret values live in **one** Secret Manager secret, `BACKEND_ENV`, as `KEY=value` lines.
+Secret Manager's free tier covers six active secret versions; one secret per key would need
+sixteen. Cloud Run maps `BACKEND_ENV` to an env var and the server splits it into ordinary
+environment variables at startup (`config.LoadBundle`). A variable that is set on its own wins over
+the bundle, so a single key can still be mapped separately if ever needed.
+
+Generate `BACKUP_KEY` and `SECRETS_KEY` with `openssl rand -base64 32` each. Keep offline copies of
+both: backups can't be read without the first, nor members' statement-password details and the
+linked mailboxes' Google tokens without the second.
+
+Keys in the bundle:
 
 | Secret | What it is | Needed |
 | --- | --- | --- |
@@ -144,21 +152,25 @@ nor members' statement-password details and the linked mailboxes' Google tokens 
 | `WORKERS_AI_TOKEN` | Cloudflare API token with Workers AI read | for Qwen, embeddings, Whisper |
 
 ```sh
-# Drop the ones you don't use (e.g. the BEDROCK_ pair, or swap it for BEDROCK_API_KEY).
-SECRETS="DATABASE_URL APP_DATABASE_URL R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY BACKUP_KEY SECRETS_KEY \
-GOOGLE_OAUTH_CLIENT_ID GOOGLE_OAUTH_CLIENT_SECRET COMPOSIO_API_KEY COMPOSIO_SPLITWISE_AUTH_CONFIG_ID ANTHROPIC_API_KEY \
-BEDROCK_ACCESS_KEY_ID BEDROCK_SECRET_ACCESS_KEY WORKERS_AI_TOKEN"
-
-for s in $SECRETS; do
-  read -rsp "$s: " v; echo
-  printf '%s' "$v" | gcloud secrets create $s --data-file=-
-  gcloud secrets add-iam-policy-binding $s --member serviceAccount:$RUN_SA --role roles/secretmanager.secretAccessor
-done
-SET_SECRETS=$(for s in $SECRETS; do printf '%s=%s:latest,' $s $s; done); SET_SECRETS=${SET_SECRETS%,}
+# Write the KEY=value lines to a file outside the repo (drop the ones you don't use, e.g. the
+# BEDROCK_ pair, or swap it for BEDROCK_API_KEY), then:
+gcloud secrets create BACKEND_ENV --data-file=backend.env
+gcloud secrets add-iam-policy-binding BACKEND_ENV --member serviceAccount:$RUN_SA \
+  --role roles/secretmanager.secretAccessor
+shred -u backend.env
+SET_SECRETS=BACKEND_ENV=BACKEND_ENV:latest
 ```
 
-To change a value later: `printf '%s' NEW | gcloud secrets versions add NAME --data-file=-`, then
-`gcloud run services update money-agent --region $REGION` (or the next deploy) picks up `:latest`.
+To change a value, add a whole new version and destroy the old one, so only one version is ever
+active (the free tier counts active versions):
+
+```sh
+gcloud secrets versions access latest --secret BACKEND_ENV > backend.env   # edit it, then
+OLD=$(gcloud secrets versions list BACKEND_ENV --filter state=enabled --format 'value(name)' --limit 1)
+gcloud secrets versions add BACKEND_ENV --data-file=backend.env && shred -u backend.env
+gcloud run services update money-agent --region $REGION   # new instances read :latest
+gcloud secrets versions destroy $OLD --secret BACKEND_ENV
+```
 
 ### 3e. Create the two services (once)
 
@@ -483,7 +495,7 @@ Unlinking deletes the account at Composio; everything already synced stays in th
 ### Splitwise Pro (direct API)
 
 With a Pro account you can skip Composio: register an app at https://secure.splitwise.com/apps,
-store its API key as a secret (e.g. `SPLITWISE_TOKEN_KAIRAV`, added to `--set-secrets`) and link with
+store its API key as a secret (e.g. a `SPLITWISE_TOKEN_KAIRAV` line in `BACKEND_ENV`) and link with
 `moneyctl link-splitwise -member 1 -token-env SPLITWISE_TOKEN_KAIRAV`.
 
 *Legacy:* connections linked earlier with a hand-made MCP gateway URL + key
