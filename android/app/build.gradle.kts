@@ -21,11 +21,26 @@ android {
         buildConfigField("String", "DEFAULT_SERVER", "\"\"")
     }
 
+    // Release signing key, from the environment (CI decodes it from GitHub secrets). The same key
+    // must sign every release, or installed copies can't be updated in place. Without it, release
+    // builds fall back to the debug key so local builds still work.
+    val releaseKeystore = System.getenv("ANDROID_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
+    signingConfigs {
+        if (releaseKeystore != null) {
+            create("release") {
+                storeFile = file(releaseKeystore)
+                storeType = "PKCS12"
+                storePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("ANDROID_KEY_ALIAS")
+                keyPassword = System.getenv("ANDROID_KEY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
-            // Sideloaded only: CI signs release builds with the debug key unless a keystore is configured.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName(if (releaseKeystore != null) "release" else "debug")
         }
     }
 

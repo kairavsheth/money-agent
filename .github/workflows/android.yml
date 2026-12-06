@@ -7,7 +7,7 @@ on:
     paths: [android/**, .github/workflows/android.yml]
 
 # Runs the pure-logic tests (redactor, templates and fixtures, signing, dedupe) and builds the
-# sideloadable APK. The APK is uploaded as a workflow artifact.
+# sideloadable APKs. Release and debug are uploaded as separate, unzipped artifacts.
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -27,8 +27,31 @@ jobs:
         run: ./gradlew --no-daemon :core:test
       - name: app unit tests and lint
         run: ./gradlew --no-daemon :app:testDebugUnitTest :app:lintDebug
+      # Release builds are signed with the stable key from GitHub secrets. Pull requests from forks
+      # get no secrets, so there the release APK falls back to the debug key.
+      - name: decode release keystore
+        env:
+          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_B64" ]; then
+            echo "$ANDROID_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+          else
+            echo "::warning::ANDROID_KEYSTORE_B64 is not set; release APK is signed with the debug key"
+          fi
       - name: assemble
-        run: ./gradlew --no-daemon :app:assembleDebug :app:assembleRelease
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          ./gradlew --no-daemon :app:assembleDebug :app:assembleRelease
+          mkdir -p dist
+          cp app/build/outputs/apk/debug/app-debug.apk dist/money-agent-debug.apk
+          cp app/build/outputs/apk/release/app-release.apk dist/money-agent-release.apk
+      - name: remove release keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release.jks"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -37,7 +60,12 @@ jobs:
             android/core/build/reports/
             android/app/build/reports/
           if-no-files-found: ignore
-      - uses: actions/upload-artifact@v4
+      # One artifact per APK, uploaded unzipped, so each downloads as a ready-to-install file.
+      - uses: actions/upload-artifact@v7
         with:
-          name: money-agent-apk
-          path: android/app/build/outputs/apk/**/*.apk
+          path: android/dist/money-agent-release.apk
+          archive: false
+      - uses: actions/upload-artifact@v7
+        with:
+          path: android/dist/money-agent-debug.apk
+          archive: false
