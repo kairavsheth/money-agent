@@ -1,14 +1,15 @@
 # Deploying
 
-Everything runs on free tiers: Cloud Run (asia-south1), Neon Postgres, Cloudflare R2 and one Cloud
+Everything runs on free tiers: Cloud Run (asia-southeast1, Singapore), Neon Postgres, Cloudflare R2 and one Cloud
 Scheduler job. You need accounts on Google Cloud (with a billing card, and a budget alert of about
 ₹100 a month), Neon and Cloudflare. No secret goes in the repository.
 
 ## 1. Neon
 
-1. Create a project in the region closest to Mumbai (asia-south1), Postgres 16 or 17.
-2. The default owner role (e.g. `neondb_owner`) runs migrations and the system jobs. Its pooled
-   connection string becomes the `DATABASE_URL` secret.
+1. Create a project in AWS Singapore (aws-ap-southeast-1), next to Cloud Run.
+2. The default owner role (e.g. `neondb_owner`) runs migrations and the system jobs. Its **direct**
+   (non-pooled) connection string becomes the `DATABASE_URL` secret: migrations hold a session
+   advisory lock, which PgBouncer's transaction pooling can't keep on one server connection.
 3. Apply the schema once, from your machine:
 
    ```sh
@@ -23,7 +24,9 @@ Scheduler job. You need accounts on Google Cloud (with a billing card, and a bud
    CREATE ROLE money_app_login LOGIN PASSWORD '<generate one>' IN ROLE money_app;
    ```
 
-   Its connection string becomes the `APP_DATABASE_URL` secret.
+   Its pooled connection string (host with `-pooler`) becomes the `APP_DATABASE_URL` secret. Member
+   requests set their RLS settings with `set_config(..., true)` inside a transaction, which is safe
+   under transaction pooling.
 5. Set an alert on compute-hour use at 70% of the monthly allowance. Nothing in the service polls
    the database or holds connections open, so the compute can sleep between requests.
 
@@ -53,7 +56,7 @@ is no JSON key to store or rotate.
 ### 3a. Project, APIs, image repository
 
 ```sh
-PROJECT=<gcp-project>; REGION=asia-south1; REPO=kairavsheth/money-agent
+PROJECT=<gcp-project>; REGION=asia-southeast1; REPO=kairavsheth/money-agent
 PROJECT_NUMBER=$(gcloud projects describe $PROJECT --format 'value(projectNumber)')
 gcloud config set project $PROJECT
 
@@ -116,21 +119,29 @@ these are secret), add:
 | `GCP_PROJECT_ID` | the project id |
 | `GCP_WIF_PROVIDER` | printed above: `projects/<number>/locations/global/workloadIdentityPools/github/providers/github` |
 | `GCP_DEPLOY_SA` | printed above: `github-deploy@<project>.iam.gserviceaccount.com` |
-| `GCP_REGION` | optional, default `asia-south1` |
+| `GCP_REGION` | optional, default `asia-southeast1` |
 | `BACKEND_SERVICE`, `DOCLING_SERVICE` | optional, defaults `money-agent` and `docling` |
 
 No GitHub *secrets* are needed.
 
 ### 3d. Secrets
 
-One Secret Manager secret per value. Generate `BACKUP_KEY` and `SECRETS_KEY` with
-`openssl rand -base64 32` each. Keep offline copies of both: backups can't be read without the first,
-nor members' statement-password details and the linked mailboxes' Google tokens without the second.
+All secret values live in **one** Secret Manager secret, `BACKEND_ENV`, as `KEY=value` lines.
+Secret Manager's free tier covers six active secret versions; one secret per key would need
+sixteen. Cloud Run maps `BACKEND_ENV` to an env var and the server splits it into ordinary
+environment variables at startup (`config.LoadBundle`). A variable that is set on its own wins over
+the bundle, so a single key can still be mapped separately if ever needed.
+
+Generate `BACKUP_KEY` and `SECRETS_KEY` with `openssl rand -base64 32` each. Keep offline copies of
+both: backups can't be read without the first, nor members' statement-password details and the
+linked mailboxes' Google tokens without the second.
+
+Keys in the bundle:
 
 | Secret | What it is | Needed |
 | --- | --- | --- |
-| `DATABASE_URL` | Neon owner role, pooled URL (migrations, system jobs) | yes |
-| `APP_DATABASE_URL` | Neon `money_app_login` URL (member requests, under row-level security) | yes |
+| `DATABASE_URL` | Neon owner role, direct (non-pooled) URL (migrations, system jobs) | yes |
+| `APP_DATABASE_URL` | Neon `money_app_login` pooled URL (member requests, under row-level security) | yes |
 | `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` | R2 token scoped to the bucket | yes |
 | `BACKUP_KEY` | encrypts the nightly `pg_dump` | yes |
 | `SECRETS_KEY` | seals members' DOB/PAN/mobile for statement passwords, and linked mailboxes' Google refresh tokens | yes (without it no mailbox can be linked, and locked PDFs open only with a typed password) |
@@ -141,21 +152,25 @@ nor members' statement-password details and the linked mailboxes' Google tokens 
 | `WORKERS_AI_TOKEN` | Cloudflare API token with Workers AI read | for Qwen, embeddings, Whisper |
 
 ```sh
-# Drop the ones you don't use (e.g. the BEDROCK_ pair, or swap it for BEDROCK_API_KEY).
-SECRETS="DATABASE_URL APP_DATABASE_URL R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY BACKUP_KEY SECRETS_KEY \
-GOOGLE_OAUTH_CLIENT_ID GOOGLE_OAUTH_CLIENT_SECRET COMPOSIO_API_KEY COMPOSIO_SPLITWISE_AUTH_CONFIG_ID ANTHROPIC_API_KEY \
-BEDROCK_ACCESS_KEY_ID BEDROCK_SECRET_ACCESS_KEY WORKERS_AI_TOKEN"
-
-for s in $SECRETS; do
-  read -rsp "$s: " v; echo
-  printf '%s' "$v" | gcloud secrets create $s --data-file=-
-  gcloud secrets add-iam-policy-binding $s --member serviceAccount:$RUN_SA --role roles/secretmanager.secretAccessor
-done
-SET_SECRETS=$(for s in $SECRETS; do printf '%s=%s:latest,' $s $s; done); SET_SECRETS=${SET_SECRETS%,}
+# Write the KEY=value lines to a file outside the repo (drop the ones you don't use, e.g. the
+# BEDROCK_ pair, or swap it for BEDROCK_API_KEY), then:
+gcloud secrets create BACKEND_ENV --data-file=backend.env
+gcloud secrets add-iam-policy-binding BACKEND_ENV --member serviceAccount:$RUN_SA \
+  --role roles/secretmanager.secretAccessor
+shred -u backend.env
+SET_SECRETS=BACKEND_ENV=BACKEND_ENV:latest
 ```
 
-To change a value later: `printf '%s' NEW | gcloud secrets versions add NAME --data-file=-`, then
-`gcloud run services update money-agent --region $REGION` (or the next deploy) picks up `:latest`.
+To change a value, add a whole new version and destroy the old one, so only one version is ever
+active (the free tier counts active versions):
+
+```sh
+gcloud secrets versions access latest --secret BACKEND_ENV > backend.env   # edit it, then
+OLD=$(gcloud secrets versions list BACKEND_ENV --filter state=enabled --format 'value(name)' --limit 1)
+gcloud secrets versions add BACKEND_ENV --data-file=backend.env && shred -u backend.env
+gcloud run services update money-agent --region $REGION   # new instances read :latest
+gcloud secrets versions destroy $OLD --secret BACKEND_ENV
+```
 
 ### 3e. Create the two services (once)
 
@@ -210,9 +225,34 @@ Plain environment variables of the backend:
 local runs and tests only.
 
 `--allow-unauthenticated` is deliberate: Cloud Run's IAM can't check phone signatures, so the service
-does it itself. Every route except `/health`, `/healthz` and `/devices/register` (which needs a
-one-time code) rejects unsigned requests, and `/tick` accepts only an OIDC token from the scheduler's
+does it itself. Every route except `/health`, `/healthz`, the static public pages (`/`, `/privacy`, `/terms`) and
+`/devices/register` (which needs a one-time code) rejects unsigned requests, and `/tick` accepts only an OIDC token from the scheduler's
 service account for the exact `TICK_AUDIENCE`.
+
+### 3f. Custom domain: money.nitinsheth.com
+
+The backend's public address is `https://money.nitinsheth.com` (DNS for nitinsheth.com is at
+Hostinger). The Gmail consent screen needs it, and it keeps `PUBLIC_URL`, `TICK_AUDIENCE` and the
+OAuth redirect stable if the service is ever recreated.
+
+1. Verify the domain: [Search Console](https://search.google.com/search-console) → add a *Domain*
+   property `nitinsheth.com` → add the `google-site-verification=...` TXT record it shows at
+   Hostinger (host `@`) → *Verify*. Use the same Google account that owns the GCP project.
+2. Cloud Run → **Domain mappings** (region asia-southeast1) → *Add mapping* → service `money-agent`
+   → `money.nitinsheth.com`. It shows the DNS record to add, normally a `CNAME` for host `money`
+   pointing at `ghs.googlehosted.com.` Add it at Hostinger. Google issues the certificate on its
+   own, usually within an hour of the record resolving.
+3. Point the backend and scheduler at the domain:
+
+   ```sh
+   D=https://money.nitinsheth.com
+   gcloud run services update money-agent --region $REGION --update-env-vars \
+     PUBLIC_URL=$D,TICK_AUDIENCE=$D/tick,GOOGLE_OAUTH_REDIRECT_URL=$D/gmail/callback
+   gcloud scheduler jobs update http money-tick --location $REGION --uri $D/tick \
+     --oidc-token-audience $D/tick
+   ```
+
+The CI deploy check still probes the `run.app` URL, which keeps working alongside the domain.
 
 ## 4. Scheduler
 
@@ -351,27 +391,21 @@ to 100 users over the project's lifetime. Gmail read-only is a *restricted* scop
 2. Console → **Google Auth Platform** → *Get started* (or **Branding** if it exists already): app
    name (e.g. "Money agent"), your support email, **Audience: External**, your contact email. Agree
    and create.
-3. **Data Access** → *Add or remove scopes* → filter for `gmail.readonly`, tick
+3. **Branding**: application home page `https://money.nitinsheth.com/`, privacy policy
+   `https://money.nitinsheth.com/privacy`, terms `https://money.nitinsheth.com/terms` (the backend
+   serves these three pages without sign-in), and authorized domain `nitinsheth.com`. Google won't
+   publish the app until these links are on a domain verified in Search Console, so do *Custom
+   domain* below first. A `run.app` URL can't be an authorized domain.
+4. **Data Access** → *Add or remove scopes* → filter for `gmail.readonly`, tick
    `https://www.googleapis.com/auth/gmail.readonly` → *Update* → *Save*. Add nothing else.
-4. **Audience** → *Publishing status* → **Publish app** → confirm "In production". Ignore the prompt
+5. **Audience** → *Publishing status* → **Publish app** → confirm "In production". Ignore the prompt
    to submit for verification. (Test users don't matter once published.)
-5. **Clients** → *Create client* → type **Web application**, name "money-agent backend". Under
-   *Authorized redirect URIs* add exactly `https://<service-url>/gmail/callback` (the Cloud Run URL,
-   the same value as `GOOGLE_OAUTH_REDIRECT_URL`). Create, then copy the client id and secret
-   (Google shows the secret once; download the JSON if you like, but don't commit it).
-6. Store them and point the service at the callback:
-
-   ```sh
-   printf '%s' '<client id>'     | gcloud secrets create GOOGLE_OAUTH_CLIENT_ID --data-file=-
-   printf '%s' '<client secret>' | gcloud secrets create GOOGLE_OAUTH_CLIENT_SECRET --data-file=-
-   for s in GOOGLE_OAUTH_CLIENT_ID GOOGLE_OAUTH_CLIENT_SECRET; do
-     gcloud secrets add-iam-policy-binding $s --member serviceAccount:$RUN_SA --role roles/secretmanager.secretAccessor
-   done
-   gcloud run services update money-agent --region $REGION \
-     --update-secrets GOOGLE_OAUTH_CLIENT_ID=GOOGLE_OAUTH_CLIENT_ID:latest,GOOGLE_OAUTH_CLIENT_SECRET=GOOGLE_OAUTH_CLIENT_SECRET:latest \
-     --update-env-vars GOOGLE_OAUTH_REDIRECT_URL=$URL/gmail/callback
-   ```
-
+6. **Clients** → *Create client* → type **Web application**, name "money-agent backend". Under
+   *Authorized redirect URIs* add exactly `https://money.nitinsheth.com/gmail/callback` (the same
+   value as `GOOGLE_OAUTH_REDIRECT_URL`). Create, then copy the client id and secret (Google shows
+   the secret once; don't commit it). Add them to the `BACKEND_ENV` bundle as
+   `GOOGLE_OAUTH_CLIENT_ID=...` and `GOOGLE_OAUTH_CLIENT_SECRET=...` lines (new secret version,
+   then destroy the old one), and set `GOOGLE_OAUTH_REDIRECT_URL` on the service.
 7. Workspace mailboxes only: if the Workspace admin console restricts third-party apps (Security →
    Access and data control → API controls → App access control), mark this client id as *Trusted*.
    Personal Gmail accounts need nothing.
@@ -480,7 +514,7 @@ Unlinking deletes the account at Composio; everything already synced stays in th
 ### Splitwise Pro (direct API)
 
 With a Pro account you can skip Composio: register an app at https://secure.splitwise.com/apps,
-store its API key as a secret (e.g. `SPLITWISE_TOKEN_KAIRAV`, added to `--set-secrets`) and link with
+store its API key as a secret (e.g. a `SPLITWISE_TOKEN_KAIRAV` line in `BACKEND_ENV`) and link with
 `moneyctl link-splitwise -member 1 -token-env SPLITWISE_TOKEN_KAIRAV`.
 
 *Legacy:* connections linked earlier with a hand-made MCP gateway URL + key

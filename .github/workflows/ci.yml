@@ -51,7 +51,7 @@ jobs:
       group: deploy-backend
       cancel-in-progress: false
     env:
-      REGION: ${{ vars.GCP_REGION || 'asia-south1' }}
+      REGION: ${{ vars.GCP_REGION || 'asia-southeast1' }}
       SERVICE: ${{ vars.BACKEND_SERVICE || 'money-agent' }}
     steps:
       - uses: actions/checkout@v4

@@ -21,6 +21,12 @@ func main() {
 	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	if keys, err := config.LoadBundle(); err != nil {
+		log.Error("bundled env", "err", err)
+		os.Exit(1)
+	} else if len(keys) > 0 {
+		log.Info("bundled env loaded", "keys", keys)
+	}
 	env := config.FromEnv()
 	sys, app, err := env.Pools(ctx)
 	if err != nil {
