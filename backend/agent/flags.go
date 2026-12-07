@@ -169,6 +169,9 @@ const refundDays = 15
 // card's (the reply then goes to the model like words would).
 func (a *Agent) answerFlag(ctx context.Context, hh, member, itemID int64, title string, card flagCard, option string) (Answer, bool, error) {
 	f := *card.Flag
+	if strings.HasPrefix(f.Kind, "sub_") {
+		return a.answerSub(ctx, hh, member, itemID, card, option)
+	}
 	s := a.session(hh, member, 0)
 	if f.Kind == oblig.KindRefundWatch {
 		switch option {

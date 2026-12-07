@@ -103,6 +103,7 @@ func (s *Server) Handler() http.Handler {
 	s.gmailRoutes(mux)
 	s.investRoutes(mux)
 	s.obligationRoutes(mux)
+	s.subscriptionRoutes(mux)
 	s.contextRoutes(mux)
 	s.familyRoutes(mux)
 	s.allowanceRoutes(mux)

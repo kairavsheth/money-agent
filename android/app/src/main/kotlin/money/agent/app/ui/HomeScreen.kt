@@ -119,7 +119,7 @@ object HomeColors {
 
 /** Pages the menu opens over the home screen; null is home. */
 enum class Page(val title: String) {
-    ACCOUNTS("Accounts and cards"), PLANS("Plans, budgets and bills"), PEOPLE("People and Splitwise"), EMAIL("Email"), CAPTURED("Captured messages"), BACKFILL("Read past history"), SETUP("Settings")
+    ACCOUNTS("Accounts and cards"), PLANS("Plans, budgets and bills"), SUBSCRIPTIONS("Subscriptions and autopay"), PEOPLE("People and Splitwise"), EMAIL("Email"), CAPTURED("Captured messages"), BACKFILL("Read past history"), SETUP("Settings")
 }
 
 private enum class Sheet { SEARCH, HISTORY, PENDING }

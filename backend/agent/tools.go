@@ -153,7 +153,7 @@ var cardTool = router.Tool{Name: "post_card", Description: "Put a card on the me
   "options": {"type": "array", "maxItems": 4, "items": {"type": "string", "minLength": 1, "maxLength": 30}}}}`)}
 
 func (s *session) tools() []router.Tool {
-	out := append(append(append(append([]router.Tool{}, readTools...), recordTools...), writeTools...), allowTools...)
+	out := append(append(append(append([]router.Tool{}, readTools...), recordTools...), subTools...), append(append(writeTools, updateSubTool), allowTools...)...)
 	if s.cards {
 		out = append(out, cardTool)
 	}
@@ -272,6 +272,8 @@ func (s *session) run(ctx context.Context, c router.ToolCall) (string, error) {
 		out, err = s.tagContext(ctx, c.Input)
 	case "remember":
 		out, err = s.remember(ctx, c.Input)
+	case "update_subscription":
+		return s.result(s.updateSubscriptionCall(ctx, c.Input))
 	case "expect_refund":
 		out, err = s.expectRefundCall(ctx, c.Input)
 	case "post_card":

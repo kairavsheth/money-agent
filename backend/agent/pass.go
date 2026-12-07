@@ -226,7 +226,11 @@ func (a *Agent) Undo(ctx context.Context, hh, member, actionID int64) (Action, e
 			Cancel  *int64 `json:"cancel_obligation"`
 			// Withdraw: a money request the agent made for the member.
 			Withdraw *int64 `json:"withdraw_request"`
-			Untag    *struct {
+			Restore  *struct {
+				ObligationID int64         `json:"obligation_id"`
+				Before       oblig.SubInfo `json:"before"`
+			} `json:"restore_subscription"`
+			Untag *struct {
 				ContextID int64   `json:"context_id"`
 				EntryIDs  []int64 `json:"entry_ids"`
 				Before    []struct {
@@ -255,6 +259,10 @@ func (a *Agent) Undo(ctx context.Context, hh, member, actionID int64) (Action, e
 				return err
 			}
 			if _, err := allow.Cancel(ctx, tx, by, *u.Withdraw); err != nil {
+				return err
+			}
+		case u.Restore != nil:
+			if err := oblig.RestoreSubscription(ctx, tx, hh, u.Restore.ObligationID, u.Restore.Before); err != nil {
 				return err
 			}
 		case u.Forget != nil:

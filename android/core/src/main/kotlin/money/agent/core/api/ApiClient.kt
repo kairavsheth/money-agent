@@ -164,6 +164,12 @@ class ApiClient(
     /** Asks the agent; it answers from the household's records with its tools. */
     fun ask(req: AskRequest): AskAnswer = call("POST", "/ask", req, AskRequest.serializer(), AskAnswer.serializer())
 
+    /** Subscriptions and autopay mandates. */
+    fun subscriptions(): SubscriptionList = call("GET", "/subscriptions", null, null, SubscriptionList.serializer())
+
+    fun updateSubscription(id: Long, u: SubscriptionUpdate): SubscriptionUpdated =
+        call("PUT", "/subscriptions/$id", u, SubscriptionUpdate.serializer(), SubscriptionUpdated.serializer())
+
     /** The weekly two-minute review. */
     fun weekReview(): WeekReview = call("GET", "/review/week", null, null, WeekReview.serializer())
 

@@ -42,6 +42,9 @@ const (
 // merchant) updates that one instead (a later due date wins); the same message twice is one
 // obligation (dedupe by raw event or reference).
 func FromMessage(ctx context.Context, q db.Q, m Message) (int64, bool, error) {
+	if off, err := mandateOff(ctx, q, m); off || err != nil {
+		return 0, false, err // a mandate revoked or paused: marked on the mandate list
+	}
 	sig, ok := Detect(m.Text)
 	confirmedBy := int64(0) // the debit that shows money left, for a failure that doesn't say so
 	if !ok {
@@ -267,6 +270,24 @@ func merchantKey(counterparty, vpa string) string {
 // fromMandate opens a subscription for an e-mandate, AutoPay or standing instruction, expecting the
 // next charge on the date the message gives, else a period after it.
 func fromMandate(ctx context.Context, q db.Q, m Message, sig Signal, day time.Time, amount *int64) (int64, bool, error) {
+	id, isNew, err := mandateSubscription(ctx, q, m, sig, day, amount)
+	if err != nil {
+		return id, isNew, err
+	}
+	// Every mandate seen goes on the household's autopay list, with the subscription it pays.
+	member, raw := m.MemberID, m.RawEventID
+	var obl *int64
+	if id != 0 {
+		obl = &id
+	}
+	_, err = RecordMandate(ctx, q, Mandate{HouseholdID: m.HouseholdID, MemberID: &member, RegistryID: m.RegistryID,
+		Payee: sig.Counterparty, MerchantKey: merchantKey(sig.Counterparty, m.VPA), Kind: mandateKind(m.Text),
+		AmountPaise: amount, Recurrence: sig.Recurrence, Seen: m.ReceivedAt, Charged: mandateChargedRe.MatchString(m.Text),
+		ObligationID: obl, RawEventID: &raw})
+	return id, isNew, err
+}
+
+func mandateSubscription(ctx context.Context, q db.Q, m Message, sig Signal, day time.Time, amount *int64) (int64, bool, error) {
 	mk := merchantKey(sig.Counterparty, m.VPA)
 	mt := Matcher{Direction: "debit", RegistryID: m.RegistryID, CounterpartyWords: Words(sig.Counterparty), MerchantKey: mk,
 		AmountTolerancePct: subPricePct, Recurrence: sig.Recurrence}
