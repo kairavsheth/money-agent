@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/kairavsheth/money-agent/backend/db"
+	"github.com/kairavsheth/money-agent/backend/inbox"
 	"github.com/kairavsheth/money-agent/backend/match"
 	"github.com/kairavsheth/money-agent/backend/splitwise"
 )
@@ -42,8 +43,15 @@ const (
 // obligation (dedupe by raw event or reference).
 func FromMessage(ctx context.Context, q db.Q, m Message) (int64, bool, error) {
 	sig, ok := Detect(m.Text)
+	confirmedBy := int64(0) // the debit that shows money left, for a failure that doesn't say so
 	if !ok {
-		return 0, false, nil
+		if !failedOnly(m.Text) {
+			return 0, false, nil
+		}
+		sig = Signal{Kind: SignalFailed, Reference: refOf(m.Text), Counterparty: counterpartyOf(m.Text)}
+		if mm := amountRe.FindStringSubmatch(m.Text); mm != nil {
+			sig.AmountPaise, _ = parsePaise(mm[1])
+		}
 	}
 	if m.AmountPaise > 0 {
 		sig.AmountPaise = m.AmountPaise
@@ -53,6 +61,15 @@ func FromMessage(ctx context.Context, q db.Q, m Message) (int64, bool, error) {
 	}
 	if m.Reference != "" {
 		sig.Reference = strings.ToUpper(m.Reference)
+	}
+	if !ok {
+		// The message says the payment failed but not that money left: it did if the household
+		// already has the debit (same reference, or the same amount just before the failure).
+		id, err := debitBefore(ctx, q, m.HouseholdID, sig, m.ReceivedAt)
+		if err != nil || id == 0 {
+			return 0, false, err
+		}
+		confirmedBy = id
 	}
 	day := today(m.ReceivedAt)
 	var amount *int64
@@ -98,9 +115,108 @@ func FromMessage(ctx context.Context, q db.Q, m Message) (int64, bool, error) {
 		// A refund may come back to any account the member uses; the name says which credit it is.
 		mt.RegistryID = nil
 	}
-	return Open(ctx, q, Obligation{HouseholdID: m.HouseholdID, MemberID: &member, Kind: Refund, Title: title,
+	id, isNew, err := Open(ctx, q, Obligation{HouseholdID: m.HouseholdID, MemberID: &member, Kind: Refund, Title: title,
 		ExpectedPaise: amount, DueFrom: &day, DueBy: &due, Counterparty: sig.Counterparty, Matcher: mt.Map(),
 		OpenedBy: "system", SourceRawEvent: &raw, DedupeKey: key})
+	if err != nil || !isNew {
+		return id, isNew, err
+	}
+	if confirmedBy != 0 {
+		// The failure notice backs the debit it is about (it shows on the payment's sources).
+		if _, err := q.Exec(ctx, `INSERT INTO proposal_evidence (proposal_id, raw_event_id, household_id, kind)
+			VALUES ($1, $2, $3, 'refund_notice') ON CONFLICT DO NOTHING`, confirmedBy, raw, m.HouseholdID); err != nil {
+			return id, isNew, err
+		}
+	}
+	if sig.Kind == SignalFailed {
+		err = refundWatchCard(ctx, q, m.HouseholdID, member, id, sig, amount, due)
+	}
+	return id, isNew, err
+}
+
+// KindRefundWatch is the flag kind on the card a failed payment opens (agent card payload "flag").
+const KindRefundWatch = "refund_watch"
+
+// refundWatchCard tells the member a failed payment took money and that the refund is being watched.
+// It is an agent question card (tap "It's back" or "OK", or answer in words), so the agent can
+// take a reply; Reply handles the flag's options without a model.
+func refundWatchCard(ctx context.Context, q db.Q, hh, member, obligID int64, sig Signal, amount *int64, due time.Time) error {
+	who := nameOr(sig.Counterparty, "the payee")
+	title := fmt.Sprintf("Payment to %s failed, but %s left", who, amountText(amount))
+	if amount == nil {
+		title = fmt.Sprintf("Payment to %s failed after money left", who)
+	}
+	body := fmt.Sprintf("I'm watching for it to come back by %s and will close this when the credit lands. "+
+		"If it doesn't, I'll draft a follow-up for you.", due.Format("2 Jan"))
+	key := fmt.Sprintf("refund_watch:%d", obligID)
+	_, err := inbox.Open(ctx, q, inbox.Item{HouseholdID: hh, MemberID: &member, Kind: "agent_question",
+		DedupeKey: fmt.Sprintf("agent:%d:%s", member, key), Title: title,
+		Payload: map[string]any{"body": body, "key": key, "options": []string{RefundBackOption, "OK"},
+			"flag": map[string]any{"kind": KindRefundWatch, "obligation_id": obligID}}})
+	return err
+}
+
+// RefundBackOption is the refund watch card's "the money is already back" answer.
+const RefundBackOption = "It's back already"
+
+// failedOnly: the text says a payment failed without saying money left, and doesn't give a reason
+// that means nothing could have (no balance, wrong PIN, limit).
+func failedOnly(text string) bool {
+	return failedRe.MatchString(text) && !moneyLeftRe.MatchString(text) && !nothingLeftRe.MatchString(text) &&
+		!mandateRe.MatchString(text) && !(doneRe.MatchString(text) && !strings.Contains(strings.ToLower(text), "will be"))
+}
+
+var nothingLeftRe = regexp.MustCompile(`(?i)\b(?:insufficient|low\s+balance|incorrect|wrong|invalid|exceed(?:s|ed)?|limit|expired|blocked|otp)\b`)
+
+func refOf(text string) string {
+	if m := refRe.FindStringSubmatch(text); m != nil {
+		return strings.ToUpper(m[1])
+	}
+	return ""
+}
+
+// debitBefore is the one debit the household recorded that a failure notice is about: the same
+// reference (from 3 days before), else the same amount in the 30 minutes before the notice with a
+// payee name that agrees (when both have one). 0 when none, or more than one, fits.
+func debitBefore(ctx context.Context, q db.Q, hh int64, sig Signal, at time.Time) (int64, error) {
+	if sig.Reference != "" {
+		var id int64
+		err := q.QueryRow(ctx, `SELECT id FROM txn_proposal WHERE household_id = $1 AND direction = 'debit'
+			AND status <> 'rejected' AND dedupe_key LIKE 'R|' || $2 || '|%' AND occurred_at BETWEEN $3 AND $4
+			ORDER BY id LIMIT 1`, hh, sig.Reference, at.Add(-72*time.Hour), at.Add(time.Hour)).Scan(&id)
+		if err == nil {
+			return id, nil
+		}
+		if !isNoRows(err) {
+			return 0, err
+		}
+	}
+	if sig.AmountPaise == 0 {
+		return 0, nil
+	}
+	rows, err := q.Query(ctx, `SELECT id, COALESCE(counterparty, '') FROM txn_proposal WHERE household_id = $1
+		AND direction = 'debit' AND status <> 'rejected' AND amount_paise = $2 AND occurred_at BETWEEN $3 AND $4
+		ORDER BY id LIMIT 3`, hh, sig.AmountPaise, at.Add(-30*time.Minute), at.Add(time.Minute))
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	var found []int64
+	for rows.Next() {
+		var id int64
+		var party string
+		if err := rows.Scan(&id, &party); err != nil {
+			return 0, err
+		}
+		if sig.Counterparty != "" && party != "" && match.TextScore(party, sig.Counterparty) == 0 {
+			continue
+		}
+		found = append(found, id)
+	}
+	if err := rows.Err(); err != nil || len(found) != 1 {
+		return 0, err
+	}
+	return found[0], nil
 }
 
 // existingRefund finds an open refund the signal is about: the same reference, else the same amount
