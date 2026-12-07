@@ -16,6 +16,8 @@ import (
 const (
 	workersAIDefaultBase      = "https://api.cloudflare.com/client/v4"
 	workersAIDefaultMaxTokens = 4096 // the API default is 256, too small for JSON from reasoning models
+	// workersAIReasoningMinTokens is the least a reasoning model is given, whatever the task asks.
+	workersAIReasoningMinTokens = 2048
 )
 
 // WorkersAI calls Cloudflare Workers AI through the REST run endpoint.
@@ -54,11 +56,21 @@ func (w *WorkersAI) Call(ctx context.Context, req Request) (Response, error) {
 		if maxTokens <= 0 {
 			maxTokens = workersAIDefaultMaxTokens
 		}
+		input := req.Input
+		if req.Model.Has(CapReasoning) {
+			// A reasoning model spends tokens thinking before it answers: a task's small budget (sized
+			// for the JSON alone) cut the answer off and every reading failed.
+			maxTokens = max(maxTokens, workersAIReasoningMinTokens)
+		}
+		if ep := strings.ToLower(req.Model.Endpoint); strings.Contains(ep, "qwen3") && !strings.Contains(ep, "embedding") {
+			// Qwen3 thinks by default; extraction needs no thinking, and /no_think turns it off.
+			input += "\n/no_think"
+		}
 		msgs := []map[string]string{}
 		if req.System != "" {
 			msgs = append(msgs, map[string]string{"role": "system", "content": req.System})
 		}
-		msgs = append(msgs, map[string]string{"role": "user", "content": req.Input})
+		msgs = append(msgs, map[string]string{"role": "user", "content": input})
 		body = map[string]any{
 			"messages":        msgs,
 			"max_tokens":      maxTokens,
@@ -256,14 +268,26 @@ func (w *WorkersAI) parseJSON(status int, result json.RawMessage, req Request) (
 }
 
 // extractJSONObject strips <think> blocks and code fences and returns the JSON object in s, or nil.
+// A model that wraps its object in a sentence ("Here is the result: {...}") is read too: the
+// outermost braces are tried when the whole text isn't an object.
 func extractJSONObject(s string) json.RawMessage {
 	s = strings.TrimSpace(thinkRe.ReplaceAllString(s, ""))
+	if i := strings.LastIndex(s, "</think>"); i >= 0 {
+		s = strings.TrimSpace(s[i+len("</think>"):]) // a close tag whose open tag the chat template wrote
+	}
 	if m := fenceRe.FindStringSubmatch(s); m != nil {
 		s = m[1]
 	}
 	s = strings.TrimSpace(s)
-	if !strings.HasPrefix(s, "{") || !json.Valid([]byte(s)) {
-		return nil
+	if strings.HasPrefix(s, "{") && json.Valid([]byte(s)) {
+		return json.RawMessage(s)
 	}
-	return json.RawMessage(s)
+	i, j := strings.Index(s, "{"), strings.LastIndex(s, "}")
+	if i < 0 || j <= i || strings.Contains(s[:i], "<think>") {
+		return nil // nothing, or an answer cut off while still thinking
+	}
+	if c := s[i : j+1]; json.Valid([]byte(c)) {
+		return json.RawMessage(c)
+	}
+	return nil
 }

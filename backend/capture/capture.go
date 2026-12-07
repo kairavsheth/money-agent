@@ -292,6 +292,13 @@ func Propose(ctx context.Context, q db.Q, c Caller, src Source, p Parsed, confid
 			return res, err
 		}
 	}
+	if suggested == nil && p.Direction == "debit" {
+		// A first payment to a well-known merchant (Swiggy, a petrol pump, an ice-cream parlour) comes
+		// with its category guessed; the member confirms it and is asked only for context.
+		if suggested, suggestedName, err = guessAccount(ctx, q, c.HouseholdID, p.Counterparty, p.VPA); err != nil {
+			return res, err
+		}
+	}
 	var refArg, cpArg, mkArg *string
 	if ref != "" {
 		refArg = &ref
