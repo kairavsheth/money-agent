@@ -190,6 +190,19 @@ class ApiClient(
 
     fun closeFloat(id: Long, c: CloseFloat): CashFloat = call("POST", "/floats/$id/close", c, CloseFloat.serializer(), CashFloat.serializer())
 
+    fun allowances(): Allowances = call("GET", "/allowances", null, null, Allowances.serializer())
+
+    fun createAllowance(a: NewAllowance): Allowance = call("POST", "/allowances", a, NewAllowance.serializer(), Allowance.serializer())
+
+    fun patchAllowance(id: Long, p: AllowancePatch): Allowance =
+        call("PATCH", "/allowances/$id", p, AllowancePatch.serializer(), Allowance.serializer())
+
+    fun moneyRequests(): MoneyRequests = call("GET", "/money-requests", null, null, MoneyRequests.serializer())
+
+    fun requestMoney(r: NewMoneyRequest): MoneyRequest = call("POST", "/money-requests", r, NewMoneyRequest.serializer(), MoneyRequest.serializer())
+
+    fun withdrawRequest(id: Long): MoneyRequest = call("POST", "/money-requests/$id/cancel", null, null, MoneyRequest.serializer())
+
     fun bills(): Bills = call("GET", "/bills", null, null, Bills.serializer())
 
     fun createBill(b: NewBill): Bill = call("POST", "/bills", b, NewBill.serializer(), Bill.serializer())

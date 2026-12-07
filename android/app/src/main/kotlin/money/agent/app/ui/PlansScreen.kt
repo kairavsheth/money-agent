@@ -48,16 +48,18 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.longOrNull
 import money.agent.core.Money
+import money.agent.core.api.Allowance
 import money.agent.core.api.Bill
 import money.agent.core.api.Booking
 import money.agent.core.api.CashFloat
 import money.agent.core.api.Deadline
 import money.agent.core.api.InboxItem
+import money.agent.core.api.MoneyRequest
 import money.agent.core.api.MoneyContext
 import money.agent.core.api.Obligation
 import java.time.LocalDate
 
-private enum class AddKind { BUDGET, EXPECTED, BILL, DEADLINE, CASH }
+private enum class AddKind { BUDGET, EXPECTED, BILL, DEADLINE, CASH, ALLOWANCE, REQUEST }
 
 /** Budgets (trips, events, weddings, projects, anything), reminders, money we're waiting for, bills, deadlines and cash handed over (P4). */
 @Composable
@@ -106,6 +108,14 @@ fun PlansScreen(vm: MainViewModel) {
         section("Cash handed over") { adding = AddKind.CASH }
         if (plans.loaded && plans.floats.isEmpty()) item { Empty("Cash given for the house shows here as it's spent.") }
         items(plans.floats, key = { "f${it.id}" }) { f -> FloatCard(vm, f) { closing = f } }
+
+        section("Pocket money") { adding = AddKind.ALLOWANCE }
+        if (plans.loaded && plans.allowances.isEmpty()) item { Empty("Pocket money paid every week or month, with an optional budget. The payer gets a card with a UPI link when it's due.") }
+        items(plans.allowances, key = { "a${it.id}" }) { a -> AllowanceCard(vm, a) }
+
+        section("Money requests", "Ask") { adding = AddKind.REQUEST }
+        if (plans.loaded && plans.requests.isEmpty()) item { Empty("Ask for money, like ₹2,000 for books. They approve and pay through their UPI app in one tap.") }
+        items(plans.requests, key = { "r${it.id}" }) { r -> RequestLine(vm, r) }
         item { Spacer(Modifier.size(80.dp)) }
     }
 
@@ -115,17 +125,21 @@ fun PlansScreen(vm: MainViewModel) {
         AddKind.BILL -> BillDialog({ adding = null }) { k, n, amt, day, words -> vm.addBill(k, n, amt, day, words); adding = null }
         AddKind.DEADLINE -> DeadlineDialog({ adding = null }) { k, t, due, rec, amt -> vm.addDeadline(k, t, due, rec, amt); adding = null }
         AddKind.CASH -> CashDialog(vm, { adding = null }) { who, amt -> vm.giveFloat(who, amt); adding = null }
+        AddKind.ALLOWANCE -> AllowanceDialog(vm, { adding = null }) { who, amt, period, day, budget, note ->
+            vm.addAllowance(who, amt, period, day, budget, note); adding = null
+        }
+        AddKind.REQUEST -> RequestDialog(vm, { adding = null }) { amt, purpose, who -> vm.askForMoney(amt, purpose, who); adding = null }
         null -> {}
     }
     closing?.let { f -> CloseCashDialog(f, { closing = null }) { action, note -> vm.closeFloat(f, action, note); closing = null } }
 }
 
-private fun LazyListScope.section(title: String, onAdd: () -> Unit) {
+private fun LazyListScope.section(title: String, add: String = "Add", onAdd: () -> Unit) {
     item {
         HorizontalDivider()
         Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-            TextButton(onClick = onAdd) { Text("Add") }
+            TextButton(onClick = onAdd) { Text(add) }
         }
     }
 }
@@ -299,6 +313,61 @@ private fun FloatCard(vm: MainViewModel, f: CashFloat, onClose: () -> Unit) {
     }
 }
 
+private val WEEKDAYS = listOf("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+
+@Composable
+private fun AllowanceCard(vm: MainViewModel, a: Allowance) {
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp)) {
+            val every = if (a.period == "weekly") "every ${WEEKDAYS.getOrElse(a.day - 1) { "week" }}" else "on the ${a.day}${ordinal(a.day)} of each month"
+            Text("${vm.memberName(a.payerMemberId)} → ${vm.memberName(a.memberId)} · ${Money.display(a.amountPaise)} $every", style = MaterialTheme.typography.titleSmall)
+            val state = when {
+                a.status == "paused" -> "Paused"
+                a.instalment == "paid" -> "Paid for this ${if (a.period == "weekly") "week" else "month"}"
+                a.instalment == "approved" -> "Due now: waiting for the payment"
+                a.instalment == "cancelled" -> "Skipped this time"
+                else -> "Next due ${a.periodStart}"
+            }
+            Text(state + (a.note?.let { " · $it" } ?: ""), style = MaterialTheme.typography.bodySmall)
+            a.budgetPaise?.let { b ->
+                Text(
+                    "Spent ${Money.display(a.spentPaise)} of ${Money.display(b)} budget until ${a.periodEnd}",
+                    color = if (a.spentPaise >= b) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+                )
+            }
+            if (vm.settings.members?.me != a.memberId) {
+                Row {
+                    if (a.status == "active") TextButton(onClick = { vm.setAllowanceStatus(a, "paused") }) { Text("Pause") }
+                    else TextButton(onClick = { vm.setAllowanceStatus(a, "active") }) { Text("Resume") }
+                    TextButton(onClick = { vm.setAllowanceStatus(a, "ended") }) { Text("Stop") }
+                }
+            }
+        }
+    }
+}
+
+private fun ordinal(n: Int) = if (n in 11..13) "th" else when (n % 10) { 1 -> "st"; 2 -> "nd"; 3 -> "rd"; else -> "th" }
+
+@Composable
+private fun RequestLine(vm: MainViewModel, r: MoneyRequest) {
+    val me = vm.settings.members?.me
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            val who = if (r.requesterMemberId == me) "You asked ${r.approver}" else "${r.requester} asked"
+            Text("${Money.display(r.amountPaise)} · ${r.purpose}", style = MaterialTheme.typography.bodyMedium)
+            val status = when (r.status) {
+                "pending" -> "waiting"
+                "approved" -> "approved by ${r.decidedBy ?: r.approver}, not paid yet"
+                "paid" -> "paid" + (if (r.paidHow == "cash") " in cash" else "")
+                "declined" -> "${r.decidedBy ?: r.approver} said no" + (r.answerNote?.let { ": “$it”" } ?: "")
+                else -> "withdrawn"
+            }
+            Text("$who · $status", style = MaterialTheme.typography.bodySmall)
+        }
+        if (r.status == "pending" && r.requesterMemberId == me) TextButton(onClick = { vm.withdrawRequest(r) }) { Text("Withdraw") }
+    }
+}
+
 // ---- Dialogs ----
 
 /** Kinds of budget, as the server names them. */
@@ -414,6 +483,56 @@ private fun CashDialog(vm: MainViewModel, onDismiss: () -> Unit, onSave: (Long, 
         if (others.isEmpty()) Text("No one else is in the household yet.")
         Chips(others, who.orEmpty()) { who = it }
         AmountField(amount, "Amount") { amount = it }
+    }
+}
+
+@Composable
+private fun AllowanceDialog(vm: MainViewModel, onDismiss: () -> Unit, onSave: (Long, String, String, Int, String, String) -> Unit) {
+    val members = remember { vm.settings.members }
+    val others = members?.members.orEmpty().filter { it.id != members?.me }.associate { it.id.toString() to it.displayName }
+    var who by remember { mutableStateOf(others.keys.firstOrNull()) }
+    var amount by remember { mutableStateOf("") }
+    var period by remember { mutableStateOf("monthly") }
+    var day by remember { mutableStateOf(1) }
+    var dayText by remember { mutableStateOf("1") }
+    var budget by remember { mutableStateOf("") }
+    var note by remember { mutableStateOf("") }
+    val dayOk = period == "weekly" || dayText.toIntOrNull() in 1..28
+    FormDialog("Pocket money you pay", onDismiss, ok = who != null && dayOk && Money.parseRupees(amount) != null && (budget.isBlank() || Money.parseRupees(budget) != null), onOk = {
+        if (period == "monthly") day = dayText.toInt()
+        who?.toLongOrNull()?.let { onSave(it, amount, period, day, budget, note) }
+    }) {
+        if (others.isEmpty()) Text("No one else is in the household yet.")
+        Chips(others, who.orEmpty()) { who = it }
+        AmountField(amount, "Amount") { amount = it }
+        Chips(mapOf("weekly" to "Every week", "monthly" to "Every month"), period) { period = it; day = 1; dayText = "1" }
+        if (period == "weekly") {
+            Chips(WEEKDAYS.withIndex().associate { (i, d) -> (i + 1).toString() to d }, day.toString()) { day = it.toInt() }
+        } else {
+            OutlinedTextField(dayText, { dayText = it.filter(Char::isDigit).take(2) },
+                label = { Text("Day of the month (1-28)") }, singleLine = true, isError = !dayOk,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth())
+        }
+        AmountField(budget, "Spending budget per period (optional)") { budget = it }
+        OutlinedTextField(note, { note = it.take(100) }, label = { Text("Note (optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+    }
+}
+
+@Composable
+private fun RequestDialog(vm: MainViewModel, onDismiss: () -> Unit, onSave: (String, String, Long?) -> Unit) {
+    val members = remember { vm.settings.members }
+    val others = members?.members.orEmpty().filter { it.id != members?.me }
+    val options = linkedMapOf("" to "Any admin") + others.associate { it.id.toString() to it.displayName }
+    var who by remember { mutableStateOf(if (others.count { it.role == "admin" } == 0) others.firstOrNull()?.id?.toString().orEmpty() else "") }
+    var amount by remember { mutableStateOf("") }
+    var purpose by remember { mutableStateOf("") }
+    FormDialog("Ask for money", onDismiss, ok = Money.parseRupees(amount) != null && purpose.isNotBlank(), onOk = {
+        onSave(amount, purpose, who.toLongOrNull())
+    }) {
+        Text("Who to ask")
+        Chips(options, who) { who = it }
+        AmountField(amount, "Amount") { amount = it }
+        OutlinedTextField(purpose, { purpose = it.take(100) }, label = { Text("What it's for, like books") }, singleLine = true, modifier = Modifier.fillMaxWidth())
     }
 }
 

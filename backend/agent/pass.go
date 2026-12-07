@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/kairavsheth/money-agent/backend/allow"
 	"github.com/kairavsheth/money-agent/backend/db"
 	"github.com/kairavsheth/money-agent/backend/oblig"
 	"github.com/kairavsheth/money-agent/backend/router"
@@ -223,7 +224,9 @@ func (a *Agent) Undo(ctx context.Context, hh, member, actionID int64) (Action, e
 			Dismiss *int64 `json:"dismiss_inbox"`
 			Forget  *int64 `json:"forget_note"`
 			Cancel  *int64 `json:"cancel_obligation"`
-			Untag   *struct {
+			// Withdraw: a money request the agent made for the member.
+			Withdraw *int64 `json:"withdraw_request"`
+			Untag    *struct {
 				ContextID int64   `json:"context_id"`
 				EntryIDs  []int64 `json:"entry_ids"`
 				Before    []struct {
@@ -244,6 +247,14 @@ func (a *Agent) Undo(ctx context.Context, hh, member, actionID int64) (Action, e
 			}
 		case u.Cancel != nil:
 			if err := oblig.Cancel(ctx, tx, hh, *u.Cancel); err != nil {
+				return err
+			}
+		case u.Withdraw != nil:
+			by, err := allow.Who(ctx, tx, hh, member)
+			if err != nil {
+				return err
+			}
+			if _, err := allow.Cancel(ctx, tx, by, *u.Withdraw); err != nil {
 				return err
 			}
 		case u.Forget != nil:

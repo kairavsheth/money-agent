@@ -112,3 +112,11 @@ func creditorVPA(ctx context.Context, q db.Q, hh, creditor int64) (string, error
 	}
 	return "", rows.Err()
 }
+
+// MemberVPA is the UPI ID to pay a member: one on an account they own (bank first), "" when none.
+func MemberVPA(ctx context.Context, q db.Q, hh, member int64) (string, error) {
+	if member == 0 {
+		return "", nil
+	}
+	return creditorVPA(ctx, q, hh, member)
+}

@@ -697,3 +697,27 @@ Not yet / unverified:
 
 Not yet: reward points from statement PDFs; a card not on file gets no bill until it is added (the notice
 is tied to it then).
+
+## F1 Allowances and money requests (built, synthetic messages only)
+
+- `backend/allow`, migrations 090 (`allowance`, `money_request`, row-level security: the member, the
+  payer or approver, and admins) and 091 (inbox kinds `money_request`, `money_request_answer`,
+  `allowance_due`, `allowance_budget`).
+- A member asks for money (amount, what for, whom: a named member or any admin). The approver's card is
+  "Approve & pay ₹X": the phone approves, then opens the UPI app with the requester's UPI ID (an account
+  they own), the amount and the purpose filled in. "Paid in cash", "Say no", and a reply box that reads
+  "ok but 1500" (approve ₹1,500), "no, …" (declines with the note) or "paid in cash" in code, no model.
+- Pocket money: weekly (a weekday) or monthly (day 1–28), from a start date. Each period's instalment is
+  an approved request with a pay card for the payer ("Skip this time" cancels it). Pausing or stopping
+  cancels an unpaid instalment. Only the payer or an admin sets one up or changes it.
+- Sources close it, never a tap: in the family job, the payer's debit of the same amount naming the
+  requester (first name or a UPI ID of theirs), or the requester's credit of the same amount, from the
+  day before it was asked (or the period start) to 14 days after. The requester hears approved, no, paid.
+- Optional budget: the member's own spending (spent by them, for themselves) in the period; a card at 80%
+  and at 100% (the payer hears at 100%).
+- Agent: `pocket_money` (read, row-level security) and `request_money` (context lane, undo withdraws).
+- App 0.7.0: Plans has Pocket money and Money requests sections (set up, pause, stop; ask, withdraw);
+  a `pay` action with a path approves before opening the UPI app.
+
+Not yet: the parent's debit for pocket money is filed like any other payment (no automatic "Allowance"
+category); push notifications for request cards wait on FCM.

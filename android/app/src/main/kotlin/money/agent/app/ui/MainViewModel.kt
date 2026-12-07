@@ -45,6 +45,8 @@ import money.agent.core.api.Proposal
 import money.agent.core.api.RegisterRequest
 import money.agent.core.api.Bill
 import money.agent.core.api.Booking
+import money.agent.core.api.Allowance
+import money.agent.core.api.AllowancePatch
 import money.agent.core.api.CashFloat
 import money.agent.core.api.CloseFloat
 import money.agent.core.api.Deadline
@@ -55,7 +57,10 @@ import money.agent.core.api.MoneyContext
 import money.agent.core.api.NewBill
 import money.agent.core.api.NewContext
 import money.agent.core.api.NewDeadline
+import money.agent.core.api.MoneyRequest
+import money.agent.core.api.NewAllowance
 import money.agent.core.api.NewFloat
+import money.agent.core.api.NewMoneyRequest
 import money.agent.core.api.NewObligation
 import money.agent.core.api.Obligation
 import money.agent.core.api.CardAction
@@ -314,6 +319,8 @@ class MainViewModel @Inject constructor(
         val bills: List<Bill> = emptyList(),
         val deadlines: List<Deadline> = emptyList(),
         val floats: List<CashFloat> = emptyList(),
+        val allowances: List<Allowance> = emptyList(),
+        val requests: List<MoneyRequest> = emptyList(),
         val inbox: List<InboxItem> = emptyList(),
         /** "contextId:entryId" answered on this screen, hidden until the server resolves the question. */
         val answered: Set<String> = emptySet(),
@@ -346,6 +353,8 @@ class MainViewModel @Inject constructor(
             bills = part("bills", old.bills) { api.bills().bills.filter { it.active } },
             deadlines = part("deadlines", old.deadlines) { api.deadlines().deadlines.filter { it.status == "active" } },
             floats = part("cash", old.floats) { api.floats().floats.filter { it.status == "open" } },
+            allowances = part("pocket money", old.allowances) { api.allowances().allowances.filter { it.status != "ended" } },
+            requests = part("money requests", old.requests) { api.moneyRequests().requests.take(20) },
             inbox = inbox,
             answered = old.answered.filter { key -> inbox.any { it.kind == "context_question" && key.startsWith("${ctxOf(it)}:") } }.toSet(),
             loaded = true,
@@ -457,6 +466,39 @@ class MainViewModel @Inject constructor(
         api.closeFloat(f.id, CloseFloat(action, note?.ifBlank { null }))
         refreshPlansInner()
         if (action == "return") "Returned" else "Written off"
+    }
+
+    /** Pocket money the phone's member pays [memberId] every week or month, with an optional budget. */
+    fun addAllowance(memberId: Long, amountRupees: String, period: String, day: Int, budgetRupees: String, note: String) = work {
+        val api = engine.api() ?: return@work "Register this phone first"
+        val amount = Money.parseRupees(amountRupees) ?: return@work "That isn't an amount"
+        val budget = budgetRupees.takeIf { it.isNotBlank() }?.let { Money.parseRupees(it) ?: return@work "The budget isn't an amount" }
+        val a = api.createAllowance(NewAllowance(memberId, amount, period, day, budget, note.trim().ifBlank { null }))
+        refreshPlansInner()
+        "Pocket money for ${a.member} set up"
+    }
+
+    fun setAllowanceStatus(a: Allowance, status: String) = work {
+        val api = engine.api() ?: return@work "Register this phone first"
+        api.patchAllowance(a.id, AllowancePatch(status))
+        refreshPlansInner()
+        when (status) { "paused" -> "Paused"; "ended" -> "Stopped"; else -> "Back on" }
+    }
+
+    /** "₹2,000 for books": the approver gets a card to approve and pay through their UPI app. */
+    fun askForMoney(amountRupees: String, purpose: String, approverId: Long?) = work {
+        val api = engine.api() ?: return@work "Register this phone first"
+        val amount = Money.parseRupees(amountRupees) ?: return@work "That isn't an amount"
+        val r = api.requestMoney(NewMoneyRequest(amount, purpose.trim(), approverId))
+        refreshPlansInner()
+        "Asked ${r.approver}"
+    }
+
+    fun withdrawRequest(r: MoneyRequest) = work {
+        val api = engine.api() ?: return@work "Register this phone first"
+        try { api.withdrawRequest(r.id) } catch (e: ApiException) { if (!e.conflict) throw e }
+        refreshPlansInner()
+        "Withdrawn"
     }
 
     fun memberName(id: Long): String {

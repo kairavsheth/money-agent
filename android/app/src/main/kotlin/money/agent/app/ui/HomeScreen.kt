@@ -168,7 +168,11 @@ fun HomeScreen(vm: MainViewModel, openPage: (Page) -> Unit, openTxn: (entryId: L
         when (a.type) {
             CardAction.CALL, CardAction.SNOOZE -> vm.runAction(card, a)
             CardAction.CHANGE -> a.proposalId?.let { context.startActivity(ChangeActivity.intent(context, null, it, card.title)) }
-            CardAction.PAY -> if (a.vpa != null) paying = PayTarget(a.vpa!!, a.payee.orEmpty(), a.amountPaise ?: 0, a.note.orEmpty())
+            CardAction.PAY -> if (a.vpa != null) {
+                // "Approve & pay": the card's call (approve) runs first, then the UPI app opens.
+                if (a.path != null) vm.runAction(card, a.copy(type = CardAction.CALL, clears = false, done = null))
+                paying = PayTarget(a.vpa!!, a.payee.orEmpty(), a.amountPaise ?: 0, a.note.orEmpty())
+            }
             CardAction.COPY -> {
                 context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText(card.title, a.text.orEmpty()))
                 vm.toast.value = a.done ?: "Copied"
