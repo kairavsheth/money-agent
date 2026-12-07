@@ -70,6 +70,11 @@ var recordTools = []router.Tool{
 		"are not available yet).",
 		Schema: json.RawMessage(`{"type": "object", "additionalProperties": false, "properties": {
   "fy": {"type": "string", "description": "Financial year like 2026-27. Default: the current one."}}}`)},
+	{Name: "card_statements", Description: "Each credit card the member can see: its latest statement (from the " +
+		"bank's statement SMS or email, or an imported statement PDF) with the total due, minimum due, due date and days " +
+		"left, what has been paid towards it and what is still due, a warning when only the minimum would leave interest " +
+		"running, and its reward points (balance, points expiring and when). Also statements and points for cards not " +
+		"on file yet.", Schema: noArgs()},
 	{Name: "transaction_sources", Description: "Where each transaction came from and what it was matched with: " +
 		"the SMS, notification, email, statement line, Splitwise expense or dictation behind it, the facts each " +
 		"gave, the place, and links (the refund or bill it closed, the other side of a transfer).",
@@ -113,6 +118,10 @@ func (s *session) runRecord(ctx context.Context, c router.ToolCall) (out any, ok
 		if err = json.Unmarshal(c.Input, &in); err == nil {
 			out, err = s.taxStatus(ctx, in.FY)
 		}
+	case "card_statements":
+		out, err = s.cardStatements(ctx)
+	case "list_subscriptions":
+		out, err = s.subscriptions(ctx)
 	case "transaction_sources":
 		var in struct {
 			EntryIDs []int64 `json:"entry_ids"`

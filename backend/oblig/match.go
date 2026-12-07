@@ -196,6 +196,9 @@ func charged(ctx context.Context, q db.Q, hh int64, o row, e Entry) (bool, error
 		WHERE id = $1`, o.id, next, got); err != nil {
 		return false, err
 	}
+	if err := afterCharge(ctx, q, hh, o, e, got, changed); err != nil {
+		return false, err
+	}
 	if !changed {
 		return false, nil
 	}

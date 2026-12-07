@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/mail"
 	"path"
 	"regexp"
 	"slices"
@@ -221,6 +222,11 @@ func (in *Intake) Receive(ctx context.Context, env Envelope, raw []byte) (Result
 				RawEventID: id, Text: body, ReceivedAt: received}); err != nil {
 				return fmt.Errorf("obligation: %w", err)
 			}
+		}
+		// A service saying a free trial ends soon or its price is going up (subscription creep).
+		if _, err := oblig.FromNotice(ctx, tx, oblig.Message{HouseholdID: rt.household, MemberID: rt.member,
+			RawEventID: id, Text: body, ReceivedAt: received}, senderName(msg.From)); err != nil {
+			return fmt.Errorf("subscription notice: %w", err)
 		}
 		return nil
 	})
@@ -687,4 +693,22 @@ func (in *Intake) ProcessPending(ctx context.Context, deadline time.Time) (int, 
 		n++
 	}
 	return n, errors.Join(errs...)
+}
+
+// senderName is who a From header names: its display name ("Netflix <info@mailer.netflix.com>"),
+// else the domain's main label ("netflix").
+func senderName(from string) string {
+	a, err := mail.ParseAddress(from)
+	if err != nil {
+		return ""
+	}
+	if n := strings.TrimSpace(a.Name); n != "" {
+		return n
+	}
+	_, dom, _ := strings.Cut(a.Address, "@")
+	parts := strings.Split(dom, ".")
+	if len(parts) >= 2 {
+		return parts[len(parts)-2]
+	}
+	return dom
 }

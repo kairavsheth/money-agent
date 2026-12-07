@@ -58,7 +58,7 @@ var partyStop = map[string]bool{
 	"working": true, "days": true, "max": true, "maximum": true, "frequency": true, "auto": true, "pay": true,
 	"standing": true, "instruction": true, "registered": true, "debited": true, "credited": true, "monthly": true,
 	"yearly": true, "please": true, "contact": true, "info": true, "not": true, "be": true, "can": true, "starting": true, "start": true, "plan": true,
-	"booking": true, "id": true, "source": true,
+	"booking": true, "id": true, "source": true, "created": true, "activated": true,
 }
 
 // Detect reads a redacted bank SMS or notification for a failed payment owed back, a refund

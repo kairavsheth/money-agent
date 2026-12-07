@@ -75,7 +75,7 @@ class CaptureProcessor @Inject constructor(
                 parsedJson = e.parsed?.let { ApiJson.encodeToString(ParsedTxn.serializer(), it) },
                 contextId = e.contextId,
                 backfill = backfill,
-                nudgeShown = backfill,
+                nudgeShown = backfill || captured.notice,
             ),
         )
         if (rowId <= 0) return null // the same alert again (a listener re-post); already handled

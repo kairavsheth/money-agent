@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/kairavsheth/money-agent/backend/agent"
+	"github.com/kairavsheth/money-agent/backend/allow"
 	"github.com/kairavsheth/money-agent/backend/attrib"
 	"github.com/kairavsheth/money-agent/backend/backup"
 	"github.com/kairavsheth/money-agent/backend/bills"
@@ -488,14 +489,24 @@ func (r *Runner) runOne(ctx context.Context, c *claimed) (any, error) {
 		}
 		// Then duplicate, unknown-payee and above-usual charges become cards (no model).
 		flags, err := agent.FlagCharges(ctx, r.Sys, r.App, *c.hh, r.now())
-		return map[string]any{"obligations": res, "flags": flags}, err
+		if err != nil {
+			return map[string]any{"obligations": res, "flags": flags}, err
+		}
+		// Subscription creep: trials ending, services maybe unused, paid twice, splits to repeat.
+		subs, err := agent.ReviewSubscriptions(ctx, r.Sys, *c.hh, r.now())
+		return map[string]any{"obligations": res, "flags": flags, "subscriptions": subs}, err
 
 	case KindFamily:
 		var low int
 		var b bills.Result
 		var d deadlines.Result
 		var f found.Result
+		var al allow.Result
 		err := db.InTx(ctx, r.Sys, func(tx pgx.Tx) (err error) {
+			// Pocket money due, requests paid, pocket-money budgets.
+			if al, err = allow.Run(ctx, tx, *c.hh, r.now()); err != nil {
+				return
+			}
 			if low, err = floats.CheckLow(ctx, tx, *c.hh, r.now()); err != nil {
 				return
 			}
@@ -509,7 +520,7 @@ func (r *Runner) runOne(ctx context.Context, c *claimed) (any, error) {
 			d, err = deadlines.Run(ctx, tx, *c.hh, r.now())
 			return
 		})
-		return map[string]any{"floats_low": low, "found": f, "bills": b, "deadlines": d}, err
+		return map[string]any{"floats_low": low, "found": f, "bills": b, "deadlines": d, "allowances": al}, err
 
 	case KindParse:
 		return parsers.Fallback(ctx, r.Sys, *c.hh, r.LLM, r.now(), parseBatch)

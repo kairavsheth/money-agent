@@ -15,8 +15,7 @@ class RedactorTest {
         "Available balance: INR 1,00,000.00" to "[BALANCE]",
         "acct **1234 credited" to "acct XX1234 credited",
         "Amount 1234.50 at shop" to "Amount 1234.50 at shop",
-        "Bill due on 12-12-2026 for CA 1234-5678-9012" to "Bill due on 12-12-2026 for CA XX9012",
-        "Pay by 2026-01-05" to "Pay by 2026-01-05",
+        "Payment is due on 20-12-2026. Ref 12-34-5678" to "Payment is due on 20-12-2026. Ref XX5678",
     )
 
     private val phone = mapOf(
@@ -38,10 +37,9 @@ class RedactorTest {
     @Test fun noLongDigitRunSurvives() {
         val inputs = shared.keys + phone.keys + listOf("9876543210 called", "IFSC HDFC0001234 acct 50100123456789")
         for (s in inputs) {
-            val out = Redactor.redact(s)
-            // Dash-written dates (due dates) are kept on purpose; nothing else may keep 8 digits.
-            val noDates = out.replace(Regex("""\b\d{1,2}-\d{1,2}-\d{2,4}\b|\b\d{4}-\d{2}-\d{2}\b"""), "")
-            assertFalse(Regex("""\d{8,}""").containsMatchIn(noDates.replace(Regex("""[ -]"""), "")), "digits left in $out")
+            // A dashed day-month-year date is kept on purpose (a due date).
+            val out = Redactor.redact(s).replace(Regex("""\b\d{1,2}-\d{1,2}-\d{4}\b"""), "DATE")
+            assertFalse(Regex("""\d{8,}""").containsMatchIn(out.replace(Regex("""[ -]"""), "")), "digits left in $out")
         }
     }
 

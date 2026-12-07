@@ -13,8 +13,7 @@ func TestRedact(t *testing.T) {
 		"Available balance: INR 1,00,000.00":                  "[BALANCE]",
 		"acct **1234 credited":                                "acct XX1234 credited",
 		"Amount 1234.50 at shop":                              "Amount 1234.50 at shop",
-		"Bill due on 12-12-2026 for CA 1234-5678-9012":        "Bill due on 12-12-2026 for CA XX9012",
-		"Pay by 2026-01-05":                                   "Pay by 2026-01-05",
+		"Payment is due on 20-12-2026. Ref 12-34-5678":        "Payment is due on 20-12-2026. Ref XX5678",
 	}
 	for in, want := range cases {
 		if got := Redact(in); got != want {

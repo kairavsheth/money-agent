@@ -39,6 +39,12 @@ func TestIntegrationRecordTools(t *testing.T) {
 				[]any{e.hh, e.kairav}},
 			{`INSERT INTO family_deadline (household_id, kind, title, responsible_member_id, due_on, created_by_member_id)
 				VALUES ($1, 'property_tax', 'Property tax', $2, '2027-09-30', $2)`, []any{e.hh, e.kairav}},
+			{`INSERT INTO raw_event (id, household_id, member_id, source, source_ref, received_at, body_redacted, content_sha256)
+				VALUES (9001, $1, $2, 'sms', 't1', '2026-12-05', 'x', 'x'), (9002, $1, $3, 'sms', 't2', '2026-12-05', 'x', 'x')`,
+				[]any{e.hh, e.kairav, e.priya}},
+			{`INSERT INTO card_statement (household_id, member_id, institution, last4, due_date, total_due_paise, minimum_due_paise, source, raw_event_id)
+				VALUES ($1, $2, 'ICICI Bank', '5678', '2026-12-20', 1500000, 75000, 'sms', 9001),
+				       ($1, $3, 'Secret Bank', '1111', '2026-12-20', 99900, 5000, 'sms', 9002)`, []any{e.hh, e.kairav, e.priya}},
 			{`INSERT INTO balance_assertion (household_id, account_id, as_of, balance_paise, source)
 				VALUES ($1, $2, '2026-12-06', 5432100, 'alert')`, []any{e.hh, e.kAcc}},
 		} {
@@ -84,6 +90,7 @@ func TestIntegrationRecordTools(t *testing.T) {
 		out["budgets"] = call("budget_status", `{"name": "goa"}`)
 		out["holdings"] = call("holdings", `{}`)
 		out["tax"] = call("tax_status", `{}`)
+		out["cards"] = call("card_statements", `{}`)
 		out["sources"] = call("transaction_sources", `{"entry_ids": [`+itoa(sw)+`, `+itoa(priv)+`]}`)
 		return `{"answer":"Your HDFC card bill of ₹42,000 is due in 3 days; the minimum is ₹2,100.","entry_ids":[],"follow_ups":[]}`
 	}
@@ -100,6 +107,7 @@ func TestIntegrationRecordTools(t *testing.T) {
 		"holdings":  {`"units":"10"`, `"value":"₹1,500"`, `"unrealised_gain":"₹500"`, `"price":"₹150"`},
 		"tax":       {`"sales_count":0`, `blocked until the household owner approves`},
 		"sources":   {`"not_visible":1`, `"amount":"-₹650"`},
+		"cards":     {`"card":"ICICI Bank card ending 5678"`, `"total_due":"₹15,000"`, `"minimum_due":"₹750"`, `"not_on_file":true`},
 	}
 	for k, ws := range want {
 		for _, w := range ws {
@@ -108,7 +116,7 @@ func TestIntegrationRecordTools(t *testing.T) {
 			}
 		}
 	}
-	for k, bad := range map[string]string{"dues": "Secret shop", "deadlines": "Property tax", "sources": "9,999"} {
+	for k, bad := range map[string]string{"dues": "Secret shop", "deadlines": "Property tax", "sources": "9,999", "cards": "Secret Bank"} {
 		if strings.Contains(out[k], bad) {
 			t.Errorf("%s leaks %s: %s", k, bad, out[k])
 		}

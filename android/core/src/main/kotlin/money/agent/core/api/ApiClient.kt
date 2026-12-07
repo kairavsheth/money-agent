@@ -164,6 +164,12 @@ class ApiClient(
     /** Asks the agent; it answers from the household's records with its tools. */
     fun ask(req: AskRequest): AskAnswer = call("POST", "/ask", req, AskRequest.serializer(), AskAnswer.serializer())
 
+    /** Subscriptions and autopay mandates. */
+    fun subscriptions(): SubscriptionList = call("GET", "/subscriptions", null, null, SubscriptionList.serializer())
+
+    fun updateSubscription(id: Long, u: SubscriptionUpdate): SubscriptionUpdated =
+        call("PUT", "/subscriptions/$id", u, SubscriptionUpdate.serializer(), SubscriptionUpdated.serializer())
+
     /** The weekly two-minute review. */
     fun weekReview(): WeekReview = call("GET", "/review/week", null, null, WeekReview.serializer())
 
@@ -189,6 +195,19 @@ class ApiClient(
     fun giveFloat(f: NewFloat): CashFloat = call("POST", "/floats", f, NewFloat.serializer(), CashFloat.serializer())
 
     fun closeFloat(id: Long, c: CloseFloat): CashFloat = call("POST", "/floats/$id/close", c, CloseFloat.serializer(), CashFloat.serializer())
+
+    fun allowances(): PocketMoneys = call("GET", "/allowances", null, null, PocketMoneys.serializer())
+
+    fun createAllowance(a: NewAllowance): PocketMoney = call("POST", "/allowances", a, NewAllowance.serializer(), PocketMoney.serializer())
+
+    fun patchAllowance(id: Long, p: AllowancePatch): PocketMoney =
+        call("PATCH", "/allowances/$id", p, AllowancePatch.serializer(), PocketMoney.serializer())
+
+    fun moneyRequests(): MoneyRequests = call("GET", "/money-requests", null, null, MoneyRequests.serializer())
+
+    fun requestMoney(r: NewMoneyRequest): MoneyRequest = call("POST", "/money-requests", r, NewMoneyRequest.serializer(), MoneyRequest.serializer())
+
+    fun withdrawRequest(id: Long): MoneyRequest = call("POST", "/money-requests/$id/cancel", null, null, MoneyRequest.serializer())
 
     fun bills(): Bills = call("GET", "/bills", null, null, Bills.serializer())
 
