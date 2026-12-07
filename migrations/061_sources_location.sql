@@ -1,4 +1,4 @@
--- 060_sources_location.sql: where a transaction came from, and where it happened.
+-- 061_sources_location.sql: where a transaction came from, and where it happened.
 --
 --  * proposal_evidence kind 'repeat': every further message that reported a proposal's payment (the
 --    bank's SMS and the UPI app's notification, the same alert on two phones, the emailed alert) is
