@@ -8,6 +8,8 @@ package money.agent.core
 object Redactor {
     // 8 or more digits, optionally grouped by spaces or dashes: account and card numbers.
     private val longNumber = Regex("""\d(?:[ -]?\d){7,}""")
+    // A day-month-year date written with dashes, which longNumber would otherwise take for a number.
+    private val dashedDate = Regex("""(?:0?[1-9]|[12]\d|3[01])-(?:0?[1-9]|1[0-2])-(?:19|20)\d\d""")
     // Already-masked numbers such as XXXX1234 or ****1234 keep their last 4 only.
     private val maskedNumber = Regex("""(?i)[x*]{2,}[ -]?(\d{4})\b""")
     private val otp = Regex("""(?i)\b(otp|one[- ]time password|verification code)\b([^0-9]{0,30})\d{4,8}""")
@@ -23,6 +25,8 @@ object Redactor {
         out = otp.replace(out, "$1$2[OTP]")
         out = balance.replace(out, "[BALANCE]")
         out = longNumber.replace(out) { m ->
+            // 20-12-2026 is a date (a due date), not an account number.
+            if (dashedDate.matches(m.value)) return@replace m.value
             val d = m.value.replace(" ", "").replace("-", "")
             "XX" + d.takeLast(4)
         }

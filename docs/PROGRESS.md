@@ -676,3 +676,24 @@ Not yet / unverified:
   account for the same user and auth config is allowed while the first is active (relink).
 - An admin linking for another member goes through `moneyctl` only (the API links the caller).
 - The Android app module was not compiled here (no Android SDK); `:core:test` passes.
+
+## C4 Card statements, minimum due, reward points (built, synthetic messages only)
+
+- `backend/cardstmt` reads a card's statement or payment-due notice (total due, minimum due, due date,
+  card's last 4, bank) and reward points (balance, points expiring and when) from SMS, notifications and
+  emails already stored as raw events, by a cursor (so backfilled mail and SMS are read too). Migrations
+  082 (`card_statement`, `card_notice_cursor`) and 083 (`reward_points`, inbox kind `reward_points_expiring`).
+- The obligations pass reads them first; `oblig.CardBills` opens the card bill from them exactly as from an
+  imported statement (same dedupe key: card and due date, so the SMS, the email and the PDF are one bill).
+- Before paying: the 5-day and 1-day card bill cards carry a warning (`oblig.MinimumWarning`) when the
+  minimum is less than what is left: pay the full amount; the minimum alone costs about 3.5% a month and
+  new spends lose their interest-free days. The existing "paid only the minimum" card says the same after.
+- Reward points expiring within 30 days, and again within 7, open a card for the card's manager.
+- Phone: card statement, due and points SMS go up unparsed (`CapturePolicy.isCardNotice`), never
+  nudged; the backend stores them as sources and answers `ignored`. Both redactors keep a dashed
+  day-month-year date (20-12-2026) instead of taking it for an account number.
+- Agent read tool `card_statements`: each card's latest bill, paid so far, still due, the warning, its
+  points, and notices for cards not on file.
+
+Not yet: reward points from statement PDFs; a card not on file gets no bill until it is added (the notice
+is tied to it then).
