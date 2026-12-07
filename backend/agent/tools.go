@@ -150,7 +150,7 @@ var cardTool = router.Tool{Name: "post_card", Description: "Put a card on the me
   "options": {"type": "array", "maxItems": 4, "items": {"type": "string", "minLength": 1, "maxLength": 30}}}}`)}
 
 func (s *session) tools() []router.Tool {
-	out := append(append([]router.Tool{}, readTools...), writeTools...)
+	out := append(append(append([]router.Tool{}, readTools...), recordTools...), writeTools...)
 	if s.cards {
 		out = append(out, cardTool)
 	}
@@ -159,8 +159,10 @@ func (s *session) tools() []router.Tool {
 
 // run executes one tool call and returns what the model reads.
 func (s *session) run(ctx context.Context, c router.ToolCall) (string, error) {
-	var out any
-	var err error
+	out, ok, err := s.runRecord(ctx, c)
+	if ok {
+		return s.result(out, err)
+	}
 	switch c.Name {
 	case "household_overview":
 		out, err = s.overview(ctx)
@@ -269,6 +271,11 @@ func (s *session) run(ctx context.Context, c router.ToolCall) (string, error) {
 	default:
 		return "", fmt.Errorf("no tool %q", c.Name)
 	}
+	return s.result(out, err)
+}
+
+// result is what the model reads; it is kept for the grounding check.
+func (s *session) result(out any, err error) (string, error) {
 	if err != nil {
 		return "", err
 	}

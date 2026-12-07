@@ -61,13 +61,14 @@ from %s to see what is new, and find_unusual since %s. Post a card only for some
 	case PassDaily:
 		task = "agent_daily"
 		input = fmt.Sprintf(`Evening look at %s. Call household_overview, then find_unusual since %s, and look at
-today's spending and any budget running hot. Post at most a few cards, only for what the member would want to know
+today's spending, any budget running hot (budget_status), and dues, bills and deadlines in the next 3 days or
+overdue (list_dues, list_bills, list_deadlines with within_days 3). Post at most a few cards, only for what the member would want to know
 tonight.`, today.Format("Mon 2 Jan"), today.AddDate(0, 0, -2).Format("2006-01-02"))
 	case PassWeekly:
 		task = "weekly_review"
 		input = fmt.Sprintf(`Weekly review for the week %s to %s. Call household_overview, compare this week with the
 week before (compare_periods with group_by category, and by merchant), check find_unusual since %s, and look at
-budgets and open obligations. Post one insight card with key "weekly:%s" titled "Your week" that says, in at most
+budget_status, list_dues, list_bills and list_deadlines with within_days 14. Post one insight card with key "weekly:%s" titled "Your week" that says, in at most
 4 short sentences, what stood out (the biggest changes, anything off, anything due soon). Post other cards only for
 something that needs action.`, today.AddDate(0, 0, -6).Format("2 Jan"), today.Format("2 Jan"),
 			today.AddDate(0, 0, -6).Format("2006-01-02"), today.Format("2006-01-02"))
