@@ -68,6 +68,9 @@ data class CardTxn(
     @SerialName("for_options") val forOptions: List<CardOption> = emptyList(),
     val contexts: List<CardOption> = emptyList(),
     val editable: Boolean = true,
+    /** Kinds of source behind it ([SourceKind]), drawn as small icons. */
+    val sources: List<String> = emptyList(),
+    val place: String? = null,
 ) {
     val isSpend: Boolean get() = direction == "debit"
     val filed: Boolean get() = status == "confirmed" || status == "edited" || status == "auto_posted"

@@ -89,6 +89,11 @@ func TestSourcesAndLocation(t *testing.T) {
 	if p := out["place"].(map[string]any); p["label"] != "Koregaon Park, Pune" || p["from"] != "capture" {
 		t.Fatalf("place: %v", out["place"])
 	}
+	st, out = kairav.json("GET", "/home", nil)
+	if card := cardByID(out, fmt.Sprintf("p:%d", pid)); card == nil ||
+		fmt.Sprint(kinds(card["txn"].(map[string]any)["sources"])) != "[sms notification location]" {
+		t.Fatalf("card badge: %v", card)
+	}
 	// Someone else's pending proposal is not theirs to open.
 	if st, _ := dad.json("GET", fmt.Sprintf("/proposals/%d/sources", pid), nil); st != 404 {
 		t.Fatalf("dad sees kairav's proposal: %d", st)

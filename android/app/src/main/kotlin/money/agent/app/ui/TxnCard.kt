@@ -149,11 +149,10 @@ fun TxnCardView(
                 enabled = !busy,
                 onSend = onReply,
             )
-            if (onReject != null || onOpenTxn != null) {
+            // Where it came from is the small icons by the account line (TxnMeta), not a button.
+            if (onReject != null) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    onReject?.let { TextButton(onClick = it, enabled = !busy) { Text("Not a payment", color = HomeColors.Muted) } }
-                    Spacer(Modifier.weight(1f))
-                    onOpenTxn?.let { TextButton(onClick = it) { Text("Details", color = HomeColors.Muted) } }
+                    TextButton(onClick = onReject, enabled = !busy) { Text("Not a payment", color = HomeColors.Muted) }
                 }
             }
         }
@@ -178,18 +177,28 @@ fun TxnHeader(txn: CardTxn, onOpen: (() -> Unit)?) {
     }
 }
 
-/** "HDFC card ··4250 · SMS from JX-HDFCBK-S": where the money moved and how we know. */
+/**
+ * "HDFC card ··4250 · SMS from JX-HDFCBK-S", then the small source icons and place: where the money
+ * moved and how we know. Tapping opens where it came from.
+ */
 @Composable
 fun TxnMeta(txn: CardTxn, onOpen: (() -> Unit)?) {
     val line = listOf(txn.account, txn.via).filter { it.isNotBlank() }.joinToString(" · ")
-    Text(
-        line,
-        style = MaterialTheme.typography.labelMedium,
-        color = HomeColors.Muted,
-        maxLines = 2,
-        overflow = TextOverflow.Ellipsis,
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
         modifier = if (onOpen != null) Modifier.clickable(onClick = onOpen) else Modifier,
-    )
+    ) {
+        Text(
+            line,
+            style = MaterialTheme.typography.labelMedium,
+            color = HomeColors.Muted,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
+        )
+        SourceIcons(txn.sources, txn.place)
+    }
 }
 
 @Composable

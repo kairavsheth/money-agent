@@ -132,7 +132,36 @@ func (s *Server) homeFeed(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
+	if err := addCardBadges(ctx, s, c.HouseholdID, out.Cards); err != nil {
+		s.fail(w, err)
+		return
+	}
 	writeJSON(w, 200, out)
+}
+
+// addCardBadges puts the source icons and place on each payment card (read for the household:
+// the cards are already the member's).
+func addCardBadges(ctx context.Context, s *Server, hh int64, cards []home.Card) error {
+	var ids []int64
+	for _, c := range cards {
+		if c.Txn != nil {
+			ids = append(ids, c.Txn.ProposalID)
+		}
+	}
+	badges, err := sources.ForProposals(ctx, s.Sys, hh, ids)
+	if err != nil {
+		return err
+	}
+	for _, c := range cards {
+		if c.Txn != nil {
+			b := badges[c.Txn.ProposalID]
+			c.Txn.Sources, c.Txn.Place = b.Sources, b.Place
+			if c.Txn.Sources == nil {
+				c.Txn.Sources = []string{}
+			}
+		}
+	}
+	return nil
 }
 
 // contextGlance picks the budget to show: a running context with a budget first, the one that
@@ -293,6 +322,14 @@ func (s *Server) proposalCard(ctx context.Context, tx pgx.Tx, c capture.Caller, 
 	}
 	t := home.TxnFor(p, env)
 	t.Editable = p.Status != "rejected"
+	badges, err := sources.ForProposals(ctx, tx, c.HouseholdID, []int64{id})
+	if err != nil {
+		return 0, nil, err
+	}
+	t.Sources, t.Place = badges[id].Sources, badges[id].Place
+	if t.Sources == nil {
+		t.Sources = []string{}
+	}
 	return 200, t, nil
 }
 
