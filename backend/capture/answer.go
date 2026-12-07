@@ -31,7 +31,7 @@ type Answer struct {
 	SpentForMember *int64 `json:"spent_for_member_id,omitempty"`
 	// ContextID puts the transaction in an active context (a trip, an event); 0 takes it out.
 	ContextID *int64 `json:"context_id,omitempty"`
-	// SplitWith names who it was split with (kept in the note until Splitwise posting is built).
+	// SplitWith names who it was split with, stored on the proposal for Splitwise matching.
 	SplitWith []string `json:"split_with,omitempty"`
 }
 
@@ -104,8 +104,13 @@ func Apply(ctx context.Context, q db.Q, c Caller, a Answer, now time.Time) (Answ
 				names = append(names, n)
 			}
 		}
+		if len(names) > 10 {
+			return res, fmt.Errorf("%w: split with at most 10 people", ErrInvalid)
+		}
 		if len(names) > 0 {
-			a.Note = strings.TrimSpace(a.Note + " (split with " + strings.Join(names, ", ") + ")")
+			if _, err := q.Exec(ctx, `UPDATE txn_proposal SET split_with = $2 WHERE id = $1`, a.ProposalID, names); err != nil {
+				return res, err
+			}
 		}
 	}
 	if len(a.Note) > 500 {

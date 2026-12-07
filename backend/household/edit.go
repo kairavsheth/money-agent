@@ -32,11 +32,16 @@ type AccountPatch struct {
 
 // canManage: the legal owner, a manager, or the household admin may change an account.
 func canManage(ctx context.Context, q db.Q, hh, me, id int64) error {
+	return manageable(ctx, q, hh, me, id, false)
+}
+
+// manageable is canManage for an account that is archived (archived true) or not.
+func manageable(ctx context.Context, q db.Q, hh, me, id int64, archived bool) error {
 	var ok bool
 	err := q.QueryRow(ctx, `SELECT r.legal_owner_member_id = $3
 		OR EXISTS (SELECT 1 FROM member m WHERE m.id = $3 AND m.household_id = $2 AND m.role = 'admin')
 		OR EXISTS (SELECT 1 FROM account_access x WHERE x.registry_id = r.id AND x.member_id = $3 AND x.role = 'manager')
-		FROM account_registry r WHERE r.id = $1 AND r.household_id = $2 AND r.archived_at IS NULL`, id, hh, me).Scan(&ok)
+		FROM account_registry r WHERE r.id = $1 AND r.household_id = $2 AND (r.archived_at IS NOT NULL) = $4`, id, hh, me, archived).Scan(&ok)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrNotFound
 	}
@@ -198,16 +203,24 @@ func ArchiveAccount(ctx context.Context, q db.Q, hh, me, id int64, now time.Time
 	if _, err := q.Exec(ctx, `UPDATE account_registry SET archived_at = $2 WHERE id = $1`, id, now); err != nil {
 		return err
 	}
+	// Its unanswered payments are kept, only hidden from the home screen, so RestoreAccount (Undo)
+	// brings them back. Reminders about them stop.
 	if _, err := q.Exec(ctx, `UPDATE nudge SET status = 'answered', answered_at = $2, answer = '{"account_archived":true}'
 		WHERE status IN ('pending','digested') AND proposal_id IN (
-		  SELECT id FROM txn_proposal WHERE registry_id = $1 AND status = 'pending' AND entry_id IS NULL)`, id, now); err != nil {
-		return err
-	}
-	if _, err := q.Exec(ctx, `UPDATE txn_proposal SET status = 'rejected', decided_by = $3, decided_at = $2
-		WHERE registry_id = $1 AND status = 'pending' AND entry_id IS NULL`, id, now, fmt.Sprintf("member:%d", me)); err != nil {
+		  SELECT id FROM txn_proposal WHERE registry_id = $1 AND status = 'pending')`, id, now); err != nil {
 		return err
 	}
 	return closePrompts(ctx, q, hh, id, now)
+}
+
+// RestoreAccount undoes ArchiveAccount: the account is tracked again and its unanswered payments
+// come back to the home screen. Payments that arrived while it was archived stay ignored.
+func RestoreAccount(ctx context.Context, q db.Q, hh, me, id int64) error {
+	if err := manageable(ctx, q, hh, me, id, true); err != nil {
+		return err
+	}
+	_, err := q.Exec(ctx, `UPDATE account_registry SET archived_at = NULL WHERE id = $1`, id)
+	return err
 }
 
 // closePrompts resolves the "check this account" cards about registry account id.

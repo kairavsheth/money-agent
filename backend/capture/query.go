@@ -36,13 +36,15 @@ type Proposal struct {
 	Channel        string  `json:"channel"` // sms | notification | email | dictation | csv
 	Sender         *string `json:"sender"`
 	EntryID        *int64  `json:"entry_id"`
+	// SplitWith names who a shared payment was split with (Splitwise matching reads it).
+	SplitWith []string `json:"split_with"`
 }
 
 const proposalCols = `p.id, COALESCE(p.occurred_at, p.occurred_on::timestamptz), p.amount_paise, p.direction,
 		p.counterparty, a.name, s.name, p.status,
 		n.id, n.kind, p.spent_by_member_id, p.spent_for,
 		p.spent_for_member_id, cat.name, p.note, p.context_id, r.kind, r.institution, COALESCE(r.last4, p.account_last4),
-		r.nickname, e.source, e.sender, p.entry_id`
+		r.nickname, e.source, e.sender, p.entry_id, COALESCE(p.split_with, '{}')`
 
 const proposalFrom = `FROM txn_proposal p
 		JOIN raw_event e ON e.id = p.raw_event_id
@@ -56,6 +58,7 @@ const proposalFrom = `FROM txn_proposal p
 func ListProposals(ctx context.Context, q db.Q, c Caller, status string, limit int) ([]Proposal, error) {
 	rows, err := q.Query(ctx, `SELECT `+proposalCols+` `+proposalFrom+`
 		WHERE p.household_id = $1 AND p.status = $3 AND (p.member_id = $2 OR n.id IS NOT NULL)
+		  AND (p.status <> 'pending' OR r.archived_at IS NULL)
 		ORDER BY p.id DESC LIMIT $4`, c.HouseholdID, c.MemberID, status, limit)
 	if err != nil {
 		return nil, err

@@ -365,6 +365,20 @@ func (s *Server) replyToCard(ctx context.Context, tx pgx.Tx, c capture.Caller, r
 		return 0, nil, err
 	}
 	out := Reply{Fill: f}
+	if f.SelfTransfer {
+		if p.Status == "rejected" {
+			return 0, nil, bad("this payment was left out")
+		}
+		paired, err := settle.MarkTransfer(ctx, tx, c.HouseholdID, p.ID, "member", f.Heard, s.now())
+		if err != nil {
+			return 0, nil, err
+		}
+		out.Filed, out.Done = true, "Marked as a transfer between your own accounts. It will be matched with the other account when that side shows up"
+		if paired {
+			out.Done = "Marked as a transfer between your own accounts and matched with the other side"
+		}
+		return 200, out, nil
+	}
 	if f.NotPayment {
 		if _, err := capture.Apply(ctx, tx, c, capture.Answer{ProposalID: p.ID, Action: "reject", Note: f.Heard}, s.now()); err != nil {
 			return 0, nil, err
@@ -421,6 +435,11 @@ func (s *Server) replyToCard(ctx context.Context, tx pgx.Tx, c capture.Caller, r
 	return 200, out, nil
 }
 
+var (
+	notSureRe = regexp.MustCompile(`\b(?:don'?t know|do not know|not sure|no idea|maybe)\b`)
+	notOursRe = regexp.MustCompile(`\b(?:not ours|not mine|not my|isn'?t ours|isn'?t mine|nobody'?s|no one'?s)\b`)
+)
+
 var possessive = regexp.MustCompile(`(?i)^(?:it'?s |its |this is |that'?s )?(?:my )?([a-z]+)(?:'s|s)\b`)
 
 // replyToAccount: the member said something about an account card in their own words: whose it
@@ -442,12 +461,17 @@ func (s *Server) replyToAccount(ctx context.Context, tx pgx.Tx, c capture.Caller
 	}
 	low := strings.ToLower(text)
 	now := s.now()
-	if strings.Contains(low, "not ours") || strings.Contains(low, "not mine") || strings.Contains(low, "don't know") ||
-		strings.Contains(low, "dont know") || strings.Contains(low, "not my") {
-		if err := household.ArchiveAccount(ctx, tx, c.HouseholdID, c.MemberID, id, now); err != nil {
+	// Words never stop tracking an account on their own: "not ours" is asked back with the card's
+	// Not ours button (which has an Undo), and "don't know" leaves the card for later.
+	if notSureRe.MatchString(low) {
+		return 200, Reply{Done: "No problem. It stays on the list to check later"}, nil
+	}
+	if notOursRe.MatchString(low) {
+		a, err := household.GetAccount(ctx, tx, id)
+		if err != nil {
 			return 0, nil, err
 		}
-		return 200, Reply{Filed: true, Done: "Marked as not yours: its payments will be ignored"}, nil
+		return 200, Reply{Question: "Stop tracking " + a.Label + "? Tap Not ours to confirm. Its payments stay until you do."}, nil
 	}
 	members, err := householdMembers(ctx, tx, c.HouseholdID, c.MemberID)
 	if err != nil {

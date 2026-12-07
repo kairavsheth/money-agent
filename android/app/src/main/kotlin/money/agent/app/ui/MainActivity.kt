@@ -122,7 +122,7 @@ private fun App(vm: MainViewModel) {
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 val p = page
                 if (p == null) {
-                    HomeScreen(vm) { page = it }
+                    HomeScreen(vm, openPage = { page = it })
                 } else {
                     BackHandler { page = null }
                     PageFrame(p.title, onBack = { page = null }) {

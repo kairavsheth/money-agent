@@ -29,10 +29,11 @@ type Txn struct {
 	Via         string `json:"via"`     // "SMS", "Bank app", "Email", "You said it", "Statement"
 	At          string `json:"at"`
 	// Category is where it is filed, or the guess; Guessed says it is only a guess so far.
-	Category      string `json:"category,omitempty"`
-	CategoryLabel string `json:"category_label,omitempty"`
-	Guessed       bool   `json:"guessed,omitempty"`
-	Note          string `json:"note,omitempty"`
+	Category      string   `json:"category,omitempty"`
+	CategoryLabel string   `json:"category_label,omitempty"`
+	Guessed       bool     `json:"guessed,omitempty"`
+	Note          string   `json:"note,omitempty"`
+	SplitWith     []string `json:"split_with,omitempty"`
 	// For is me | family | shared | member:<id>.
 	For       string `json:"for,omitempty"`
 	ContextID int64  `json:"context_id,omitempty"`
@@ -114,6 +115,9 @@ func TxnFor(p capture.Proposal, env Env) Txn {
 	}
 	if p.Note != nil {
 		t.Note = *p.Note
+	}
+	if len(p.SplitWith) > 0 {
+		t.SplitWith = p.SplitWith
 	}
 	if p.ContextID != nil {
 		t.ContextID = *p.ContextID

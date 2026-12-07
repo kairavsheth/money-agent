@@ -20,8 +20,11 @@ type Fill struct {
 	SplitWith []string `json:"split_with,omitempty"`
 	ContextID int64    `json:"context_id,omitempty"`
 	Note      string   `json:"note,omitempty"`
-	// NotPayment: they said it isn't a payment ("ignore this", "that's a transfer to my own account").
+	// NotPayment: they said it isn't a payment ("ignore this", "duplicate").
 	NotPayment bool `json:"not_payment,omitempty"`
+	// SelfTransfer: money moved between their own accounts ("self transfer", "to my own account").
+	// It is paired with the other account's side, not dropped.
+	SelfTransfer bool `json:"self_transfer,omitempty"`
 	// Understood lists what was taken from the words, for the toast: "Food · Dining", "split with Rohan".
 	Understood []string `json:"understood"`
 }
@@ -34,7 +37,8 @@ type Running struct {
 
 var (
 	forMemberRe = regexp.MustCompile(`\b(?:for|on behalf of|paid for|bought for|gift for)\s+(?:my\s+)?([a-z]+)\b`)
-	notPayRe    = regexp.MustCompile(`\b(?:not a payment|ignore( this| it)?|self transfer|own account|my own account|transfer to (?:my|own)|duplicate)\b`)
+	notPayRe    = regexp.MustCompile(`\b(?:not a payment|ignore( this| it)?|duplicate)\b`)
+	selfRe      = regexp.MustCompile(`\b(?:self[ -]?transfer|own account|my own account|transfer(?:red)? to (?:my|own)|between (?:my|our) accounts|moved (?:it )?to my)\b`)
 	justMeRe    = regexp.MustCompile(`\b(?:just me|only me|for me|for myself|mine|personal)\b`)
 )
 
@@ -45,6 +49,11 @@ func (s *Service) ReadCard(ctx context.Context, q db.Q, hh, me int64, text, merc
 	f := Fill{Heard: text, Understood: []string{}}
 	t := normalise(text)
 	if t == "" {
+		return f, nil
+	}
+	if selfRe.MatchString(t) {
+		f.SelfTransfer = true
+		f.Understood = append(f.Understood, "transfer between your own accounts")
 		return f, nil
 	}
 	if notPayRe.MatchString(t) {
@@ -58,10 +67,7 @@ func (s *Service) ReadCard(ctx context.Context, q db.Q, hh, me int64, text, merc
 	}
 
 	// What it was.
-	f.Category = categorize.Guess(text, "")
-	if f.Category == "" {
-		f.Category = CategoryFor(t)
-	}
+	f.Category = CategoryFor(t)
 	if f.Category == "" && s.Models != nil {
 		if in, err := s.Models.Intent(ctx, hh, 0, text+" (paid to "+merchant+")", s.now()); err == nil && in != nil &&
 			strings.HasPrefix(in.Category, "Expenses:") {
