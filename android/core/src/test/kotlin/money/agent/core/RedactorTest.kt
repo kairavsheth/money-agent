@@ -39,7 +39,9 @@ class RedactorTest {
         val inputs = shared.keys + phone.keys + listOf("9876543210 called", "IFSC HDFC0001234 acct 50100123456789")
         for (s in inputs) {
             val out = Redactor.redact(s)
-            assertFalse(Regex("""\d{8,}""").containsMatchIn(out.replace(Regex("""[ -]"""), "")), "digits left in $out")
+            // Dash-written dates (due dates) are kept on purpose; nothing else may keep 8 digits.
+            val noDates = out.replace(Regex("""\b\d{1,2}-\d{1,2}-\d{2,4}\b|\b\d{4}-\d{2}-\d{2}\b"""), "")
+            assertFalse(Regex("""\d{8,}""").containsMatchIn(noDates.replace(Regex("""[ -]"""), "")), "digits left in $out")
         }
     }
 
