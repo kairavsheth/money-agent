@@ -116,6 +116,8 @@ func (s *session) runRecord(ctx context.Context, c router.ToolCall) (out any, ok
 		}
 	case "card_statements":
 		out, err = s.cardStatements(ctx)
+	case "list_subscriptions":
+		out, err = s.subscriptions(ctx)
 	case "transaction_sources":
 		var in struct {
 			EntryIDs []int64 `json:"entry_ids"`

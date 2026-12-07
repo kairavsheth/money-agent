@@ -83,13 +83,28 @@ func RecordMandate(ctx context.Context, q db.Q, m Mandate) (int64, error) {
 	if m.Status == "" {
 		m.Status = "active"
 	}
+	if m.MerchantKey == "" {
+		m.MerchantKey = merchantKey(m.Payee, "")
+	}
+	key := mandateKey(m.RegistryID, m.MerchantKey, m.Payee)
+	// The same payee seen with and without the account (an SMS that names none, a statement line).
+	var known string
+	err := q.QueryRow(ctx, `SELECT dedupe_key FROM mandate WHERE household_id = $1 AND merchant_key = $2
+		AND (registry_id IS NULL OR $3::bigint IS NULL OR registry_id = $3) ORDER BY id LIMIT 1`,
+		m.HouseholdID, m.MerchantKey, m.RegistryID).Scan(&known)
+	switch {
+	case err == nil:
+		key = known
+	case !isNoRows(err):
+		return 0, err
+	}
 	var charged *time.Time
 	n := 0
 	if m.Charged {
 		charged, n = &m.Seen, 1
 	}
 	var id int64
-	err := q.QueryRow(ctx, `INSERT INTO mandate (household_id, member_id, registry_id, payee, merchant_key, kind, amount_paise,
+	err = q.QueryRow(ctx, `INSERT INTO mandate (household_id, member_id, registry_id, payee, merchant_key, kind, amount_paise,
 		  recurrence, status, first_seen_on, last_seen_on, last_charged_on, charges, obligation_id, source_raw_event_id, dedupe_key)
 		VALUES ($1, $2, $3, $4, NULLIF($5, ''), $6, $7, NULLIF($8, ''), $9, $10, $10, $11, $12, $13, $14, $15)
 		ON CONFLICT (household_id, dedupe_key) DO UPDATE SET
@@ -98,14 +113,14 @@ func RecordMandate(ctx context.Context, q db.Q, m Mandate) (int64, error) {
 		  recurrence = COALESCE(EXCLUDED.recurrence, mandate.recurrence),
 		  kind = CASE WHEN mandate.kind = 'autopay' THEN EXCLUDED.kind ELSE mandate.kind END,
 		  obligation_id = COALESCE(EXCLUDED.obligation_id, mandate.obligation_id),
+		  registry_id = COALESCE(mandate.registry_id, EXCLUDED.registry_id),
 		  first_seen_on = LEAST(mandate.first_seen_on, EXCLUDED.first_seen_on),
 		  last_seen_on = GREATEST(mandate.last_seen_on, EXCLUDED.last_seen_on),
 		  last_charged_on = GREATEST(mandate.last_charged_on, EXCLUDED.last_charged_on),
 		  charges = mandate.charges + EXCLUDED.charges
 		RETURNING id`,
 		m.HouseholdID, m.MemberID, m.RegistryID, strings.TrimSpace(m.Payee), m.MerchantKey, m.Kind, m.AmountPaise,
-		m.Recurrence, m.Status, today(m.Seen), charged, n, m.ObligationID, m.RawEventID,
-		mandateKey(m.RegistryID, m.MerchantKey, m.Payee)).Scan(&id)
+		m.Recurrence, m.Status, today(m.Seen), charged, n, m.ObligationID, m.RawEventID, key).Scan(&id)
 	return id, err
 }
 
@@ -164,7 +179,8 @@ func mandateOff(ctx context.Context, q db.Q, m Message) (bool, error) {
 // subscription that matched it, if any. Idempotent (only debits not yet counted are added).
 func MandatesFromLedger(ctx context.Context, q db.Q, hh int64, now time.Time) (int, error) {
 	t := today(now)
-	rows, err := q.Query(ctx, `SELECT e.id, e.entry_date, -p.amount_paise, r.id, r.member_id, e.narration,
+	rows, err := q.Query(ctx, `SELECT e.id, e.entry_date, -p.amount_paise, r.id, COALESCE((SELECT a.member_id FROM account_access a WHERE a.registry_id = r.id
+		    AND a.role = 'manager' ORDER BY a.member_id LIMIT 1), r.legal_owner_member_id), e.narration,
 		  (SELECT m.obligation_id FROM obligation_match m JOIN obligation o ON o.id = m.obligation_id
 		    WHERE m.entry_id = e.id AND o.kind = 'subscription' LIMIT 1)
 		FROM posting p
