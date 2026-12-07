@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/kairavsheth/money-agent/backend/agent"
+	"github.com/kairavsheth/money-agent/backend/allow"
 	"github.com/kairavsheth/money-agent/backend/attrib"
 	"github.com/kairavsheth/money-agent/backend/backup"
 	"github.com/kairavsheth/money-agent/backend/bills"
@@ -493,14 +494,24 @@ func (r *Runner) runOne(ctx context.Context, c *claimed) (any, error) {
 		}
 		// Subscription creep: trials ending, services maybe unused, paid twice, splits to repeat.
 		subs, err := agent.ReviewSubscriptions(ctx, r.Sys, *c.hh, r.now())
-		return map[string]any{"obligations": res, "flags": flags, "subscriptions": subs}, err
+		if err != nil {
+			return map[string]any{"obligations": res, "flags": flags, "subscriptions": subs}, err
+		}
+		// Return windows closing, warranties ending, orders paid for that never came.
+		buys, err := agent.ReviewPurchases(ctx, r.Sys, *c.hh, r.now())
+		return map[string]any{"obligations": res, "flags": flags, "subscriptions": subs, "purchases": buys}, err
 
 	case KindFamily:
 		var low int
 		var b bills.Result
 		var d deadlines.Result
+		var al allow.Result
 		var st staff.Result
 		err := db.InTx(ctx, r.Sys, func(tx pgx.Tx) (err error) {
+			// Pocket money due, requests paid, pocket-money budgets.
+			if al, err = allow.Run(ctx, tx, *c.hh, r.now()); err != nil {
+				return
+			}
 			if low, err = floats.CheckLow(ctx, tx, *c.hh, r.now()); err != nil {
 				return
 			}
@@ -514,7 +525,7 @@ func (r *Runner) runOne(ctx context.Context, c *claimed) (any, error) {
 			st, err = staff.Run(ctx, tx, *c.hh, r.now())
 			return
 		})
-		return map[string]any{"floats_low": low, "bills": b, "deadlines": d, "staff": st}, err
+		return map[string]any{"floats_low": low, "bills": b, "deadlines": d, "allowances": al, "staff": st}, err
 
 	case KindParse:
 		return parsers.Fallback(ctx, r.Sys, *c.hh, r.LLM, r.now(), parseBatch)

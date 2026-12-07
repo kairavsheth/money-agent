@@ -119,6 +119,8 @@ type Stats struct {
 	WithTotal int `json:"with_total"`
 	Matched   int `json:"matched"`
 	Ambiguous int `json:"ambiguous"`
+	// What each email says about its order (purchase.go).
+	Purchases PurchaseStats `json:"purchases"`
 }
 
 // Process reads the household's new 'other' emails and matches the open ones. pool is the owner role.
@@ -161,7 +163,11 @@ func Process(ctx context.Context, pool *pgxpool.Pool, hh int64, now time.Time, l
 			}
 			st.Read++
 		}
-		return Match(ctx, tx, hh, now, &st)
+		if err := Match(ctx, tx, hh, now, &st); err != nil {
+			return err
+		}
+		st.Purchases, err = ReadPurchases(ctx, tx, hh, limit)
+		return err
 	})
 	return st, err
 }
