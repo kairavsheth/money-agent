@@ -15,6 +15,7 @@ import (
 	"github.com/kairavsheth/money-agent/backend/contacts"
 	"github.com/kairavsheth/money-agent/backend/contexts"
 	"github.com/kairavsheth/money-agent/backend/db"
+	"github.com/kairavsheth/money-agent/backend/inbox"
 	"github.com/kairavsheth/money-agent/backend/ledger"
 	"github.com/kairavsheth/money-agent/backend/splitwise"
 )
@@ -140,6 +141,9 @@ func Apply(ctx context.Context, q db.Q, c Caller, a Answer, now time.Time) (Answ
 			if err != nil {
 				return err
 			}
+			if err := sharedAnswered(ctx, q, c, a, member, res.Status, now); err != nil {
+				return err
+			}
 			return recordAttribution(ctx, q, a.ProposalID, true)
 		}
 		if err := templateOutcome(ctx, q, a.ProposalID, newStatus != "rejected"); err != nil {
@@ -147,6 +151,10 @@ func Apply(ctx context.Context, q db.Q, c Caller, a Answer, now time.Time) (Answ
 		}
 		if _, err := q.Exec(ctx, `UPDATE txn_proposal SET status = $2, decided_by = $3, decided_at = $4, entry_id = COALESCE($5, entry_id),
 			note = COALESCE(NULLIF($6, ''), note) WHERE id = $1`, a.ProposalID, newStatus, decidedBy, now, res.EntryID, a.Note); err != nil {
+			return err
+		}
+		// The caller's own share question first, so the member who asked hears back.
+		if err := sharedAnswered(ctx, q, c, a, member, newStatus, now); err != nil {
 			return err
 		}
 		ans, _ := json.Marshal(a)
@@ -519,5 +527,53 @@ func setSplitGroup(ctx context.Context, q db.Q, c Caller, pid, group int64) erro
 	_, err = q.Exec(ctx, `UPDATE txn_proposal SET split_group_id = $2, split_group_name = $3,
 		split_with = CASE WHEN COALESCE(cardinality(split_with), 0) = 0 AND cardinality($4::text[]) > 0 THEN $4 ELSE split_with END
 		WHERE id = $1`, pid, group, name, people)
+	return err
+}
+
+// sharedAnswered closes the caller's share question on a payment someone else made, and tells the
+// member who asked (or the payer) what they said.
+func sharedAnswered(ctx context.Context, q db.Q, c Caller, a Answer, payer int64, status string, now time.Time) error {
+	ans, _ := json.Marshal(a)
+	var askedBy *int64
+	err := q.QueryRow(ctx, `UPDATE nudge SET status = 'answered', answered_at = $3, answer = $4
+		WHERE proposal_id = $1 AND member_id = $2 AND kind IN ('asked','context') AND status IN ('pending','digested')
+		RETURNING (payload->>'asked_by')::bigint`, a.ProposalID, c.MemberID, now, ans).Scan(&askedBy)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = nil
+	}
+	if err != nil {
+		return err
+	}
+	to := payer
+	if askedBy != nil {
+		to = *askedBy
+	}
+	if to == c.MemberID || to == 0 {
+		return nil
+	}
+	var who, cp, cat string
+	var amt int64
+	if err := q.QueryRow(ctx, `SELECT m.display_name, p.amount_paise, coalesce(nullif(btrim(p.counterparty), ''), 'an unknown payee'), coalesce(a.name, '')
+		FROM txn_proposal p JOIN member m ON m.id = $2 LEFT JOIN account a ON a.id = p.category_account_id
+		WHERE p.id = $1`, a.ProposalID, c.MemberID).Scan(&who, &amt, &cp, &cat); err != nil {
+		return err
+	}
+	title := fmt.Sprintf("%s answered about %s at %s", who, splitwise.Rupees(amt), cp)
+	switch {
+	case status == "rejected":
+		title = fmt.Sprintf("%s says %s at %s wasn't a payment", who, splitwise.Rupees(amt), cp)
+	case cat != "":
+		parts := strings.Split(cat, ":")
+		if len(parts) > 1 {
+			parts = parts[1:]
+		}
+		title = fmt.Sprintf("%s filed %s at %s as %s", who, splitwise.Rupees(amt), cp, strings.Join(parts, " · "))
+	}
+	payload := map[string]any{"proposal_id": a.ProposalID, "by_member_id": c.MemberID, "status": status}
+	if n := strings.TrimSpace(a.Note); n != "" {
+		payload["note"] = n
+	}
+	_, err = inbox.Open(ctx, q, inbox.Item{HouseholdID: c.HouseholdID, MemberID: &to, Kind: "shared_answer",
+		DedupeKey: fmt.Sprintf("shared_answer:%d:%d:%d", a.ProposalID, c.MemberID, now.Unix()), Title: title, Payload: payload})
 	return err
 }

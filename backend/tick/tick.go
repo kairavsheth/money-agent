@@ -30,6 +30,7 @@ import (
 	"github.com/kairavsheth/money-agent/backend/invest"
 	"github.com/kairavsheth/money-agent/backend/ledger"
 	"github.com/kairavsheth/money-agent/backend/oblig"
+	"github.com/kairavsheth/money-agent/backend/orders"
 	"github.com/kairavsheth/money-agent/backend/parsers"
 	"github.com/kairavsheth/money-agent/backend/places"
 	"github.com/kairavsheth/money-agent/backend/settle"
@@ -322,6 +323,11 @@ func (r *Runner) runOne(ctx context.Context, c *claimed) (any, error) {
 		if err != nil {
 			return map[string]any{"bookings": bk}, err
 		}
+		// Order, invoice and bill emails: matched to the payment they name, across members' mailboxes.
+		ord, err := orders.Process(ctx, r.Sys, *c.hh, r.now(), bookingBatch)
+		if err != nil {
+			return map[string]any{"bookings": bk, "orders": ord}, err
+		}
 		var res contexts.RunResult
 		var placed, purged int
 		err = db.InTx(ctx, r.Sys, func(tx pgx.Tx) (err error) {
@@ -335,7 +341,7 @@ func (r *Runner) runOne(ctx context.Context, c *claimed) (any, error) {
 			res, err = contexts.Run(ctx, tx, *c.hh, r.now())
 			return
 		})
-		return map[string]any{"bookings": bk, "contexts": res, "placed": placed, "fixes_purged": purged}, err
+		return map[string]any{"bookings": bk, "orders": ord, "contexts": res, "placed": placed, "fixes_purged": purged}, err
 
 	case KindSWMatch:
 		var res splitwise.MatchResult

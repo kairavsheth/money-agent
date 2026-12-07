@@ -24,6 +24,8 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -63,6 +65,7 @@ import money.agent.app.sync.SyncEngine
 import money.agent.core.Money
 import money.agent.core.api.SourceKind
 import money.agent.core.api.TxnSource
+import money.agent.core.api.AskMember
 import money.agent.core.api.TxnComment
 import money.agent.core.api.TxnSources
 import money.agent.core.api.TxnView
@@ -81,6 +84,8 @@ class TxnSourcesViewModel @Inject constructor(private val engine: SyncEngine) : 
             /** What can be changed outside a card (a Splitwise share): posted transactions only. */
             val view: TxnView? = null,
             val comments: List<TxnComment> = emptyList(),
+            /** Household members who can be asked about it ("Ask Dad"); empty when it can't be. */
+            val asks: List<AskMember> = emptyList(),
             val busy: Boolean = false,
             val message: String? = null,
         ) : State
@@ -105,7 +110,8 @@ class TxnSourcesViewModel @Inject constructor(private val engine: SyncEngine) : 
                     val comments = runCatching {
                         if (entry != null) api.txnComments(entry).comments else api.proposalComments(t.proposalId ?: proposalId!!).comments
                     }.getOrDefault(emptyList())
-                    State.Loaded(t, view, comments)
+                    val asks = (t.proposalId ?: proposalId)?.let { p -> runCatching { api.asks(p).members }.getOrNull() }.orEmpty()
+                    State.Loaded(t, view, comments, asks)
                 }
             } catch (e: Exception) {
                 State.Failed(e.message ?: "Couldn't load where this came from")
@@ -136,6 +142,11 @@ class TxnSourcesViewModel @Inject constructor(private val engine: SyncEngine) : 
 
     fun addComment(text: String) = act(null) { api, s ->
         api.addComment(s.txn.entryId, s.txn.proposalId ?: key?.second, text)
+    }
+
+    /** Asks [member] about this payment; [text] (optional) goes with it as a comment. */
+    fun ask(member: AskMember, text: String) = act("Asked ${member.name}. It shows on their phone") { api, s ->
+        api.askMember(s.txn.proposalId ?: key?.second ?: error("can't ask about this one"), member.memberId, text)
     }
 
     fun deleteComment(id: Long) = act("Comment deleted") { api, _ -> api.deleteComment(id) }
@@ -196,6 +207,7 @@ private fun SourcesContent(st: TxnSourcesViewModel.State.Loaded, vm: TxnSourcesV
             Spacer(Modifier.height(12.dp))
         }
         st.view?.let { v -> item { EditPart(v, st.busy, vm) } }
+        if (st.asks.isNotEmpty()) item { AskPart(st.asks, st.busy, vm) }
         item { CommentsPart(st.comments, st.busy, vm) }
         if (t.facts.isNotEmpty()) {
             items(t.facts) { f ->
@@ -337,6 +349,56 @@ private fun EditPart(v: TxnView, busy: Boolean, vm: TxnSourcesViewModel) {
                     val inIt = id in v.contextIds
                     FilterChip(selected = inIt, enabled = !busy, onClick = { vm.setBudget(id, !inIt, b.label) }, label = { Text(b.label) })
                 }
+            }
+        }
+        HorizontalDivider(Modifier.padding(top = 8.dp))
+    }
+}
+
+/**
+ * "Ask Dad": hand this one payment to another member to file or explain. Shows who was asked, who
+ * answered, and who sees it because the order email or the alert reached them.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AskPart(list: List<AskMember>, busy: Boolean, vm: TxnSourcesViewModel) {
+    var asking by remember { mutableStateOf<AskMember?>(null) }
+    var text by rememberSaveable { mutableStateOf("") }
+    Column(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text("Ask someone", style = MaterialTheme.typography.titleSmall)
+        list.filter { it.status.isNotEmpty() }.forEach { m ->
+            val line = when {
+                m.status == "pending" && m.why == "asked" -> "${m.name} was asked, no answer yet"
+                m.status == "pending" && m.why == "order" -> "The order email went to ${m.name}; they're asked what it was"
+                m.status == "answered" -> "${m.name} answered"
+                m.why == "order" -> "${m.name} sees it: the order email went to them"
+                m.why == "repeat" -> "${m.name} sees it: the alert reached them too"
+                else -> "${m.name} sees it"
+            }
+            Text(line, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            list.forEach { m ->
+                AssistChip(
+                    onClick = { asking = m },
+                    enabled = !busy,
+                    label = { Text(if (m.status == "pending" && m.why == "asked") "Ask ${m.name} again" else "Ask ${m.name}") },
+                )
+            }
+        }
+        asking?.let { m ->
+            OutlinedTextField(
+                value = text,
+                onValueChange = { if (it.length <= 500) text = it },
+                enabled = !busy,
+                placeholder = { Text("What should ${m.name} tell you? (optional)") },
+                shape = RoundedCornerShape(20.dp),
+                maxLines = 3,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = { vm.ask(m, text.trim()); text = ""; asking = null }, enabled = !busy) { Text("Send to ${m.name}") }
+                TextButton(onClick = { asking = null }, enabled = !busy) { Text("Cancel") }
             }
         }
         HorizontalDivider(Modifier.padding(top = 8.dp))
