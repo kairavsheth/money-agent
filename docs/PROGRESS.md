@@ -220,13 +220,39 @@ Exit check: at least 60% auto-posted with under 2% edited.
   (Qwen3, then Haiku), wired into `/tick` when a provider key is set. Values come back as printed and are
   literal-checked; the amount becomes paise in code. `router.SMSLabel` builds the label for `Record`.
 
+- Tool loops (`RunTools`, `docs/router.md`): multi-turn tool use on the Claude API and Bedrock for the
+  agent's conversation tasks, with tool-input validation, a final-answer check and a step limit.
+
+### Agent loop (built 2026-12-07, not yet on real data)
+
+- `backend/agent`, migration 060. Read tools run as the member under row-level security:
+  `household_overview`, `find_transactions`, `summarize_spending`, `compare_periods`, `find_unusual`
+  (possible duplicates, unusual amounts for a payee, monthly price changes, large first payments to new
+  payees, categories on course to overshoot their 3-month average). All arithmetic is code; any rupee
+  figure in an answer or card that no tool returned is sent back to the model.
+- Context-lane writes: `post_card` (passes only; `agent_insight` / `agent_question` inbox items, tap
+  options when sure, a stable key so nothing repeats), `tag_context`, `remember` (`agent_note`). Each is
+  an `agent_log` row with its undo; `GET /agent/actions`, `POST /agent/actions/{id}/undo`.
+- Passes from `/tick` (job `agent`) for members with a phone: after new transactions (at most every 2
+  hours), every evening from 21:00 IST, and Sundays from 18:00 IST (`weekly_review`, Sonnet, with a
+  "Your week" card). Every run is an `agent_run` row.
+- `POST /ask` (History's Ask box): agentic chat with follow-ups (`conversation_id`) and "think harder"
+  (`deep`, `chat_deep`); without a model it falls back to dictation's fixed questions.
+  `POST /agent/cards/{id}/reply` takes a tapped option or the member's own words.
+
+### Agent loop: not yet
+
+- Live run against the real household: prompts and card thresholds are tuned only on synthetic data.
+- The app shows the answer only: cited entries, follow-up chips and "think harder" aren't drawn yet,
+  and agent cards take free text once the card `reply` field (inbox cards PR) lands.
+- Money-lane proposals (`propose_txn`, `propose_split`), obligations and reminders as agent tools.
+
 ### Model router: not yet
 
 - Calling `Record` when a member confirms or edits a model-parsed proposal (the answers flow), so models
   are scored on real confirmations.
 - Live smoke test of both providers once keys exist: Workers AI's `response_format` json_schema on
   Qwen3 and gpt-oss, and Claude structured outputs, are tested only against canned responses.
-- Tool-use (multi-turn) calls for the agent loop; `Run` is single-shot structured output.
 - Jev: no provider client yet; add it to `models.yaml` as a candidate when one exists.
 
 ## P5 Investments and capital-gains tax (built, not yet on real documents)

@@ -110,7 +110,8 @@ All requests are HTTPS to the Cloud Run service. Every phone request is signed w
 | `POST /locations` | The phone's coarse fixes (with permission), clustered into household places; raw fixes kept 30 days |
 | `GET /proposals/{id}/card`, `POST /proposals/{id}/reply`, `POST /proposals/{id}/say` | A payment as an editable card (also after it was filed); a reply in the member's own words (typed or spoken) that is read and filed; `say` only reads it back |
 | `PATCH/DELETE /accounts/{id}`, `POST /accounts/{id}/restore`, `POST /accounts/{id}/reply` | Rename an account, fix its kind, bank or digits, hand it to another member, set who uses it, confirm one registered from a message; DELETE is "not ours" (new payments ignored, history and unanswered payments kept, hidden); restore is its Undo; reply takes "Dad's" or a name, and answers "not ours" with a question (words never archive) |
-| `POST /ask` | Chat with the agent |
+| `POST /ask` | Chat with the agent: answers from the member's records with tools, follow-ups by `conversation_id`, `deep` for "think harder" |
+| `POST /agent/cards/{id}/reply`, `GET /agent/actions`, `POST /agent/actions/{id}/undo` | Answer an agent card (option or words); list and undo what the agent did |
 | `POST /contacts/link` | Link a contact to a Splitwise user and UPI IDs (phone hash only) |
 | `POST/GET/DELETE /splitwise/link` | The member links (consent URL), checks or unlinks their own Splitwise through Composio |
 | `GET /gmail/mailboxes`, `POST /gmail/link`, `PUT/DELETE /gmail/mailboxes/{id}` | The household's mailboxes: link (Google sign-in URL), relabel, set whose mail it is or share it, edit aliases, remove |
@@ -206,7 +207,8 @@ All requests are HTTPS to the Cloud Run service. Every phone request is signed w
   - Each job is idempotent and finishes well inside Cloud Run's request timeout. Long work is split into chunks.
   - Nothing may poll Neon or hold connections open between requests: idle compute must be allowed to sleep, or the free CU-hours run out. Use a short-lived connection per request (or Neon's pooled endpoint).
 - **agent**
-  - Runs on each event, and daily at 21:00 IST through `/tick`.
+  - Runs after new events (at most every 2 hours), daily at 21:00 IST and weekly on Sundays through `/tick`, for each member with a phone, as that member (row-level security). Built so far: read tools over transactions, budgets, obligations and notes, plus `post_card`, `tag_context` and `remember` (`backend/agent`, docs/PROGRESS.md).
+  - Every figure it states comes from a tool; an answer or card naming a rupee figure no tool returned goes back to the model.
   - Tools: `sql_read` (read-only role, views only), `propose_txn`, `propose_split`, `upsert_context`, `open_obligation`, `close_obligation`, `schedule_reminder`, `draft_email`, `explain_tax_run`, `ask_user`.
   - Every call is written to `agent_log`. Context-lane writes can be undone from the app.
 - **tax**

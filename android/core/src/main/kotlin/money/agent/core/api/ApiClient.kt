@@ -20,13 +20,17 @@ fun interface Transport {
     fun send(method: String, url: String, headers: Map<String, String>, body: ByteArray?): Pair<Int, ByteArray>
 }
 
-class UrlConnectionTransport(private val timeoutMs: Int = 15_000) : Transport {
+class UrlConnectionTransport(
+    private val timeoutMs: Int = 15_000,
+    /** Reading waits longer: the agent's answers (POST /ask) take a model several tool steps. */
+    private val readTimeoutMs: Int = 90_000,
+) : Transport {
     override fun send(method: String, url: String, headers: Map<String, String>, body: ByteArray?): Pair<Int, ByteArray> {
         val c = URL(url).openConnection() as HttpURLConnection
         try {
             c.requestMethod = method
             c.connectTimeout = timeoutMs
-            c.readTimeout = timeoutMs
+            c.readTimeout = maxOf(timeoutMs, readTimeoutMs)
             c.instanceFollowRedirects = false
             headers.forEach { (k, v) -> c.setRequestProperty(k, v) }
             if (body != null) {
@@ -156,6 +160,9 @@ class ApiClient(
     fun bookings(): Bookings = call("GET", "/bookings", null, null, Bookings.serializer())
 
     fun dictate(t: DictationText): DictationCard = call("POST", "/dictation", t, DictationText.serializer(), DictationCard.serializer())
+
+    /** Asks the agent; it answers from the household's records with its tools. */
+    fun ask(req: AskRequest): AskAnswer = call("POST", "/ask", req, AskRequest.serializer(), AskAnswer.serializer())
 
     /** Audio dictation (the server transcribes it); [transcript] is the phone's own reading, if any. */
     fun dictateAudio(clientId: String, recordedAt: String, audio: ByteArray, mime: String, transcript: String? = null): DictationCard {
