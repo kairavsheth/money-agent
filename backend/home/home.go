@@ -285,6 +285,8 @@ func inboxCards(it InboxItem, env Env) []Card {
 		return []Card{c}
 	case "registry_prompt":
 		return []Card{accountCard(c, it, p, env)}
+	case "agent_insight", "agent_question":
+		return []Card{agentCard(it, c)}
 	case "gmail_relink":
 		c.Actions = []Action{{Label: "Sign in again", Primary: true, Type: LinkGmail, Body: map[string]any{"connection_id": p["connection_id"]}},
 			dismiss(it.ID, "Not now", false)}
@@ -337,6 +339,10 @@ func tagFor(kind string) (string, int) {
 		return "To approve", 4
 	case "registry_prompt":
 		return "Account", 2
+	case "agent_question":
+		return "Question", 2
+	case "agent_insight":
+		return "Noticed", 3
 	case "digest":
 		return "Today", 5
 	case "sync_error", "books_mismatch", "unsupported_currency":

@@ -39,6 +39,7 @@ import money.agent.core.api.ApiException
 import money.agent.core.api.ApiJson
 import money.agent.core.Money
 import money.agent.core.looksLikeQuestion
+import money.agent.core.api.AskRequest
 import money.agent.core.api.Proposal
 import money.agent.core.api.RegisterRequest
 import money.agent.core.api.Bill
@@ -956,13 +957,10 @@ class MainViewModel @Inject constructor(
         }
     }
 
-    /** Sends a typed question to the agent (as dictation text) and returns its answer line. */
+    /** Sends a typed question to the agent (POST /ask) and returns its answer. */
     private fun askInner(q: String): String? {
         val api = engine.api() ?: return null
-        val card = api.dictate(DictationText(newClientId(), q, now()))
-        val res = card.result as? JsonObject
-        return res?.get("answer")?.jsonPrimitive?.content
-            ?: if (card.status == DictationCard.NOT_UNDERSTOOD) "I couldn't work that out. Try “how much on food this month?”" else null
+        return api.ask(AskRequest(q)).answer.takeIf { it.isNotBlank() }
     }
 
     /** Money still open with someone or something: what the Pending button lists. */

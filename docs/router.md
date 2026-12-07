@@ -24,6 +24,35 @@ case err != nil:                           // a programming or database error
 `res.Output` is a validated JSON object, `res.Model` the model that produced it, `res.CallID` its
 `model_call` row. Never fall back to a default when the router fails.
 
+## Tool loops (conversation tasks)
+
+`agent_daily`, `chat`, `chat_deep` and `weekly_review` run as tool loops through `RunTools`: the model
+calls tools the caller defines, the caller runs them, and the model ends with an answer that must
+match the output schema.
+
+```go
+res, err := rt.RunTools(ctx, router.Converse{
+	HouseholdID: hh, Task: "chat", Subject: "agent_run:7",
+	System: prompt, History: earlierTurns, Input: question,
+	Tools:  tools,                                   // name, description, input JSON schema
+	Run:    func(ctx context.Context, c router.ToolCall) (string, error) { ... },
+	Schema: answerSchema,
+	Check:  func(out json.RawMessage, toolText string) error { ... }, // optional
+})
+```
+
+- One loop stays on one model and route: the provider's own content blocks (thinking, tool calls) go
+  back verbatim on the next step. A failing model restarts the loop on the next route or candidate.
+- A tool input that doesn't match its schema, an unknown tool, or a `Run` error goes back to the model
+  as a failed tool result, so it can try again.
+- `Check` tests the final answer against everything the tools returned; a failure goes back to the
+  model once with the reason, then counts as an invalid answer (step up).
+- `MaxSteps` (default 8) bounds tool steps; after it the model is told to answer from what it has.
+- Every step is a `model_call` row (attempt counts steps). Tool loops are for context and text tasks
+  only: money tasks are refused.
+- Providers: Claude API (`tools`, `tool_choice` left auto, `output_config.format` for the answer) and
+  Bedrock Converse (`toolConfig`, `outputConfig.textFormat`). Workers AI has no tool loop.
+
 ### Schemas
 
 Write schemas in the subset structured-output APIs accept: `type` (a list may include `"null"`),
