@@ -228,7 +228,7 @@ data class AskMember(
 data class AskMembers(val members: List<AskMember> = emptyList())
 
 @Serializable
-data class AskRequest(@SerialName("member_id") val memberId: Long, val text: String = "")
+data class AskMemberRequest(@SerialName("member_id") val memberId: Long, val text: String = "")
 
 /** A posted transaction's detail: what can be changed on it outside a card (a Splitwise share). */
 @Serializable

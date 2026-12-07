@@ -146,7 +146,7 @@ class TxnSourcesViewModel @Inject constructor(private val engine: SyncEngine) : 
 
     /** Asks [member] about this payment; [text] (optional) goes with it as a comment. */
     fun ask(member: AskMember, text: String) = act("Asked ${member.name}. It shows on their phone") { api, s ->
-        api.ask(s.txn.proposalId ?: key?.second ?: error("can't ask about this one"), member.memberId, text)
+        api.askMember(s.txn.proposalId ?: key?.second ?: error("can't ask about this one"), member.memberId, text)
     }
 
     fun deleteComment(id: Long) = act("Comment deleted") { api, _ -> api.deleteComment(id) }

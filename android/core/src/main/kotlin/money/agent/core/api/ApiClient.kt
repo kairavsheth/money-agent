@@ -281,8 +281,8 @@ class ApiClient(
     fun asks(proposalId: Long): AskMembers = call("GET", "/proposals/$proposalId/asks", null, null, AskMembers.serializer())
 
     /** "Ask Dad": the member gets this payment as a card to file or explain. */
-    fun ask(proposalId: Long, memberId: Long, text: String = ""): AskMembers =
-        call("POST", "/proposals/$proposalId/ask", AskRequest(memberId, text), AskRequest.serializer(), AskMembers.serializer())
+    fun askMember(proposalId: Long, memberId: Long, text: String = ""): AskMembers =
+        call("POST", "/proposals/$proposalId/ask", AskMemberRequest(memberId, text), AskMemberRequest.serializer(), AskMembers.serializer())
 
     fun deleteComment(id: Long) {
         call<Unit, Unit>("DELETE", "/comments/$id", null, null, null)
