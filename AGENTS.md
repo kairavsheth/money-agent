@@ -103,9 +103,11 @@ All requests are HTTPS to the Cloud Run service. Every phone request is signed w
 | `POST /dictation` | Audio upload; returns the parsed intent and a confirm card |
 | `POST /confirm` | Confirm or reject a proposal or card |
 | `GET  /inbox`, `/timeline`, `/people`, `/contexts`, `/reminders` | Screens |
-| `GET  /home` | The phone's one screen: glance figures (month spent, active budget, net with people) and the cards that need the member, each with the one-tap actions the phone runs (`call`, `change`, `pay`, `copy`, `link_splitwise`, `link_gmail`, `snooze`) |
+| `GET  /home` | The phone's one screen: glance figures (month spent, active budget, net with people) and the cards that need the member, each with the one-tap actions the phone runs (`call`, `change`, `pay`, `copy`, `link_splitwise`, `link_gmail`, `snooze`, `edit_account`). A payment card also carries `txn`: amount, payee, account, the category (filled in when known), and the options that answer its one question |
 | `GET  /timeline` | History and search: one row per transaction (`?q=`, `?context_id=`, `?before=`, `?days=`) |
 | `POST /inbox/{id}/dismiss` | "Got it" on a card |
+| `GET /proposals/{id}/card`, `POST /proposals/{id}/reply`, `POST /proposals/{id}/say` | A payment as an editable card (also after it was filed); a reply in the member's own words (typed or spoken) that is read and filed; `say` only reads it back |
+| `PATCH/DELETE /accounts/{id}`, `POST /accounts/{id}/reply` | Rename an account, fix its kind, bank or digits, hand it to another member, set who uses it, confirm one registered from a message; DELETE is "not ours" (new payments ignored, history kept); reply takes "Dad's", a name or "not ours" in words |
 | `POST /ask` | Chat with the agent |
 | `POST /contacts/link` | Link a contact to a Splitwise user and UPI IDs (phone hash only) |
 | `POST/GET/DELETE /splitwise/link` | The member links (consent URL), checks or unlinks their own Splitwise through Composio |

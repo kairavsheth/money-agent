@@ -32,7 +32,77 @@ data class HomeCard(
     val body: String? = null,
     val at: String? = null,
     val actions: List<CardAction> = emptyList(),
+    /** Set on a transaction card: the payment, and the choices that fit it. */
+    val txn: CardTxn? = null,
+) {
+    /** The registry account an account card is about (from its edit action). */
+    val accountId: Long? get() = actions.firstOrNull { it.type == CardAction.EDIT_ACCOUNT && (it.accountId ?: 0) > 0 }?.accountId
+}
+
+/** A choice on a card: [key] goes back to the server, [label] is what the member reads. */
+@Serializable
+data class CardOption(val key: String, val label: String)
+
+/** A payment as a card shows it. Tapping an option answers it; anything else is said in words. */
+@Serializable
+data class CardTxn(
+    @SerialName("proposal_id") val proposalId: Long,
+    val status: String = "pending",
+    @SerialName("amount_paise") val amountPaise: Long,
+    val direction: String = "debit",
+    val merchant: String = "",
+    val account: String = "",
+    val via: String = "",
+    val at: String? = null,
+    val category: String? = null,
+    @SerialName("category_label") val categoryLabel: String? = null,
+    val guessed: Boolean = false,
+    val note: String? = null,
+    /** me | family | shared | member:<id> */
+    val `for`: String? = null,
+    @SerialName("context_id") val contextId: Long? = null,
+    val question: String = "",
+    @SerialName("category_options") val categoryOptions: List<CardOption> = emptyList(),
+    @SerialName("for_options") val forOptions: List<CardOption> = emptyList(),
+    val contexts: List<CardOption> = emptyList(),
+    val editable: Boolean = true,
+) {
+    val isSpend: Boolean get() = direction == "debit"
+    val filed: Boolean get() = status == "confirmed" || status == "edited" || status == "auto_posted"
+
+    /** The answer that files it as [category] for [forKey] (me | family | shared | member:<id>). */
+    fun answer(category: String?, forKey: String?, contextId: Long?, note: String? = null): Answer {
+        val (spentFor, member) = when {
+            forKey == null || !isSpend -> null to null
+            forKey == "me" -> SpentFor.MEMBER to null
+            forKey.startsWith("member:") -> SpentFor.MEMBER to forKey.removePrefix("member:").toLongOrNull()
+            else -> forKey to null
+        }
+        val chosen = category ?: this.category
+        val keep = chosen != null && chosen == this.category
+        return Answer(
+            proposalId = proposalId,
+            // Keeping what's there confirms it (the guess, the auto-post or what was filed before).
+            action = if (keep) Answer.CONFIRM else Answer.CHANGE,
+            category = if (keep) null else chosen,
+            note = note,
+            spentFor = spentFor,
+            spentForMemberId = member,
+            contextId = contextId ?: if (this.contextId != null) 0L else null,
+        )
+    }
+}
+
+/** What the server made of a reply in words. */
+@Serializable
+data class CardReply(
+    val filed: Boolean = false,
+    val done: String? = null,
+    val question: String? = null,
 )
+
+@Serializable
+data class ReplyText(val text: String)
 
 @Serializable
 data class CardAction(
@@ -49,6 +119,7 @@ data class CardAction(
     val note: String? = null,
     val text: String? = null,
     val hours: Int? = null,
+    @SerialName("account_id") val accountId: Long? = null,
     /** What to show once it worked. */
     val done: String? = null,
     /** The card goes away once it worked. */
@@ -63,6 +134,8 @@ data class CardAction(
         /** POST /gmail/link with [body] (connection_id), then open the returned url. */
         const val LINK_GMAIL = "link_gmail"
         const val SNOOZE = "snooze"
+        /** Opens the account editor for [accountId] (none: a new account). */
+        const val EDIT_ACCOUNT = "edit_account"
     }
 }
 
@@ -86,4 +159,6 @@ data class TimelineRow(
     /** spend | income | transfer */
     val kind: String,
     val contexts: List<String> = emptyList(),
+    /** The member's own captured payment behind it, which they can change. */
+    @SerialName("proposal_id") val proposalId: Long? = null,
 )

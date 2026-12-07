@@ -211,10 +211,12 @@ private fun ChangeForm(
             members?.members.orEmpty().filter { it.id != members?.me }.map { ForChoice(it.displayName, SpentFor.MEMBER, it.id) }
     }
     var forChoice by remember { mutableStateOf(choices.first()) }
+    // Picking a category selects it; Save files it, so a note can still be added.
+    var picked by remember { mutableStateOf<String?>(null) }
     val direction = subject.direction
     val filtered = options.filter { query.isBlank() || it.contains(query.trim(), ignoreCase = true) }
     val typed = ChangeActivity.normalise(query, direction)
-    fun change(c: String) = onAnswer(AnswerInput(Answer.CHANGE, c, note, forChoice.spentFor, forChoice.memberId))
+    fun change(c: String) { picked = c; query = "" }
 
     Column(Modifier.padding(20.dp).fillMaxWidth()) {
         Text(subject.title, style = MaterialTheme.typography.titleMedium)
@@ -232,7 +234,10 @@ private fun ChangeForm(
                 modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
             ) { Text("Keep ${Nudger.shortCategory(sug)}") }
         }
-        OutlinedTextField(query, { query = it }, label = { Text("Category") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        picked?.let { p ->
+            Text("Category: ${Nudger.shortCategory(p)}", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 6.dp))
+        }
+        OutlinedTextField(query, { query = it }, label = { Text(if (picked == null) "Category" else "Another category") }, singleLine = true, modifier = Modifier.fillMaxWidth())
         LazyColumn(Modifier.heightIn(max = 220.dp)) {
             if (typed != null && typed !in options) item {
                 Text("New: $typed", Modifier.fillMaxWidth().clickable { change(typed) }.padding(vertical = 10.dp))
@@ -247,6 +252,10 @@ private fun ChangeForm(
             Spacer(Modifier.weight(1f))
             TextButton(onClick = onCancel) { Text("Cancel") }
             Spacer(Modifier.width(4.dp))
+            Button(
+                enabled = picked != null,
+                onClick = { picked?.let { onAnswer(AnswerInput(Answer.CHANGE, it, note, forChoice.spentFor, forChoice.memberId)) } },
+            ) { Text("Save") }
         }
     }
 }

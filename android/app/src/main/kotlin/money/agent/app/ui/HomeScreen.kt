@@ -50,7 +50,9 @@ import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.NavigationDrawerItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -90,6 +92,7 @@ import money.agent.core.Money
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
+import money.agent.core.api.Answer
 import money.agent.core.api.CardAction
 import money.agent.core.api.Glance
 import money.agent.core.api.GmailLinkRequest
@@ -113,14 +116,14 @@ object HomeColors {
 
 /** Pages the menu opens over the home screen; null is home. */
 enum class Page(val title: String) {
-    PLANS("Plans, budgets and bills"), PEOPLE("People and Splitwise"), EMAIL("Email"), CAPTURED("Captured messages"), BACKFILL("Read past history"), SETUP("Settings")
+    ACCOUNTS("Accounts and cards"), PLANS("Plans, budgets and bills"), PEOPLE("People and Splitwise"), EMAIL("Email"), CAPTURED("Captured messages"), BACKFILL("Read past history"), SETUP("Settings")
 }
 
 private enum class Sheet { SEARCH, HISTORY, PENDING }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun HomeScreen(vm: MainViewModel, openPage: (Page) -> Unit) {
+fun HomeScreen(vm: MainViewModel, openPage: (Page) -> Unit, openTxn: (entryId: Long?, proposalId: Long?) -> Unit = { _, _ -> }) {
     val ui by vm.home.collectAsStateWithLifecycle()
     val plans by vm.plans.collectAsStateWithLifecycle()
     val toast by vm.toast.collectAsStateWithLifecycle()
@@ -132,12 +135,23 @@ fun HomeScreen(vm: MainViewModel, openPage: (Page) -> Unit) {
     var historyContext by remember { mutableStateOf<Long?>(null) }
     var dictating by remember { mutableStateOf(false) }
     var paying by remember { mutableStateOf<PayTarget?>(null) }
+    var editingAccount by remember { mutableStateOf<Long?>(null) }
+    val undo by vm.undo.collectAsStateWithLifecycle()
+    val questions by vm.cardQuestions.collectAsStateWithLifecycle()
+    val txnEdit by vm.txnEdit.collectAsStateWithLifecycle()
 
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(Unit) { lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { vm.refreshHome() } }
     LaunchedEffect(toast) {
         toast?.let { snackbar.showSnackbar(it); vm.toast.value = null }
     }
+    LaunchedEffect(undo) {
+        val u = undo ?: return@LaunchedEffect
+        val r = snackbar.showSnackbar(u.message, actionLabel = "Undo", duration = SnackbarDuration.Short)
+        if (r == SnackbarResult.ActionPerformed) vm.undoFile(u.cardId)
+        vm.undo.value = null
+    }
+    LaunchedEffect(Unit) { vm.loadCategories() }
 
     fun act(card: HomeCard, a: CardAction) {
         when (a.type) {
@@ -148,6 +162,7 @@ fun HomeScreen(vm: MainViewModel, openPage: (Page) -> Unit) {
                 context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText(card.title, a.text.orEmpty()))
                 vm.toast.value = a.done ?: "Copied"
             }
+            CardAction.EDIT_ACCOUNT -> { vm.refreshAccounts(); editingAccount = a.accountId ?: 0L }
             CardAction.LINK_SPLITWISE -> vm.linkSplitwise { url -> openUrl(context, url) }
             CardAction.LINK_GMAIL -> {
                 val id = (a.body as? JsonObject)?.get("connection_id")?.jsonPrimitive?.longOrNull
@@ -213,7 +228,26 @@ fun HomeScreen(vm: MainViewModel, openPage: (Page) -> Unit) {
                             }
                         }
                         ui.error?.let { e -> item { Text(e, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) } }
-                        items(cards, key = { it.id }) { c -> HomeCardView(c, ui.running) { a -> act(c, a) } }
+                        items(cards, key = { it.id }) { c ->
+                            val t = c.txn
+                            val busy = ui.running?.startsWith(c.id + "/") == true
+                            if (t != null && t.editable) {
+                                TxnCardView(
+                                    tag = c.tag,
+                                    at = c.at,
+                                    txn = t,
+                                    busy = busy,
+                                    question = questions[c.id],
+                                    allCategories = vm.allCategories,
+                                    onFile = { ans, done -> vm.fileCard(c, ans, done) },
+                                    onReply = { text -> vm.replyToCard(c, t.proposalId, text) },
+                                    onReject = { vm.fileCard(c, Answer(t.proposalId, Answer.REJECT, note = "not a payment"), "Left out: not a payment") },
+                                    onOpenTxn = { openTxn(null, t.proposalId) },
+                                )
+                            } else {
+                                HomeCardView(c, ui.running, onAccountReply = { id, text -> vm.replyToAccount(c, id, text) }) { a -> act(c, a) }
+                            }
+                        }
                         if (ui.home != null && cards.isEmpty()) item { CaughtUp() }
                     }
                 }
@@ -230,6 +264,37 @@ fun HomeScreen(vm: MainViewModel, openPage: (Page) -> Unit) {
     }
     if (dictating) DictateSheet(vm) { dictating = false; vm.refreshHome() }
     paying?.let { t -> PayDialog(t, onDismiss = { paying = null }) }
+    editingAccount?.let { id -> AccountEditor(vm, id.takeIf { it > 0 }) { editingAccount = null } }
+    txnEdit?.let { e -> TxnEditSheet(vm, e, openTxn) }
+}
+
+/** A filed payment opened from History: the same card, to change what it was, who it was for or its note. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun TxnEditSheet(vm: MainViewModel, e: MainViewModel.TxnEdit, openTxn: (Long?, Long?) -> Unit) {
+    ModalBottomSheet(onDismissRequest = { vm.closeTxn() }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = HomeColors.Ground) {
+        Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, bottom = 32.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("Change this payment", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            e.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            val t = e.txn
+            if (t == null) {
+                if (e.error == null) CircularProgressIndicator(Modifier.padding(16.dp))
+            } else {
+                TxnCardView(
+                    tag = if (t.filed) "Filed" else "New spend",
+                    at = t.at,
+                    txn = t.copy(guessed = false),
+                    busy = e.busy,
+                    question = e.question,
+                    allCategories = vm.allCategories,
+                    onFile = { ans, done -> vm.refileTxn(ans, done.replace("Filed as", "Now")) },
+                    onReply = { vm.replyToTxn(it) },
+                    onReject = null,
+                    onOpenTxn = { openTxn(null, t.proposalId) },
+                )
+            }
+        }
+    }
 }
 
 @Composable
@@ -288,15 +353,21 @@ private fun GlanceRow(list: List<Glance>, onOpen: (Glance) -> Unit) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun HomeCardView(c: HomeCard, running: String?, onAction: (CardAction) -> Unit) {
+private fun HomeCardView(c: HomeCard, running: String?, onAccountReply: (Long, String) -> Unit, onAction: (CardAction) -> Unit) {
     Card(shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = Color.White), modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(c.tag.uppercase(), style = MaterialTheme.typography.labelSmall, color = HomeColors.Accent, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                 ago(c.at)?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = HomeColors.Muted) }
             }
-            Text(c.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-            c.body?.takeIf { it.isNotBlank() }?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = HomeColors.Muted) }
+            val t = c.txn
+            if (t != null) {
+                TxnHeader(t, null)
+                Text(t.question, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            } else {
+                Text(c.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                c.body?.takeIf { it.isNotBlank() }?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = HomeColors.Muted) }
+            }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 c.actions.forEach { a ->
                     val busy = running == "${c.id}/${a.label}"
@@ -312,6 +383,7 @@ private fun HomeCardView(c: HomeCard, running: String?, onAction: (CardAction) -
                     }
                 }
             }
+            if (c.kind == "registry_prompt") AccountReply(c, enabled = running == null, onReply = onAccountReply)
         }
     }
 }
@@ -413,7 +485,7 @@ private fun HistorySheet(vm: MainViewModel, focusSearch: Boolean, contextId: Lon
                     lastDate = r.date
                     item(key = "d" + r.date) { Text(dayLabel(r.date), style = MaterialTheme.typography.labelLarge, color = HomeColors.Muted, modifier = Modifier.padding(top = 8.dp)) }
                 }
-                item(key = r.key) { TxnRow(r) }
+                item(key = r.key) { TxnRow(r) { r.proposalId?.let { vm.openTxn(it) } } }
             }
             if (h.nextBefore != null && h.rows.isNotEmpty()) {
                 item {
@@ -427,8 +499,8 @@ private fun HistorySheet(vm: MainViewModel, focusSearch: Boolean, contextId: Lon
 }
 
 @Composable
-private fun TxnRow(r: TimelineRow) {
-    Surface(shape = RoundedCornerShape(14.dp), color = Color.White, modifier = Modifier.fillMaxWidth()) {
+private fun TxnRow(r: TimelineRow, onOpen: () -> Unit) {
+    Surface(shape = RoundedCornerShape(14.dp), color = Color.White, modifier = Modifier.fillMaxWidth(), onClick = onOpen, enabled = r.proposalId != null) {
         Row(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(r.narration, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -522,7 +594,7 @@ fun rupeesShort(paise: Long): String {
     }
 }
 
-private fun ago(at: String?): String? {
+internal fun ago(at: String?): String? {
     val t = at?.let { runCatching { OffsetDateTime.parse(it) }.getOrNull() } ?: return null
     val d = Duration.between(t, OffsetDateTime.now())
     return when {
@@ -534,7 +606,7 @@ private fun ago(at: String?): String? {
     }
 }
 
-private fun dayLabel(date: String): String {
+internal fun dayLabel(date: String): String {
     val d = runCatching { LocalDate.parse(date.take(10)) }.getOrNull() ?: return date
     val today = LocalDate.now()
     return when (d) {
@@ -545,7 +617,7 @@ private fun dayLabel(date: String): String {
     }
 }
 
-private fun openUrl(context: Context, url: String): Boolean =
+internal fun openUrl(context: Context, url: String): Boolean =
     runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }.isSuccess
 
 /** Icons the core icon set doesn't have (Material Icons paths, Apache 2.0). */

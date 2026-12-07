@@ -127,6 +127,7 @@ private fun App(vm: MainViewModel) {
                     BackHandler { page = null }
                     PageFrame(p.title, onBack = { page = null }) {
                         when (p) {
+                            Page.ACCOUNTS -> AccountsScreen(vm)
                             Page.PLANS -> PlansScreen(vm)
                             Page.PEOPLE -> PeopleScreen(vm)
                             Page.EMAIL -> EmailScreen(vm)
