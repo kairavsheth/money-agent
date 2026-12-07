@@ -260,7 +260,7 @@ fun HomeScreen(vm: MainViewModel, openPage: (Page) -> Unit, openTxn: (entryId: L
     }
 
     when (sheet) {
-        Sheet.SEARCH, Sheet.HISTORY -> HistorySheet(vm, focusSearch = sheet == Sheet.SEARCH, contextId = historyContext, contexts = plans.contexts) { sheet = null }
+        Sheet.SEARCH, Sheet.HISTORY -> HistorySheet(vm, focusSearch = sheet == Sheet.SEARCH, contextId = historyContext, contexts = plans.contexts, openTxn = openTxn) { sheet = null }
         Sheet.PENDING -> PendingSheet(vm, plans, openPage = { sheet = null; openPage(it) }) { sheet = null }
         null -> {}
     }
@@ -427,7 +427,7 @@ private fun MicDock(modifier: Modifier, onTap: () -> Unit) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun HistorySheet(vm: MainViewModel, focusSearch: Boolean, contextId: Long?, contexts: List<MoneyContext>, onClose: () -> Unit) {
+private fun HistorySheet(vm: MainViewModel, focusSearch: Boolean, contextId: Long?, contexts: List<MoneyContext>, openTxn: (Long?, Long?) -> Unit, onClose: () -> Unit) {
     val h by vm.history.collectAsStateWithLifecycle()
     var text by remember { mutableStateOf("") }
     var ctx by remember { mutableStateOf(contextId) }
