@@ -315,13 +315,12 @@ Cost barely changes. A household of four phones fits the same free tiers, and Cl
 | First | Cash floats | "Gave Mom ₹5,000 cash" opens a float that her dictated spends draw down, closing the biggest gap in family records |
 | First | Bill ownership | Each recurring bill (electricity, gas, broadband, society maintenance, rent, fees) has a payer and a due date, with alerts when it's missed or jumps in price |
 | First | Family deadline calendar | Insurance renewals and premiums, FD maturities, SIP dates, property tax, vehicle insurance and PUC. Each reminder goes to the responsible member |
-| First | Per-member LTCG harvesting | Each member has their own ₹1.25 lakh annual exemption, so harvesting nudges go to each owner before 31 March |
 | Next | Allowances and money requests | Recurring pocket money with an optional budget. "Request ₹2,000 for books" is approved with a prefilled UPI link |
 | Next | Domestic staff | Salaries, advances, leave and festival bonuses, mostly paid in cash or by UPI |
 | Next | Family portfolio | Net worth and asset allocation per member and for the household |
 | Next | Loans and gift ledger | Money lent to relatives and friends, with reminders. Who gave what at weddings and festivals |
-| Next | Shared goals and delegation | Goals with each member's contribution. "Dad's away till Sunday, send his card questions to Mom" |
-| Later | Medical bills and claims, emergency information | Insurer reimbursement tracked as an obligation. A record of accounts, policies, nominees and document locations, which a chosen member can open |
+| Next | Shared goals and handing a payment over | Goals with each member's contribution. "Ask Dad" on a payment he should explain or approve |
+| Later | Medical bills and claims, emergency information | Insurer reimbursement tracked as an obligation. A record of accounts, policies, nominees and document locations, open to every member |
 | Later | Tax-relevant family flags | Health premiums paid for parents, rent paid to parents, large gifts. Flagged for a CA because of the income-clubbing rules, never advised on |
 
 **Deferred until the app is shared beyond this household:** scam watch for older members, and a simple large-text mode in Indian languages.
@@ -347,8 +346,8 @@ Once a week it gives a 2-minute review of what changed, what's due and what need
 | Next | Return windows and warranties from invoices; orders charged but not delivered |
 | Next | 30-day cash-flow forecast; sinking funds for annual costs; "can I afford X" |
 | Next | Cash lent or borrowed outside Splitwise; shared subscriptions |
-| Next | Anomalies: duplicate charges, unknown merchants, unusual amounts, forex markup |
-| Investments | Lots and capital gains across brokers, LTCG harvesting before 31 Mar, missed SIPs, IPO refunds still blocked, allocation drift |
+| Next | Anomalies: duplicate charges, unknown merchants, unusual amounts |
+| Investments | Lots and capital gains across brokers, missed SIPs, IPO refunds still blocked, allocation drift |
 | Tax | Advance-tax dates, AIS/26AS cross-check, year-end filing pack |
 | Later | Card reward points and expiry, which card to use, annual-fee waiver progress; a receipt vault; insurance and KYC renewals; developer and cloud spend |
 
@@ -366,6 +365,11 @@ Kairav's full list (2026-12-07). ★ marks his priorities. Each item names the w
 - ★ App screens for Ask: cited entries you tap to open, follow-up questions, "think harder"; a weekly 2-minute review page: what changed, what's due, what needs a decision (A2).
 - ★ Tuning on real data: each card scored useful, wrong or noise, then prompts, thresholds and silencing adjusted (A3).
 
+**Payments that involve more than one member**
+
+- Hand a payment to another member: "Ask Dad" on a payment card puts it on his phone, where he adds context or approves it, for example when you paid on his behalf. Delegation is per payment, never for a period (X1).
+- Context across members: a payment alert can reach one member while the order, invoice or booking email reaches another (your card on Dad's Amazon account, and every similar case). Those messages match the same payment, and either member can add context to it (X1).
+
 **Money moving within the family**
 
 - ★ Allowances and money requests: recurring pocket money with an optional budget; "request ₹2,000 for books" is approved with a prefilled UPI link, and the UPI debit closes it (F1).
@@ -379,26 +383,22 @@ Kairav's full list (2026-12-07). ★ marks his priorities. Each item names the w
 - ★ Who owns each recurring bill (electricity, gas, broadband, society maintenance, rent, school or college fees): payer, due date, alerts when unpaid or when the amount jumps. Bills are found from biller emails and SMS (H1).
 - ★ Family deadline calendar: insurance renewals and premiums, FD maturities, SIP dates, property tax, vehicle insurance and PUC, fee deadlines, each sent to the person responsible and addable to the phone calendar (H1).
 - Shared goals (a family trip, education, a wedding) showing each member's contribution (N2).
-- Delegation: "Dad's travelling till Sunday, send his card questions to Mom" (N4).
 
 **Protection**
 
 - Medical bills and insurance claims, with the expected insurer reimbursement tracked as money owed (L1).
-- Emergency information: which accounts, policies and investments exist, nominees, where the documents are; a chosen member can open it in an emergency (L1).
+- Emergency information: which accounts, policies and investments exist, nominees, where the documents are. Open to every member, with no gated access, for transparency within the family (L1).
 
 **Catching problems**
 
 - ★ Failed UPI or card payments where money left but never came back open a refund obligation automatically (C1).
 - ★ Duplicate charges, unknown merchants, and charges above your usual for a merchant, as deterministic cards the model only words (C1).
 - ★ Subscription creep: free trials about to convert, price hikes, services you've stopped using, and a list of every active autopay mandate (C2).
-- Forex markup and international fees after a trip abroad (L2).
 
 **After you buy something**
 
 - ★ Return-window and warranty reminders, read from invoice emails and linked to the transaction (C3).
 - Orders charged but never delivered (C3).
-- The real cost of "no-cost EMI" deals, and EMI schedules (L2).
-- Price drops after purchase, where the seller offers price protection (L2).
 
 **Cards**
 
@@ -413,10 +413,11 @@ Kairav's full list (2026-12-07). ★ marks his priorities. Each item names the w
 
 **Investments and tax**
 
-- ★ LTCG harvesting nudges before 31 March, and loss harvesting, per owner (T1).
 - Missed SIPs, dividends that never arrived, and IPO money still blocked after a non-allotment (N3).
 - Advance-tax dates (T1), and mismatches between your ledger and AIS/26AS (N3).
 - A filing pack at year end with gains, documents and the AIS reconciliation (T1, N3).
+
+**Out of scope** (Kairav, 2026-12-07): tax-harvesting nudges, no-cost EMI cost and EMI schedules, forex markup after trips, price-drop tracking, and delegating a member's questions for a period.
 
 **People**
 
@@ -503,7 +504,7 @@ The chosen setup costs **about $****0.25**** a month** with Haiku answering agen
 | P2 Learning | Confidence gate, merchant memory, LLM fallback, Gmail intake, evening digest | At least 60% auto-posted with under 2% edited |
 | P3 People and pay | Contacts and UPI IDs, attribution and routing, family and Splitwise settlements | UPI flow works in each app you use; every Splitwise item matched or explained |
 | P4 Context | Dictation, trips and contexts, bookings, refunds, card bills, subscriptions | One real budgeted context (a trip, event, project or renovation) tagged at least 90% correctly, and no refund missed |
-| P5 Investments and tax | Lots, multi-broker capital gains, harvesting nudges, advance tax, filing pack | Last financial year matches broker P&L to the paisa |
+| P5 Investments and tax | Lots, multi-broker capital gains, advance tax, filing pack | Last financial year matches broker P&L to the paisa |
 | P6 Accounting export (last stage, or a separate project) | Quarterly Tally export: you approve the account mapping and each voucher batch before import | Tally trial balance matches the checked Beancount books for the quarter |
 
 Each phase starts only after the previous gate passes.
