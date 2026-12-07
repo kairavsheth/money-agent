@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -152,5 +154,124 @@ func TestInvestAPI(t *testing.T) {
 	st, raw = asha.raw("POST", "/tax/filing-pack?fy=2025-26&format=csv")
 	if st != 201 || !bytes.HasPrefix(raw, []byte("isin,instrument,qty")) {
 		t.Fatalf("filing pack CSV: %d %s", st, raw)
+	}
+	investScreen(t, ctx, d, dad, asha)
+}
+
+// investScreen: the investments and tax screen, and the admin's rule approvals.
+func investScreen(t *testing.T, ctx context.Context, d *testdb.DB, dad, asha *phone) {
+	st, raw := asha.raw("GET", "/invest/overview?fy=2025-26")
+	var o struct {
+		Holdings []struct {
+			ISIN       string `json:"isin"`
+			ValuePaise *int64 `json:"value_paise"`
+		} `json:"holdings"`
+		Gains struct {
+			Sales    int  `json:"sales"`
+			Complete bool `json:"complete"`
+		} `json:"capital_gains"`
+		Rules struct {
+			Drafts     int  `json:"drafts"`
+			Approved   int  `json:"approved"`
+			CanApprove bool `json:"can_approve"`
+		} `json:"rules"`
+	}
+	if err := json.Unmarshal(raw, &o); st != 200 || err != nil || len(o.Holdings) == 0 || o.Rules.CanApprove || o.Rules.Drafts == 0 {
+		t.Fatalf("overview: %d %s", st, raw)
+	}
+	priced := false
+	for _, h := range o.Holdings {
+		priced = priced || h.ValuePaise != nil
+	}
+	if !priced {
+		t.Fatalf("the priced holding has no value: %s", raw)
+	}
+	if st, out := asha.json("POST", "/invest/instruments/INF000A01AB1/confirm", map[string]any{}); st != 200 {
+		t.Fatalf("confirm facts: %d %v", st, out)
+	}
+	if st, out := asha.json("POST", "/invest/instruments/INE000000000/confirm", map[string]any{}); st != 404 {
+		t.Fatalf("confirm an instrument Asha never held: %d %v", st, out)
+	}
+	if st, out := asha.do("GET", "/invest/overview?fy=bad", "", nil); st != 400 {
+		t.Fatalf("bad fy: %d %v", st, out)
+	}
+
+	type draft struct {
+		ID           int64   `json:"id"`
+		Key          string  `json:"rule_key"`
+		From         string  `json:"from"`
+		Until        *string `json:"until"`
+		Value        json.RawMessage
+		Cited        bool    `json:"cited"`
+		Alternatives []int64 `json:"alternatives"`
+		Golden       struct {
+			Failed []string `json:"failed"`
+		} `json:"golden"`
+	}
+	var list struct {
+		Drafts     []draft `json:"drafts"`
+		CanApprove bool    `json:"can_approve"`
+	}
+	st, raw = dad.raw("GET", "/tax/rules")
+	if err := json.Unmarshal(raw, &list); st != 200 || err != nil || !list.CanApprove || len(list.Drafts) == 0 {
+		t.Fatalf("rules: %d %s", st, raw)
+	}
+	first := list.Drafts[0]
+	// A member who is not the admin can't approve or reject; nothing approves without a citation.
+	if st, out := asha.json("POST", fmt.Sprintf("/tax/rules/%d/approve", first.ID), map[string]any{}); st != 403 {
+		t.Fatalf("Asha approving: %d %v", st, out)
+	}
+	if st, out := asha.json("POST", fmt.Sprintf("/tax/rules/%d/reject", first.ID), map[string]any{}); st != 403 {
+		t.Fatalf("Asha rejecting: %d %v", st, out)
+	}
+	if st, out := dad.json("POST", fmt.Sprintf("/tax/rules/%d/approve", first.ID), map[string]any{}); st != 422 {
+		t.Fatalf("approving uncited: %d %v", st, out)
+	}
+	// The home card asks the admin, and only the admin.
+	hasCard := func(p *phone) bool {
+		_, out := p.do("GET", "/home", "", nil)
+		cards, _ := out["cards"].([]any)
+		for _, c := range cards {
+			if c.(map[string]any)["kind"] == "tax_rules" {
+				return true
+			}
+		}
+		return false
+	}
+	if !hasCard(dad) || hasCard(asha) {
+		t.Fatalf("tax rules card: dad %v asha %v", hasCard(dad), hasCard(asha))
+	}
+
+	cite := map[string]any{"citation": map[string]any{"kind": "act", "title": "Synthetic Act for tests", "ref": "s.1",
+		"passage": "SYNTHETIC PASSAGE FOR TESTS: the values in this rule."}}
+	for _, x := range list.Drafts {
+		// The listed-only equity fund seeds are the alternatives to 031's drafts: set them aside.
+		if x.Key == "cg.rate.equity_oriented_fund_unit" && !bytes.Contains(x.Value, []byte("unlisted")) {
+			if st, out := dad.json("POST", fmt.Sprintf("/tax/rules/%d/reject", x.ID), map[string]any{}); st != 200 {
+				t.Fatalf("reject %d: %d %v", x.ID, st, out)
+			}
+			continue
+		}
+		if len(x.Golden.Failed) > 0 {
+			t.Fatalf("golden fails on draft %+v", x)
+		}
+		st, out := dad.json("POST", fmt.Sprintf("/tax/rules/%d/approve", x.ID), cite)
+		if st != 200 || !strings.Contains(out["approved_by"].(string), "Dad") {
+			t.Fatalf("approve %s: %d %v", x.Key, st, out)
+		}
+	}
+	if st, out := dad.json("POST", fmt.Sprintf("/tax/rules/%d/approve", first.ID), cite); st != 409 {
+		t.Fatalf("approving twice: %d %v", st, out)
+	}
+	if hasCard(dad) {
+		t.Fatal("the card stays after every rule is approved")
+	}
+	var bad int
+	if err := d.Sys.QueryRow(ctx, `SELECT count(*) FROM rule_version WHERE status = 'approved' AND (source_quote IS NULL OR approved_by IS NULL)`).Scan(&bad); err != nil || bad != 0 {
+		t.Fatalf("approved without a citation: %d %v", bad, err)
+	}
+	st, raw = asha.raw("GET", "/invest/overview?fy=2025-26")
+	if err := json.Unmarshal(raw, &o); st != 200 || err != nil || o.Rules.Drafts != 0 || o.Rules.Approved == 0 {
+		t.Fatalf("overview after approval: %d %s", st, raw)
 	}
 }
