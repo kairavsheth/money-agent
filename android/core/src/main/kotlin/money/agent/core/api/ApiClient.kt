@@ -264,6 +264,30 @@ class ApiClient(
     fun proposalSources(proposalId: Long): TxnSources =
         call("GET", "/proposals/$proposalId/sources", null, null, TxnSources.serializer())
 
+    /** Comments on a posted transaction (any entry of its History row), oldest first. */
+    fun txnComments(entryId: Long): TxnComments = call("GET", "/txn/$entryId/comments", null, null, TxnComments.serializer())
+
+    /** Comments on a card's payment, filed or not. */
+    fun proposalComments(proposalId: Long): TxnComments =
+        call("GET", "/proposals/$proposalId/comments", null, null, TxnComments.serializer())
+
+    /** Adds a comment: on the entry when [entryId] is given, else on the proposal. */
+    fun addComment(entryId: Long?, proposalId: Long?, text: String): TxnComment {
+        val path = if (entryId != null) "/txn/$entryId/comments" else "/proposals/${proposalId ?: error("nothing to comment on")}/comments"
+        return call("POST", path, CommentText(text), CommentText.serializer(), TxnComment.serializer())
+    }
+
+    fun deleteComment(id: Long) {
+        call<Unit, Unit>("DELETE", "/comments/$id", null, null, null)
+    }
+
+    /** A posted transaction's detail, with what can be changed on it outside a card. */
+    fun txnView(entryId: Long): TxnView = call("GET", "/txn/$entryId", null, null, TxnView.serializer())
+
+    /** Files a Splitwise share someone else paid under an expense category. */
+    fun setTxnCategory(entryId: Long, category: String): CategorySet =
+        call("POST", "/txn/$entryId/category", CategoryChoice(category), CategoryChoice.serializer(), CategorySet.serializer())
+
     /** The phone's location fixes; the backend keeps places, and raw fixes only 30 days. */
     fun postLocations(fixes: List<money.agent.core.LocationFix>): LocationsStored =
         call("POST", "/locations", LocationBatch(fixes), LocationBatch.serializer(), LocationsStored.serializer())

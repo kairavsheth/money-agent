@@ -321,7 +321,7 @@ func Create(ctx context.Context, q db.Q, hh int64, n New) (int64, bool, error) {
 }
 
 // Kinds a context may be.
-var Kinds = []string{"trip", "event", "club", "project", "other"}
+var Kinds = []string{"trip", "event", "wedding", "project", "renovation", "club", "other"}
 
 func checkKind(k string) error {
 	for _, x := range Kinds {
@@ -329,7 +329,7 @@ func checkKind(k string) error {
 			return nil
 		}
 	}
-	return fmt.Errorf("%w: kind must be trip, event, club, project or other", ErrInvalid)
+	return fmt.Errorf("%w: kind must be trip, event, wedding, project, renovation, club or other", ErrInvalid)
 }
 
 // Limits on a context's match terms (and linked categories).

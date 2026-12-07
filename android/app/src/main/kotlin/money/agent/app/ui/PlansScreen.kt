@@ -57,9 +57,9 @@ import money.agent.core.api.MoneyContext
 import money.agent.core.api.Obligation
 import java.time.LocalDate
 
-private enum class AddKind { TRIP, EXPECTED, BILL, DEADLINE, CASH }
+private enum class AddKind { BUDGET, EXPECTED, BILL, DEADLINE, CASH }
 
-/** Trips, reminders, money we're waiting for, bills, deadlines and cash handed over (P4). */
+/** Budgets (trips, events, weddings, projects, anything), reminders, money we're waiting for, bills, deadlines and cash handed over (P4). */
 @Composable
 fun PlansScreen(vm: MainViewModel) {
     val plans by vm.plans.collectAsStateWithLifecycle()
@@ -74,7 +74,7 @@ fun PlansScreen(vm: MainViewModel) {
         item {
             Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    active?.let { "Tagging new payments to ${it.name}" } ?: "Not on a trip",
+                    active?.let { "Tagging new payments to ${it.name}" } ?: "New payments aren't tagged to a budget",
                     style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f),
                 )
                 TextButton(onClick = { vm.refreshPlans() }, enabled = !busy) { Text("Refresh") }
@@ -84,9 +84,9 @@ fun PlansScreen(vm: MainViewModel) {
 
         reminders(vm, plans)
 
-        section("Trips") { adding = AddKind.TRIP }
+        section("Budgets") { adding = AddKind.BUDGET }
         val trips = plans.contexts
-        if (plans.loaded && trips.isEmpty()) item { Empty("No trips. Bookings in your email and spending away from home suggest them.") }
+        if (plans.loaded && trips.isEmpty()) item { Empty("No budgets. Add one for a trip, a wedding, a party, a renovation or anything else. Bookings and spending away from home suggest trips.") }
         items(trips, key = { "c${it.id}" }) { c -> TripCard(vm, c, active?.id == c.id, plans.bookings.filter { it.contextId == c.id }) }
         val loose = plans.bookings.filter { b -> b.contextId == null || trips.none { it.id == b.contextId } }
         if (loose.isNotEmpty()) items(loose, key = { "b${it.id}" }) { b -> BookingLine(b) }
@@ -110,7 +110,7 @@ fun PlansScreen(vm: MainViewModel) {
     }
 
     when (adding) {
-        AddKind.TRIP -> TripDialog({ adding = null }) { n, s, e, b, use -> vm.createTrip(n, s, e, b, use); adding = null }
+        AddKind.BUDGET -> BudgetDialog({ adding = null }) { k, n, s, e, b, use -> vm.createBudget(k, n, s, e, b, use); adding = null }
         AddKind.EXPECTED -> ExpectDialog({ adding = null }) { k, who, amt, due, ref -> vm.expectMoney(k, who, amt, due, ref); adding = null }
         AddKind.BILL -> BillDialog({ adding = null }) { k, n, amt, day, words -> vm.addBill(k, n, amt, day, words); adding = null }
         AddKind.DEADLINE -> DeadlineDialog({ adding = null }) { k, t, due, rec, amt -> vm.addDeadline(k, t, due, rec, amt); adding = null }
@@ -192,7 +192,7 @@ private fun copy(context: Context, label: String, text: String) {
     (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText(label, text))
 }
 
-// ---- Trips ----
+// ---- Budgets ----
 
 @Composable
 private fun TripCard(vm: MainViewModel, c: MoneyContext, inUse: Boolean, bookings: List<Booking>) {
@@ -200,15 +200,15 @@ private fun TripCard(vm: MainViewModel, c: MoneyContext, inUse: Boolean, booking
         Column(Modifier.padding(12.dp)) {
             Text(c.name, style = MaterialTheme.typography.titleSmall)
             Text(
-                listOfNotNull(dates(c.startsOn, c.endsOn), c.places.takeIf { it.isNotEmpty() }?.joinToString(", "), c.budgetPaise?.let { "budget ${Money.display(it)}" })
+                listOfNotNull(KINDS_BUDGET[c.kind], dates(c.startsOn, c.endsOn), c.places.takeIf { it.isNotEmpty() }?.joinToString(", "), c.budgetPaise?.let { "budget ${Money.display(it)}" })
                     .joinToString(" · "),
                 style = MaterialTheme.typography.bodySmall,
             )
             if (c.status == MoneyContext.PROPOSED) {
-                Text("Suggested from ${c.proposedFrom ?: "your spending"}. Is this a trip?", style = MaterialTheme.typography.bodySmall)
+                Text("Suggested from ${c.proposedFrom ?: "your spending"}. Track it as a ${(KINDS_BUDGET[c.kind] ?: "budget").lowercase()}?", style = MaterialTheme.typography.bodySmall)
                 Row {
                     TextButton(onClick = { vm.contextAction(c.id, c.name, "confirm") }) { Text("Yes, track it") }
-                    TextButton(onClick = { vm.contextAction(c.id, c.name, "reject") }) { Text("Not a trip") }
+                    TextButton(onClick = { vm.contextAction(c.id, c.name, "reject") }) { Text("No") }
                 }
             } else {
                 if (c.summary.isNotBlank()) Text(c.summary)
@@ -217,7 +217,7 @@ private fun TripCard(vm: MainViewModel, c: MoneyContext, inUse: Boolean, booking
                     Text("Tag new payments", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
                     Switch(inUse, { on -> vm.useForCaptures(if (on) c else null) })
                 }
-                TextButton(onClick = { vm.contextAction(c.id, c.name, "close") }) { Text("End this trip") }
+                TextButton(onClick = { vm.contextAction(c.id, c.name, "close") }) { Text("End this ${(KINDS_BUDGET[c.kind] ?: "budget").lowercase()}") }
             }
         }
     }
@@ -301,17 +301,33 @@ private fun FloatCard(vm: MainViewModel, f: CashFloat, onClose: () -> Unit) {
 
 // ---- Dialogs ----
 
+/** Kinds of budget, as the server names them. */
+val KINDS_BUDGET = linkedMapOf(
+    "event" to "Event", "trip" to "Trip", "wedding" to "Wedding", "project" to "Project",
+    "renovation" to "Renovation", "club" to "Club", "other" to "Other",
+)
+
 @Composable
-private fun TripDialog(onDismiss: () -> Unit, onSave: (String, String?, String?, String, Boolean) -> Unit) {
+private fun BudgetDialog(onDismiss: () -> Unit, onSave: (String, String, String?, String?, String, Boolean) -> Unit) {
+    var kind by remember { mutableStateOf("event") }
     var name by remember { mutableStateOf("") }
     var start by remember { mutableStateOf<LocalDate?>(LocalDate.now()) }
     var end by remember { mutableStateOf<LocalDate?>(null) }
     var budget by remember { mutableStateOf("") }
-    var use by remember { mutableStateOf(true) }
-    FormDialog("New trip", onDismiss, ok = name.isNotBlank() && (budget.isBlank() || Money.parseRupees(budget) != null) && (start == null || end == null || !end!!.isBefore(start)), onOk = {
-        onSave(name, start?.toString(), end?.toString(), budget, use)
+    var use by remember { mutableStateOf(false) }
+    FormDialog("New budget", onDismiss, ok = name.isNotBlank() && (budget.isBlank() || Money.parseRupees(budget) != null) && (start == null || end == null || !end!!.isBefore(start)), onOk = {
+        onSave(kind, name, start?.toString(), end?.toString(), budget, use)
     }) {
-        OutlinedTextField(name, { name = it }, label = { Text("Name, like Goa in December") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        Chips(KINDS_BUDGET, kind) { kind = it; if (it == "trip") use = true }
+        val example = when (kind) {
+            "trip" -> "Goa in December"
+            "wedding" -> "Riya's wedding"
+            "project", "renovation" -> "Kitchen renovation"
+            "club" -> "Cricket club"
+            "event" -> "Diwali party"
+            else -> "New sofa"
+        }
+        OutlinedTextField(name, { name = it }, label = { Text("Name, like $example") }, singleLine = true, modifier = Modifier.fillMaxWidth())
         Row {
             DateButton("From", start) { start = it }
             Spacer(Modifier.size(8.dp))
@@ -319,9 +335,10 @@ private fun TripDialog(onDismiss: () -> Unit, onSave: (String, String?, String?,
         }
         AmountField(budget, "Budget (optional)") { budget = it }
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Tag new payments to it now", Modifier.weight(1f))
+            Text("Tag every new payment to it", Modifier.weight(1f))
             Switch(use, { use = it })
         }
+        Text("Or put single payments in it from their card or from History.", style = MaterialTheme.typography.bodySmall)
     }
 }
 

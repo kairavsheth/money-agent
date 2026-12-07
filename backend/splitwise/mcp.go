@@ -417,3 +417,7 @@ func (m *MCP) Expenses(ctx context.Context, updatedAfter time.Time) ([]Expense, 
 func (m *MCP) Friends(ctx context.Context) ([]Friend, error) {
 	return readFriends(ctx, m, m.tools().Friends, "splitwise MCP")
 }
+
+func (m *MCP) Groups(ctx context.Context) ([]Group, error) {
+	return readGroups(ctx, m, m.tools().Groups, "splitwise MCP")
+}

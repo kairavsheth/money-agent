@@ -79,6 +79,10 @@ data class Answer(
     @SerialName("spent_by_member_id") val spentByMemberId: Long? = null,
     /** An active plan to put it in; 0 takes it out of any. */
     @SerialName("context_id") val contextId: Long? = null,
+    /** Who a shared payment was split with, by name. */
+    @SerialName("split_with") val splitWith: List<String>? = null,
+    /** The member's Splitwise group it goes in; 0 clears it. */
+    @SerialName("split_group_id") val splitGroupId: Long? = null,
 ) {
     companion object {
         const val WHO = "who"

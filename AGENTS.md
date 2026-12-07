@@ -107,6 +107,8 @@ All requests are HTTPS to the Cloud Run service. Every phone request is signed w
 | `GET  /timeline` | History and search: one row per transaction (`?q=`, `?context_id=`, `?before=`, `?days=`) |
 | `POST /inbox/{id}/dismiss` | "Got it" on a card |
 | `GET  /txn/{entry_id}/sources`, `GET /proposals/{id}/sources` | Where a transaction came from: every SMS, notification, email, statement line, Splitwise expense and location fix that made, confirmed or enriched it, and which fact each gave. History rows and cards carry `sources` (kinds) and `place` for small icons |
+| `GET/POST /txn/{entry_id}/comments`, `GET/POST /proposals/{id}/comments`, `DELETE /comments/{id}` | Comments on a transaction by anyone who can see it (a card's comments stay with it once filed; only the author deletes). History rows carry `comments` (a count) |
+| `GET /txn/{entry_id}`, `POST /txn/{entry_id}/category` | A posted transaction's detail sheet: its budgets, and for a Splitwise share someone else paid, its category (moved out of Expenses:Splitwise; kept when Splitwise sends a new version). Splitwise shares count in category spending and budgets, never in tax |
 | `POST /locations` | The phone's coarse fixes (with permission), clustered into household places; raw fixes kept 30 days |
 | `GET /proposals/{id}/card`, `POST /proposals/{id}/reply`, `POST /proposals/{id}/say` | A payment as an editable card (also after it was filed); a reply in the member's own words (typed or spoken) that is read and filed; `say` only reads it back |
 | `PATCH/DELETE /accounts/{id}`, `POST /accounts/{id}/restore`, `POST /accounts/{id}/reply` | Rename an account, fix its kind, bank or digits, hand it to another member, set who uses it, confirm one registered from a message; DELETE is "not ours" (new payments ignored, history and unanswered payments kept, hidden); restore is its Undo; reply takes "Dad's" or a name, and answers "not ours" with a question (words never archive) |
@@ -155,6 +157,7 @@ All requests are HTTPS to the Cloud Run service. Every phone request is signed w
   - A connection whose grant stops working is marked expired and the member gets one `splitwise_relink` inbox item; synced data is never removed on unlink or expiry.
   - `create_expense` and settle-ups only after confirmation.
   - Never delete anything in Splitwise unless explicitly told to.
+  - Each member's groups and friends are read every 6 hours (`splitwise_contact`) and offered on a split card as "Split with who?"; the chosen group is stored on the proposal (`split_group_id`) and helps the matcher.
 - **email (Gmail)**
   - Read mail only through `gmail.Syncer` with the read-only scope. Every new message is triaged on its headers first (sender rules, registry senders, labels, subject words; then the `email_triage` task on redacted sender and subject lines). Only money mail is fetched in full and stored; skipped mail leaves nothing behind.
   - A mailbox is the household's thing, not a member's: it has a default member or is shared, and aliases send mail addressed to them to a member. Anyone in the household may link, edit or remove one.

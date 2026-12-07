@@ -55,5 +55,15 @@ func Poll(ctx context.Context, sys *pgxpool.Pool, l *Linker, newAPI func(Connect
 		}
 		return map[string]any{"expired": err.Error()}, nil
 	}
-	return map[string]any{"sync": res, "mismatches": len(mm)}, err
+	out := map[string]any{"sync": res, "mismatches": len(mm)}
+	if err != nil {
+		return out, err
+	}
+	// Groups and friends for the split question: a failure leaves the old list.
+	if n, cerr := RefreshContacts(ctx, sys, conn, api, now); cerr != nil {
+		out["contacts_error"] = cerr.Error()
+	} else if n > 0 {
+		out["contacts"] = n
+	}
+	return out, nil
 }

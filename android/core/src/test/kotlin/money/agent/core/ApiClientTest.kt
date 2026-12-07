@@ -34,7 +34,7 @@ class ApiClientTest {
         assertEquals("1733200000", t.headers["X-Timestamp"])
         assertEquals(Base64.getEncoder().encodeToString(byteArrayOf(1, 2, 3)), t.headers["X-Signature"])
         assertEquals(Signing.signingString("POST", "/answers", 1733200000, t.sent!!), signed)
-        assertEquals("""{"proposal_id":31,"action":"confirm","category":null,"note":null,"spent_for":null,"spent_for_member_id":null,"spent_by_member_id":null,"context_id":null}""", String(t.sent!!))
+        assertEquals("""{"proposal_id":31,"action":"confirm","category":null,"note":null,"spent_for":null,"spent_for_member_id":null,"spent_by_member_id":null,"context_id":null,"split_with":null,"split_group_id":null}""", String(t.sent!!))
     }
 
     @Test fun getSignsPathWithQueryAndEmptyBody() {

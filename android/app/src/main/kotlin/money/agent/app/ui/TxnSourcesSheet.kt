@@ -6,6 +6,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -18,7 +20,15 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -36,6 +46,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -52,7 +63,9 @@ import money.agent.app.sync.SyncEngine
 import money.agent.core.Money
 import money.agent.core.api.SourceKind
 import money.agent.core.api.TxnSource
+import money.agent.core.api.TxnComment
 import money.agent.core.api.TxnSources
+import money.agent.core.api.TxnView
 import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -63,7 +76,14 @@ import javax.inject.Inject
 class TxnSourcesViewModel @Inject constructor(private val engine: SyncEngine) : ViewModel() {
     sealed interface State {
         data object Loading : State
-        data class Loaded(val txn: TxnSources) : State
+        data class Loaded(
+            val txn: TxnSources,
+            /** What can be changed outside a card (a Splitwise share): posted transactions only. */
+            val view: TxnView? = null,
+            val comments: List<TxnComment> = emptyList(),
+            val busy: Boolean = false,
+            val message: String? = null,
+        ) : State
         data class Failed(val message: String) : State
     }
 
@@ -71,22 +91,64 @@ class TxnSourcesViewModel @Inject constructor(private val engine: SyncEngine) : 
     val state: StateFlow<State> = _state
     private var key: Pair<Long?, Long?>? = null
 
-    fun load(entryId: Long?, proposalId: Long?) {
-        if (key == entryId to proposalId && _state.value is State.Loaded) return
+    fun load(entryId: Long?, proposalId: Long?, force: Boolean = false) {
+        if (!force && key == entryId to proposalId && _state.value is State.Loaded) return
         key = entryId to proposalId
-        _state.value = State.Loading
+        if (!force) _state.value = State.Loading
         viewModelScope.launch {
             _state.value = try {
                 val api = engine.api() ?: throw IllegalStateException("Register this phone first")
-                val t = withContext(Dispatchers.IO) {
-                    if (entryId != null) api.txnSources(entryId) else api.proposalSources(proposalId ?: error("nothing to show"))
+                withContext(Dispatchers.IO) {
+                    val t = if (entryId != null) api.txnSources(entryId) else api.proposalSources(proposalId ?: error("nothing to show"))
+                    val entry = t.entryId ?: entryId
+                    val view = entry?.let { runCatching { api.txnView(it) }.getOrNull() }
+                    val comments = runCatching {
+                        if (entry != null) api.txnComments(entry).comments else api.proposalComments(t.proposalId ?: proposalId!!).comments
+                    }.getOrDefault(emptyList())
+                    State.Loaded(t, view, comments)
                 }
-                State.Loaded(t)
             } catch (e: Exception) {
                 State.Failed(e.message ?: "Couldn't load where this came from")
             }
         }
     }
+
+    private fun act(done: String?, block: suspend (money.agent.core.api.ApiClient, State.Loaded) -> Unit) {
+        val cur = _state.value as? State.Loaded ?: return
+        _state.value = cur.copy(busy = true, message = null)
+        viewModelScope.launch {
+            val msg = try {
+                val api = engine.api() ?: throw IllegalStateException("Register this phone first")
+                withContext(Dispatchers.IO) { block(api, cur) }
+                done
+            } catch (e: Exception) {
+                friendly(e)
+            }
+            load(key?.first, key?.second, force = true)
+            (_state.value as? State.Loaded)?.let { _state.value = it.copy(message = msg) }
+        }
+    }
+
+    private fun friendly(e: Exception): String {
+        val m = e.message.orEmpty()
+        return Regex(""""error"\s*:\s*"([^"]+)"""").find(m)?.groupValues?.get(1) ?: m.ifBlank { "That didn't work" }
+    }
+
+    fun addComment(text: String) = act(null) { api, s ->
+        api.addComment(s.txn.entryId, s.txn.proposalId ?: key?.second, text)
+    }
+
+    fun deleteComment(id: Long) = act("Comment deleted") { api, _ -> api.deleteComment(id) }
+
+    fun setCategory(category: String, label: String) = act("Filed as $label") { api, s ->
+        api.setTxnCategory(s.view?.entryId ?: error("not posted yet"), category)
+    }
+
+    /** Puts it in (or takes it out of) a budget. */
+    fun setBudget(contextId: Long, inIt: Boolean, name: String) =
+        act(if (inIt) "Counted in $name" else "Taken out of $name") { api, s ->
+            api.tagContext(contextId, listOf(s.view?.entryId ?: error("not posted yet")), inIt)
+        }
 }
 
 /**
@@ -107,13 +169,15 @@ fun TxnSourcesSheet(entryId: Long?, proposalId: Long?, onDismiss: () -> Unit, vm
                 CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
             }
             is TxnSourcesViewModel.State.Failed -> Text(s.message, Modifier.padding(24.dp), style = MaterialTheme.typography.bodyMedium)
-            is TxnSourcesViewModel.State.Loaded -> SourcesContent(s.txn) { other -> shown = other to null }
+            is TxnSourcesViewModel.State.Loaded -> SourcesContent(s, vm) { other -> shown = other to null }
         }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun SourcesContent(t: TxnSources, onOpenEntry: (Long) -> Unit) {
+private fun SourcesContent(st: TxnSourcesViewModel.State.Loaded, vm: TxnSourcesViewModel, onOpenEntry: (Long) -> Unit) {
+    val t = st.txn
     var ledger by rememberSaveable { mutableStateOf(false) }
     LazyColumn(
         Modifier.fillMaxWidth().navigationBarsPadding(),
@@ -128,8 +192,11 @@ private fun SourcesContent(t: TxnSources, onOpenEntry: (Long) -> Unit) {
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            st.message?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 6.dp)) }
             Spacer(Modifier.height(12.dp))
         }
+        st.view?.let { v -> item { EditPart(v, st.busy, vm) } }
+        item { CommentsPart(st.comments, st.busy, vm) }
         if (t.facts.isNotEmpty()) {
             items(t.facts) { f ->
                 Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -235,3 +302,84 @@ private fun dayLabelOf(date: String): String? = runCatching {
 private fun timeLabel(at: String): String? = runCatching {
     OffsetDateTime.parse(at).atZoneSameInstant(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("d MMM, h:mm a", Locale.ENGLISH))
 }.getOrNull()
+
+/**
+ * What can be changed here: a Splitwise share someone else paid gets a category (it then counts in
+ * that category's spending), and any posted transaction can be put in a running budget.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun EditPart(v: TxnView, busy: Boolean, vm: TxnSourcesViewModel) {
+    if (!v.splitwise && v.budgets.isEmpty()) return
+    Column(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (v.splitwise) {
+            Text("What was it?", style = MaterialTheme.typography.titleSmall)
+            Text(
+                listOfNotNull("Your Splitwise share", v.categoryLabel?.let { "now $it" }).joinToString(" · "),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (v.canCategorise) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    v.categoryOptions.forEach { o ->
+                        FilterChip(selected = o.key == v.category, enabled = !busy, onClick = { if (o.key != v.category) vm.setCategory(o.key, o.label) }, label = { Text(o.label) })
+                    }
+                }
+            } else {
+                v.splitwiseNote?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            }
+        }
+        if (v.budgets.isNotEmpty()) {
+            Text("Count it in a budget", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 4.dp))
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                v.budgets.forEach { b ->
+                    val id = b.key.toLongOrNull() ?: return@forEach
+                    val inIt = id in v.contextIds
+                    FilterChip(selected = inIt, enabled = !busy, onClick = { vm.setBudget(id, !inIt, b.label) }, label = { Text(b.label) })
+                }
+            }
+        }
+        HorizontalDivider(Modifier.padding(top = 8.dp))
+    }
+}
+
+/** The household's comments on it, and a box to add one. */
+@Composable
+private fun CommentsPart(list: List<TxnComment>, busy: Boolean, vm: TxnSourcesViewModel) {
+    var text by rememberSaveable { mutableStateOf("") }
+    Column(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(if (list.isEmpty()) "Comments" else "Comments (${list.size})", style = MaterialTheme.typography.titleSmall)
+        list.forEach { c ->
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+                Column(Modifier.weight(1f)) {
+                    Text(c.body, style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        listOfNotNull(if (c.mine) "You" else c.author, if (c.note) "note when filed" else null, timeLabel(c.at)).joinToString(" · "),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (c.mine && !c.note && c.id > 0) {
+                    TextButton(onClick = { vm.deleteComment(c.id) }, enabled = !busy) { Text("Delete", style = MaterialTheme.typography.labelSmall) }
+                }
+            }
+        }
+        OutlinedTextField(
+            value = text,
+            onValueChange = { if (it.length <= 1000) text = it },
+            enabled = !busy,
+            placeholder = { Text("Add a comment") },
+            shape = RoundedCornerShape(20.dp),
+            maxLines = 4,
+            trailingIcon = {
+                if (text.isNotBlank()) IconButton(onClick = { vm.addComment(text.trim()); text = "" }, enabled = !busy) {
+                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Post comment", tint = MaterialTheme.colorScheme.primary)
+                }
+            },
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+            keyboardActions = KeyboardActions(onSend = { if (text.isNotBlank()) { vm.addComment(text.trim()); text = "" } }),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        HorizontalDivider(Modifier.padding(top = 8.dp))
+    }
+}

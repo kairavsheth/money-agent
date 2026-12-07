@@ -5,6 +5,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -294,6 +295,7 @@ private fun TxnEditSheet(vm: MainViewModel, e: MainViewModel.TxnEdit, openTxn: (
                     onReject = null,
                     onOpenTxn = { openTxn(null, t.proposalId) },
                 )
+                TextButton(onClick = { openTxn(null, t.proposalId) }) { Text("Comments and where it came from") }
             }
         }
     }
@@ -513,6 +515,10 @@ private fun TxnRow(r: TimelineRow, onSources: () -> Unit, onOpen: () -> Unit) {
                     Text(meta.filter { it.isNotBlank() }.joinToString(" · "), style = MaterialTheme.typography.labelMedium, color = HomeColors.Muted,
                         maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                     SourceIcons(r.sources, r.place, onClick = onSources)
+                    if (r.comments > 0) {
+                        Text("💬 ${r.comments}", style = MaterialTheme.typography.labelSmall, color = HomeColors.Muted,
+                            modifier = Modifier.clickable(onClick = onSources))
+                    }
                 }
             }
             val sign = when { r.amountPaise < 0 -> "−"; r.kind == "income" -> "+"; else -> "" }

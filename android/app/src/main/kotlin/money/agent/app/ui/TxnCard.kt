@@ -78,11 +78,21 @@ fun TxnCardView(
     var categoryLabel by remember(txn) { mutableStateOf(txn.categoryLabel) }
     var picking by remember(txn) { mutableStateOf(txn.category == null) }
     var plan by remember(txn) { mutableStateOf(txn.contextId) }
+    // "Split with who?": asked once the member says it was split.
+    var splitting by remember(txn) { mutableStateOf(false) }
+    var group by remember(txn) { mutableStateOf(txn.splitGroupId) }
+    var people by remember(txn) { mutableStateOf(txn.splitWith.toSet()) }
 
     fun planLabel() = txn.contexts.firstOrNull { it.key == plan?.toString() }?.label
     fun file(forKey: String?, forLabel: String?) {
         val done = listOfNotNull("Filed as " + (categoryLabel ?: "it"), forLabel, planLabel()).joinToString(" · ")
         onFile(txn.answer(category, forKey, plan), done)
+    }
+    fun fileSplit() {
+        val groupName = txn.splitOptions.firstOrNull { it.key == "group:$group" }?.label?.substringBefore(" (")
+        val with = listOfNotNull(groupName?.let { "in $it" }, people.takeIf { it.isNotEmpty() }?.joinToString(", ")).joinToString(", ")
+        val done = listOfNotNull("Filed as " + (categoryLabel ?: "it"), "split" + if (with.isNotEmpty()) " $with" else "", planLabel()).joinToString(" · ")
+        onFile(txn.answer(category, "shared", plan, splitWith = people.toList(), splitGroupId = group ?: if (txn.splitGroupId != null) 0L else null), done)
     }
 
     Card(shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = Color.White), modifier = Modifier.fillMaxWidth()) {
@@ -116,6 +126,7 @@ fun TxnCardView(
             val ask = question ?: when {
                 picking && txn.isSpend -> "What was it?"
                 picking -> "What was this money?"
+                splitting -> "Split with who?"
                 else -> txn.question
             }
             Text(ask, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
@@ -132,8 +143,26 @@ fun TxnCardView(
                             }
                         }
                     }
+                    splitting -> {
+                        txn.splitOptions.forEach { o ->
+                            val g = o.key.removePrefix("group:").toLongOrNull()?.takeIf { o.key.startsWith("group:") }
+                            val name = o.key.removePrefix("person:").takeIf { o.key.startsWith("person:") }
+                            val on = (g != null && g == group) || (name != null && name in people)
+                            FilterChip(selected = on, enabled = !busy, onClick = {
+                                when {
+                                    g != null -> group = if (on) null else g
+                                    name != null -> people = if (on) people - name else people + name
+                                }
+                            }, label = { Text(if (g != null) "Group: ${o.label}" else o.label) })
+                        }
+                        if (txn.splitOptions.isEmpty()) {
+                            Text("Say who in the box below, or link Splitwise on the People page to pick a group.", style = MaterialTheme.typography.bodySmall, color = HomeColors.Muted)
+                        }
+                    }
                     txn.isSpend -> txn.forOptions.forEach { o ->
-                        OptionButton(o.label, primary = o.key == (txn.`for` ?: "me"), enabled = !busy && category != null) { file(o.key, o.label.takeIf { o.key != "me" }) }
+                        OptionButton(o.label, primary = o.key == (txn.`for` ?: "me"), enabled = !busy && category != null) {
+                            if (o.key == "shared") splitting = true else file(o.key, o.label.takeIf { o.key != "me" })
+                        }
                     }
                     else -> OptionButton("Looks right", primary = true, enabled = !busy && category != null) { file(null, null) }
                 }
@@ -144,10 +173,27 @@ fun TxnCardView(
                 if (!txn.isSpend) file(null, null)
             }
 
+            if (splitting) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OptionButton(if (group != null || people.isNotEmpty()) "Split" else "Split, I'll say who later", primary = true, enabled = !busy && category != null) { fileSplit() }
+                    TextButton(onClick = { splitting = false }, enabled = !busy) { Text("Back") }
+                }
+            } else if (txn.`for` == "shared" && (txn.splitGroup != null || txn.splitWith.isNotEmpty())) {
+                Text(
+                    "Split" + (txn.splitGroup?.let { " in $it" } ?: "") + (txn.splitWith.takeIf { it.isNotEmpty() }?.let { " with " + it.joinToString(", ") } ?: ""),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = HomeColors.Muted,
+                    modifier = Modifier.clickable(enabled = !busy) { splitting = true },
+                )
+            }
             ReplyBox(
-                hint = if (txn.isSpend) "Or say it: “groceries, split with Rohan”" else "Or say what it was",
+                hint = when {
+                    splitting -> "Or say who: “Rohan and Priya”"
+                    txn.isSpend -> "Or say it: “groceries, split with Rohan”"
+                    else -> "Or say what it was"
+                },
                 enabled = !busy,
-                onSend = onReply,
+                onSend = { said -> onReply(if (splitting && !said.contains("split", ignoreCase = true)) "split with $said" else said) },
             )
             // Where it came from is the small icons by the account line (TxnMeta), not a button.
             if (onReject != null) {

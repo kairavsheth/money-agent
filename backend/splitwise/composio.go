@@ -324,3 +324,7 @@ func (a *ComposioAPI) Expenses(ctx context.Context, updatedAfter time.Time) ([]E
 func (a *ComposioAPI) Friends(ctx context.Context) ([]Friend, error) {
 	return readFriends(ctx, a, a.tools().Friends, composioLabel)
 }
+
+func (a *ComposioAPI) Groups(ctx context.Context) ([]Group, error) {
+	return readGroups(ctx, a, a.tools().Groups, composioLabel)
+}

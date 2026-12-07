@@ -22,6 +22,7 @@ import (
 	"github.com/kairavsheth/money-agent/backend/household"
 	"github.com/kairavsheth/money-agent/backend/settle"
 	"github.com/kairavsheth/money-agent/backend/sources"
+	"github.com/kairavsheth/money-agent/backend/splitwise"
 )
 
 func (s *Server) homeRoutes(mux *http.ServeMux) {
@@ -89,6 +90,9 @@ func (s *Server) homeFeed(w http.ResponseWriter, r *http.Request) {
 			env.Contexts = append(env.Contexts, home.Option{Key: strconv.FormatInt(x.ID, 10), Label: x.Name})
 		}
 		if env.Categories, err = usedCategories(ctx, tx, c.HouseholdID); err != nil {
+			return err
+		}
+		if env.Splitwise, err = splitwise.Contacts(ctx, tx, c.MemberID); err != nil {
 			return err
 		}
 		out.Cards = home.CardsFor(props, items, env)
@@ -346,7 +350,10 @@ func (s *Server) cardEnv(ctx context.Context, tx pgx.Tx, c capture.Caller) (home
 	for _, x := range running {
 		env.Contexts = append(env.Contexts, home.Option{Key: strconv.FormatInt(x.ID, 10), Label: x.Name})
 	}
-	env.Categories, err = usedCategories(ctx, tx, c.HouseholdID)
+	if env.Categories, err = usedCategories(ctx, tx, c.HouseholdID); err != nil {
+		return env, err
+	}
+	env.Splitwise, err = splitwise.Contacts(ctx, tx, c.MemberID)
 	return env, err
 }
 
@@ -439,6 +446,26 @@ func (s *Server) replyToCard(ctx context.Context, tx pgx.Tx, c capture.Caller, r
 		return 200, out, nil
 	}
 	a := capture.Answer{ProposalID: p.ID, Note: f.Note, SplitWith: f.SplitWith}
+	// "split in Goa trip": a name that is one of the member's Splitwise groups picks the group.
+	if len(f.SplitWith) > 0 {
+		if list, err := splitwise.Contacts(ctx, tx, c.MemberID); err == nil {
+			var people []string
+			for _, n := range f.SplitWith {
+				hit := false
+				for _, k := range list {
+					if k.Kind == "group" && strings.EqualFold(strings.TrimSpace(n), k.Name) {
+						id := k.ID
+						a.SplitGroupID, hit = &id, true
+						break
+					}
+				}
+				if !hit {
+					people = append(people, n)
+				}
+			}
+			a.SplitWith = people
+		}
+	}
 	current := ""
 	switch {
 	case p.Category != nil:

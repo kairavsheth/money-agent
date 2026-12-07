@@ -274,7 +274,7 @@ private fun doneLabel(outcome: String?): String = when (outcome) {
     "float" -> "Cash handover recorded."
     "obligation" -> "I'll watch for that refund."
     "reminder" -> "Reminder set."
-    "context_proposed" -> "Trip proposed. Confirm it on the Plans tab."
+    "context_proposed" -> "Budget proposed. Confirm it on the Plans tab."
     "answer" -> "Done."
     else -> "Saved."
 }

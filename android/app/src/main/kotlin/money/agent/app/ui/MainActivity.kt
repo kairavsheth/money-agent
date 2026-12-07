@@ -245,7 +245,7 @@ private fun CapturedScreen(vm: MainViewModel, openPlans: () -> Unit) {
     }
 }
 
-/** Which trip new payments are tagged to; the server tags each capture's entry to it. */
+/** Which budget (a trip, an event, a project) new payments are tagged to; the server tags each capture's entry to it. */
 @Composable
 private fun TripPicker(vm: MainViewModel, openPlans: () -> Unit) {
     val active by vm.settings.activeContext.collectAsStateWithLifecycle()
@@ -255,7 +255,7 @@ private fun TripPicker(vm: MainViewModel, openPlans: () -> Unit) {
         FilterChip(
             selected = active != null,
             onClick = { open = true; vm.refreshPlans() },
-            label = { Text(active?.let { "Trip: ${it.name}" } ?: "On a trip?") },
+            label = { Text(active?.let { "Budget: ${it.name}" } ?: "Tag to a budget?") },
         )
         if (active != null) TextButton(onClick = { vm.useForCaptures(null) }) { Text("Stop tagging") }
     }
@@ -266,14 +266,14 @@ private fun TripPicker(vm: MainViewModel, openPlans: () -> Unit) {
             title = { Text("Tag new payments to") },
             text = {
                 Column {
-                    if (plans.loaded && trips.isEmpty()) Text("No trip is on. Add one on the Plans tab, or confirm one suggested there.")
+                    if (plans.loaded && trips.isEmpty()) Text("No budget is running. Add a trip, event, wedding or project on the Plans tab, or confirm one suggested there.")
                     trips.forEach { c ->
                         Text(
                             c.name + (c.endsOn?.let { " (until $it)" } ?: ""),
                             Modifier.fillMaxWidth().clickable { vm.useForCaptures(c); open = false }.padding(vertical = 10.dp),
                         )
                     }
-                    Text("No trip", Modifier.fillMaxWidth().clickable { vm.useForCaptures(null); open = false }.padding(vertical = 10.dp))
+                    Text("None", Modifier.fillMaxWidth().clickable { vm.useForCaptures(null); open = false }.padding(vertical = 10.dp))
                 }
             },
             confirmButton = { TextButton(onClick = { open = false; openPlans() }) { Text("Plans") } },
