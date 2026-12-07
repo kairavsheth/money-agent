@@ -11,6 +11,7 @@ import (
 
 	"github.com/kairavsheth/money-agent/backend/api"
 	"github.com/kairavsheth/money-agent/backend/db"
+	"github.com/kairavsheth/money-agent/backend/home"
 	"github.com/kairavsheth/money-agent/backend/household"
 	"github.com/kairavsheth/money-agent/backend/testdb"
 )
@@ -126,6 +127,47 @@ func TestHomeAPI(t *testing.T) {
 		t.Fatalf("bad date: %d", st)
 	}
 
+	// The weekly review counts it; Dad's private view doesn't.
+	st, out = kairav.json("GET", "/review/week", nil)
+	if st != 200 || out["spent_paise"].(float64) != 45000 || out["payments"].(float64) != 1 || len(out["biggest"].([]any)) != 1 {
+		t.Fatalf("review: %d %v", st, out)
+	}
+	if cats := out["categories"].([]any); len(cats) != 1 || cats[0].(map[string]any)["name"] != "Food · Groceries" {
+		t.Fatalf("review categories: %v", out["categories"])
+	}
+	soon := time.Now().AddDate(0, 0, 3).Format("2006-01-02")
+	if st, out := dad.json("POST", "/deadlines", map[string]any{"kind": "puc", "title": "Car PUC", "due_on": soon}); st != 201 {
+		t.Fatalf("deadline: %d %v", st, out)
+	}
+	if st, out := dad.json("POST", "/obligations", map[string]any{"kind": "refund", "title": "Flipkart refund", "counterparty": "Flipkart",
+		"expected_paise": 99900, "due_by": soon}); st != 201 {
+		t.Fatalf("obligation: %d %v", st, out)
+	}
+	_, out = kairav.json("GET", "/review/week", nil)
+	if due := out["due"].([]any); len(due) != 1 || due[0].(map[string]any)["title"] != "Car PUC" || due[0].(map[string]any)["who"] != "Dad" {
+		t.Fatalf("kairav's due: %v", out["due"])
+	}
+	_, out = dad.json("GET", "/review/week", nil)
+	if due := out["due"].([]any); len(due) != 2 || due[1].(map[string]any)["incoming"] != true {
+		t.Fatalf("dad's due: %v", out["due"])
+	}
+	if _, out := dad.json("GET", "/review/week", nil); out["spent_paise"].(float64) != 0 {
+		t.Fatalf("dad's review: %v", out)
+	}
+	// An answer's citations come back as the same rows, only to who may see them.
+	entryID := int64(row["entry_id"].(float64))
+	for who, want := range map[int64]int{kid0(t, d, hh, dadID): 1, dadID: 0} {
+		if err := db.AsMember(ctx, d.App, hh, who, func(tx pgx.Tx) error {
+			got, err := home.Entries(ctx, tx, []int64{entryID, entryID, 999999})
+			if err == nil && len(got) != want {
+				t.Errorf("entries as %d: %v", who, got)
+			}
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
 	// Inbox items become cards; "Got it" dismisses only the member's own.
 	var kid int64
 	var deadline, settleUp int64
@@ -164,4 +206,12 @@ func TestHomeAPI(t *testing.T) {
 	if _, out := kairav.json("GET", "/home", nil); cardByID(out, fmt.Sprintf("i:%d", deadline)) != nil {
 		t.Fatalf("dismissed card still shown")
 	}
+}
+
+func kid0(t *testing.T, d *testdb.DB, hh, dad int64) int64 {
+	var id int64
+	if err := d.Sys.QueryRow(context.Background(), `SELECT id FROM member WHERE household_id = $1 AND id <> $2`, hh, dad).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	return id
 }

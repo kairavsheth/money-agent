@@ -18,4 +18,54 @@ data class AskAnswer(
     @SerialName("conversation_id") val conversationId: Long? = null,
     @SerialName("entry_ids") val entryIds: List<Long> = emptyList(),
     @SerialName("follow_ups") val followUps: List<String> = emptyList(),
+    /** The cited entries as History rows, in the order cited; ones the member can't see are left out. */
+    val entries: List<TimelineRow> = emptyList(),
+    val model: String? = null,
+)
+
+/** GET /review/week: the last 7 days against the 7 before, what falls due, the agent's summary. */
+@Serializable
+data class WeekReview(
+    val from: String,
+    val to: String,
+    @SerialName("spent_paise") val spentPaise: Long = 0,
+    @SerialName("prev_spent_paise") val prevSpentPaise: Long = 0,
+    @SerialName("income_paise") val incomePaise: Long = 0,
+    val payments: Int = 0,
+    val categories: List<WeekCategory> = emptyList(),
+    val biggest: List<TimelineRow> = emptyList(),
+    val due: List<DueItem> = emptyList(),
+    val summary: WeekSummary? = null,
+)
+
+@Serializable
+data class WeekCategory(
+    val name: String,
+    val paise: Long,
+    @SerialName("prev_paise") val prevPaise: Long = 0,
+)
+
+/** A bill, deadline or awaited money falling due in the next 14 days, or overdue. */
+@Serializable
+data class DueItem(
+    val kind: String,
+    val title: String,
+    @SerialName("due_on") val dueOn: String,
+    @SerialName("amount_paise") val amountPaise: Long? = null,
+    /** The member responsible; empty when it's this phone's member or nobody. */
+    val who: String = "",
+    val overdue: Boolean = false,
+    /** Money coming to the household (a refund), not money to pay. */
+    val incoming: Boolean = false,
+)
+
+/** The agent's "Your week" card from its Sunday pass. */
+@Serializable
+data class WeekSummary(
+    @SerialName("card_id") val cardId: Long,
+    val title: String,
+    val body: String,
+    @SerialName("entry_ids") val entryIds: List<Long> = emptyList(),
+    val entries: List<TimelineRow> = emptyList(),
+    val at: String = "",
 )

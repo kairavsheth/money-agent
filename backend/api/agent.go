@@ -6,10 +6,15 @@ import (
 	"net/http"
 	"strconv"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/kairavsheth/money-agent/backend/agent"
 	"github.com/kairavsheth/money-agent/backend/auth"
 	"github.com/kairavsheth/money-agent/backend/capture"
+	"github.com/kairavsheth/money-agent/backend/db"
 	"github.com/kairavsheth/money-agent/backend/dictation"
+	"github.com/kairavsheth/money-agent/backend/home"
+	"github.com/kairavsheth/money-agent/backend/sources"
 )
 
 func (s *Server) agentRoutes(mux *http.ServeMux) {
@@ -81,7 +86,52 @@ func (s *Server) ask(ctx context.Context, c auth.Caller, r *http.Request) (int, 
 	if err != nil {
 		return 0, nil, err
 	}
-	return 200, ans, nil
+	entries, err := s.citedRows(ctx, c, ans.EntryIDs)
+	if err != nil {
+		return 0, nil, err
+	}
+	return 200, askOut{Answer: ans, Entries: entries}, nil
+}
+
+// askOut is an answer with the rows it cites, so the app shows them without another call.
+type askOut struct {
+	agent.Answer
+	Entries []home.Row `json:"entries"`
+}
+
+// citedRows are the History rows of entry ids, as the member sees them, with their source icons.
+func (s *Server) citedRows(ctx context.Context, c auth.Caller, ids []int64) ([]home.Row, error) {
+	rows := []home.Row{}
+	if len(ids) == 0 {
+		return rows, nil
+	}
+	err := db.AsMember(ctx, s.App, c.HouseholdID, c.MemberID, func(tx pgx.Tx) error {
+		var err error
+		rows, err = home.Entries(ctx, tx, ids)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return rows, s.badgeRows(ctx, c.HouseholdID, rows)
+}
+
+// badgeRows puts source icons and the place on rows the member may already see.
+func (s *Server) badgeRows(ctx context.Context, hh int64, rows []home.Row) error {
+	ids := make([]int64, len(rows))
+	for i, r := range rows {
+		ids[i] = r.EntryID
+	}
+	badges, err := sources.ForEntries(ctx, s.Sys, hh, ids)
+	if err != nil {
+		return err
+	}
+	for i := range rows {
+		if b, ok := badges[rows[i].EntryID]; ok {
+			rows[i].Sources, rows[i].Place = b.Sources, b.Place
+		}
+	}
+	return nil
 }
 
 // replyCard: POST /agent/cards/{id}/reply {option?, text?}: the member's answer to an agent card.
