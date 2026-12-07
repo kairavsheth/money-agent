@@ -2,6 +2,7 @@ package capture
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -23,18 +24,37 @@ type Proposal struct {
 	NudgeKind    *string   `json:"nudge_kind"` // details | auto_posted | who_made: what this member is asked
 	SpentBy      *int64    `json:"spent_by_member_id"`
 	SpentFor     *string   `json:"spent_for"`
+	// What a card shows and edits.
+	SpentForMember *int64  `json:"spent_for_member_id"`
+	Category       *string `json:"category"` // where it is filed now (auto-posted or answered)
+	Note           *string `json:"note"`
+	ContextID      *int64  `json:"context_id"`
+	AccountKind    *string `json:"account_kind"`
+	Institution    *string `json:"institution"`
+	Last4          *string `json:"last4"`
+	Nickname       *string `json:"account_nickname"`
+	Channel        string  `json:"channel"` // sms | notification | email | dictation | csv
+	Sender         *string `json:"sender"`
+	EntryID        *int64  `json:"entry_id"`
 }
+
+const proposalCols = `p.id, COALESCE(p.occurred_at, p.occurred_on::timestamptz), p.amount_paise, p.direction,
+		p.counterparty, a.name, s.name, p.status,
+		n.id, n.kind, p.spent_by_member_id, p.spent_for,
+		p.spent_for_member_id, cat.name, p.note, p.context_id, r.kind, r.institution, COALESCE(r.last4, p.account_last4),
+		r.nickname, e.source, e.sender, p.entry_id`
+
+const proposalFrom = `FROM txn_proposal p
+		JOIN raw_event e ON e.id = p.raw_event_id
+		LEFT JOIN account_registry r ON r.id = p.registry_id LEFT JOIN account a ON a.id = r.account_id
+		LEFT JOIN account s ON s.id = p.suggested_account_id
+		LEFT JOIN account cat ON cat.id = p.category_account_id
+		LEFT JOIN LATERAL (SELECT n.id, n.kind FROM nudge n WHERE n.proposal_id = p.id AND n.member_id = $2
+		                   ORDER BY (n.status IN ('pending','digested')) DESC, n.id DESC LIMIT 1) n ON true`
 
 // ListProposals returns the proposals the member reported or was asked about, in one status, newest first.
 func ListProposals(ctx context.Context, q db.Q, c Caller, status string, limit int) ([]Proposal, error) {
-	rows, err := q.Query(ctx, `SELECT p.id, COALESCE(p.occurred_at, p.occurred_on::timestamptz), p.amount_paise, p.direction,
-		p.counterparty, a.name, s.name, p.status,
-		n.id, n.kind, p.spent_by_member_id, p.spent_for
-		FROM txn_proposal p
-		LEFT JOIN account_registry r ON r.id = p.registry_id LEFT JOIN account a ON a.id = r.account_id
-		LEFT JOIN account s ON s.id = p.suggested_account_id
-		LEFT JOIN LATERAL (SELECT n.id, n.kind FROM nudge n WHERE n.proposal_id = p.id AND n.member_id = $2
-		                   ORDER BY (n.status IN ('pending','digested')) DESC, n.id DESC LIMIT 1) n ON true
+	rows, err := q.Query(ctx, `SELECT `+proposalCols+` `+proposalFrom+`
 		WHERE p.household_id = $1 AND p.status = $3 AND (p.member_id = $2 OR n.id IS NOT NULL)
 		ORDER BY p.id DESC LIMIT $4`, c.HouseholdID, c.MemberID, status, limit)
 	if err != nil {
@@ -45,6 +65,20 @@ func ListProposals(ctx context.Context, q db.Q, c Caller, status string, limit i
 		out = []Proposal{}
 	}
 	return out, err
+}
+
+// GetProposal reads one proposal the member reported or was asked about (ErrNotFound otherwise).
+func GetProposal(ctx context.Context, q db.Q, c Caller, id int64) (Proposal, error) {
+	rows, err := q.Query(ctx, `SELECT `+proposalCols+` `+proposalFrom+`
+		WHERE p.household_id = $1 AND p.id = $3 AND (p.member_id = $2 OR n.id IS NOT NULL)`, c.HouseholdID, c.MemberID, id)
+	if err != nil {
+		return Proposal{}, err
+	}
+	p, err := pgx.CollectExactlyOneRow(rows, pgx.RowToStructByPos[Proposal])
+	if errors.Is(err, pgx.ErrNoRows) {
+		return p, ErrNotFound
+	}
+	return p, err
 }
 
 // Categories lists the household's expense and income accounts.

@@ -46,7 +46,7 @@ func TestCards(t *testing.T) {
 		t.Fatalf("who made: %+v", who)
 	}
 	spend := cards[1]
-	if spend.Title != "₹1,240 at Swiggy" || spend.Body != "Looks like Food · Dining" || spend.Actions[0].Label != "Looks right" ||
+	if spend.Title != "₹1,240 at Swiggy" || spend.Body != "Account not known yet · Looks like Food · Dining" || spend.Actions[0].Label != "Looks right" ||
 		spend.Actions[1].Type != Change || spend.Actions[1].Primary {
 		t.Fatalf("spend: %+v", spend)
 	}
@@ -71,5 +71,48 @@ func TestShort(t *testing.T) {
 		if got := Short(in); got != want {
 			t.Errorf("Short(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+func TestTxnCard(t *testing.T) {
+	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	env := Env{Members: []Member{{ID: 5, Name: "Kairav"}, {ID: 6, Name: "Mom"}}, Me: 5,
+		Contexts:   []Option{{Key: "4", Label: "Goa trip"}},
+		Categories: []string{"Expenses:Shopping:Clothes", "Income:Salary", "Expenses:Food:Groceries"}}
+	p := capture.Proposal{ID: 2, OccurredAt: now, AmountPaise: 45000, Direction: "debit", Counterparty: ptr("SWIGGY"),
+		Suggested: ptr("Expenses:Food:Delivery"), NudgeKind: ptr("details"), Status: "pending",
+		AccountKind: ptr("card"), Institution: ptr("HDFC"), Last4: ptr("4250"), Channel: "sms", Sender: ptr("JX-HDFCBK-S")}
+	cards := CardsFor([]capture.Proposal{p}, nil, env)
+	tx := cards[0].Txn
+	if tx == nil || tx.Account != "HDFC card ··4250" || tx.Merchant != "SWIGGY" || !tx.Guessed || tx.CategoryLabel != "Food · Delivery" ||
+		tx.Question != "Who was it for?" || tx.For != "me" || !tx.Editable || tx.Via != "SMS from JX-HDFCBK-S" {
+		t.Fatalf("txn: %+v", tx)
+	}
+	// The guess first, then its siblings, then the household's; never income on a spend.
+	if tx.CategoryOptions[0].Key != "Expenses:Food:Delivery" || tx.CategoryOptions[1].Key != "Expenses:Food:Groceries" {
+		t.Fatalf("options: %+v", tx.CategoryOptions)
+	}
+	for _, o := range tx.CategoryOptions {
+		if o.Key == "Income:Salary" {
+			t.Fatal("income offered on a spend")
+		}
+	}
+	if len(tx.ForOptions) != 4 || tx.ForOptions[3].Key != "member:6" || tx.ForOptions[3].Label != "For Mom" {
+		t.Fatalf("for: %+v", tx.ForOptions)
+	}
+	if len(tx.Contexts) != 1 || cards[0].Body != "HDFC card ··4250 · Looks like Food · Delivery" {
+		t.Fatalf("card: %+v", cards[0])
+	}
+}
+
+func TestAccountCard(t *testing.T) {
+	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	env := Env{Members: []Member{{ID: 5, Name: "Kairav"}, {ID: 6, Name: "Dad"}}, Me: 5}
+	items := []InboxItem{{ID: 3, Kind: "registry_prompt", Title: "Added HDFC account ending 1492", CreatedAt: now,
+		Payload: []byte(`{"registry_id":12,"sender":"JD-HDFCBK-S","last4":"1492","kind":"bank","ledger_account":"Assets:Bank:HDFC-1492","auto_registered":true}`)}}
+	c := CardsFor(nil, items, env)[0]
+	if c.Title != "Is the HDFC account ··1492 yours?" || c.Actions[0].Method != "PATCH" || c.Actions[0].Path != "/accounts/12" ||
+		c.Actions[1].Label != "Dad’s" || c.Actions[2].Type != EditAccount || c.Actions[2].AccountID != 12 || c.Actions[3].Method != "DELETE" {
+		t.Fatalf("account card: %+v", c)
 	}
 }

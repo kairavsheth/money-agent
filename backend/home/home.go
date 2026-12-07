@@ -31,6 +31,8 @@ const (
 	LinkGmail = "link_gmail"
 	// Snooze hides the card on this phone for Hours.
 	Snooze = "snooze"
+	// EditAccount opens the phone's account editor for AccountID (0: a new account).
+	EditAccount = "edit_account"
 )
 
 type Action struct {
@@ -47,6 +49,7 @@ type Action struct {
 	Note        string `json:"note,omitempty"`
 	Text        string `json:"text,omitempty"`
 	Hours       int    `json:"hours,omitempty"`
+	AccountID   int64  `json:"account_id,omitempty"`
 	// Done is the short line the phone shows once the action worked.
 	Done string `json:"done,omitempty"`
 	// Clears: the card goes away once the action worked.
@@ -61,7 +64,9 @@ type Card struct {
 	Body    string    `json:"body,omitempty"`
 	At      time.Time `json:"at"`
 	Actions []Action  `json:"actions"`
-	rank    int
+	// Txn is set on a transaction card: what the phone shows and lets the member edit in place.
+	Txn  *Txn `json:"txn,omitempty"`
+	rank int
 }
 
 type Glance struct {
@@ -83,6 +88,15 @@ type Member struct {
 	Name string
 }
 
+// Env is what the cards are built against: the household's members (the caller first), the
+// running plans a payment can belong to, and the categories the household uses most.
+type Env struct {
+	Members    []Member
+	Me         int64
+	Contexts   []Option
+	Categories []string
+}
+
 // InboxItem is an open inbox row the member can see.
 type InboxItem struct {
 	ID        int64
@@ -95,14 +109,21 @@ type InboxItem struct {
 // Cards turns proposals waiting on the member and their open inbox items into cards, most
 // pressing first.
 func Cards(props []capture.Proposal, items []InboxItem, members []Member, me int64) []Card {
+	return CardsFor(props, items, Env{Members: members, Me: me})
+}
+
+// CardsFor is Cards with the plans and categories a transaction card offers.
+func CardsFor(props []capture.Proposal, items []InboxItem, env Env) []Card {
 	out := []Card{}
 	for _, p := range props {
-		if c, ok := proposalCard(p, members, me); ok {
+		if c, ok := proposalCard(p, env.Members, env.Me); ok {
+			t := TxnFor(p, env)
+			c.Txn = &t
 			out = append(out, c)
 		}
 	}
 	for _, it := range items {
-		out = append(out, inboxCards(it)...)
+		out = append(out, inboxCards(it, env)...)
 	}
 	sort.SliceStable(out, func(i, j int) bool {
 		if out[i].rank != out[j].rank {
@@ -125,10 +146,7 @@ func proposalCard(p capture.Proposal, members []Member, me int64) (Card, bool) {
 		title = Rupees(p.AmountPaise) + " from " + who
 	}
 	c := Card{ID: fmt.Sprintf("p:%d", p.ID), Title: title, At: p.OccurredAt}
-	from := ""
-	if p.Account != nil {
-		from = Short(*p.Account)
-	}
+	from := AccountLabel(p)
 	kind := ""
 	if p.NudgeKind != nil {
 		kind = *p.NudgeKind
@@ -138,7 +156,7 @@ func proposalCard(p capture.Proposal, members []Member, me int64) (Card, bool) {
 		return Card{}, false // filed already; History shows it
 	case "who_made":
 		c.Kind, c.Tag, c.rank = "who_made", "Who made this?", 0
-		c.Body = joinDot("Paid from "+orDash(from), "Pick who spent it")
+		c.Body = joinDot("Paid from "+from, "Pick who spent it")
 		for i, m := range members {
 			if i == 4 {
 				break
@@ -180,7 +198,7 @@ func dismiss(id int64, label string, primary bool) Action {
 	return Action{Label: label, Primary: primary, Type: Call, Method: "POST", Path: fmt.Sprintf("/inbox/%d/dismiss", id), Done: "Done", Clears: true}
 }
 
-func inboxCards(it InboxItem) []Card {
+func inboxCards(it InboxItem, env Env) []Card {
 	var p map[string]any
 	_ = json.Unmarshal(it.Payload, &p)
 	tag, rank := tagFor(it.Kind)
@@ -251,6 +269,8 @@ func inboxCards(it InboxItem) []Card {
 	case "splitwise_relink":
 		c.Actions = []Action{{Label: "Link Splitwise", Primary: true, Type: LinkSplitwise}, dismiss(it.ID, "Not now", false)}
 		return []Card{c}
+	case "registry_prompt":
+		return []Card{accountCard(c, it, p, env)}
 	case "gmail_relink":
 		c.Actions = []Action{{Label: "Sign in again", Primary: true, Type: LinkGmail, Body: map[string]any{"connection_id": p["connection_id"]}},
 			dismiss(it.ID, "Not now", false)}
@@ -302,7 +322,7 @@ func tagFor(kind string) (string, int) {
 	case "model_ask", "model_promotion", "gate_disabled", "gate_widened":
 		return "To approve", 4
 	case "registry_prompt":
-		return "Account", 4
+		return "Account", 2
 	case "digest":
 		return "Today", 5
 	case "sync_error", "books_mismatch", "unsupported_currency":
