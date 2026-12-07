@@ -178,9 +178,10 @@ func applyExpense(ctx context.Context, tx pgx.Tx, c Connection, e Expense, now t
 	var prevEntry *int64
 	var prevUpdated time.Time
 	var prevDeleted bool
-	err := tx.QueryRow(ctx, `SELECT id, entry_id, remote_updated_at, remote_deleted FROM splitwise_link
+	var prevRaw *int64
+	err := tx.QueryRow(ctx, `SELECT id, entry_id, remote_updated_at, remote_deleted, raw_event_id FROM splitwise_link
 		WHERE member_id = $1 AND splitwise_expense_id = $2 FOR UPDATE`, c.MemberID, e.ID).
-		Scan(&linkID, &prevEntry, &prevUpdated, &prevDeleted)
+		Scan(&linkID, &prevEntry, &prevUpdated, &prevDeleted, &prevRaw)
 	found := err == nil
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return false, err
@@ -220,6 +221,12 @@ func applyExpense(ctx context.Context, tx pgx.Tx, c Connection, e Expense, now t
 		}
 	}
 	if prevEntry != nil {
+		// The member's category for it goes with the old version and is made again on the new one.
+		if prevRaw != nil {
+			if err := undoMoves(ctx, tx, c.HouseholdID, *prevRaw, *prevEntry, day); err != nil {
+				return false, err
+			}
+		}
 		if _, err := ledger.Reverse(ctx, tx, c.HouseholdID, *prevEntry, day,
 			fmt.Sprintf("Splitwise %d changed: reverse previous version", e.ID), "system"); err != nil {
 			return false, err
@@ -268,7 +275,17 @@ func applyExpense(ctx context.Context, tx pgx.Tx, c Connection, e Expense, now t
 			c.HouseholdID, c.MemberID, newEntry, e.ID, e.GroupID, total, share, e.UpdatedAt, deleted, evID, cur,
 			paid, e.Payment, desc, day)
 	}
-	return true, err
+	if err != nil || !found || newEntry == nil {
+		return true, err
+	}
+	// Comments on the old version stay with the expense.
+	if prevRaw != nil {
+		if _, err := tx.Exec(ctx, `UPDATE txn_comment SET entry_id = $2 WHERE household_id = $3 AND entry_id IN
+			(SELECT id FROM journal_entry WHERE raw_event_id = $1)`, *prevRaw, *newEntry, c.HouseholdID); err != nil {
+			return true, err
+		}
+	}
+	return true, refile(ctx, tx, c.HouseholdID, linkID, desc)
 }
 
 var ist = time.FixedZone("IST", 5*3600+1800)

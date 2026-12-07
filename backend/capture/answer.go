@@ -33,6 +33,8 @@ type Answer struct {
 	ContextID *int64 `json:"context_id,omitempty"`
 	// SplitWith names who it was split with, stored on the proposal for Splitwise matching.
 	SplitWith []string `json:"split_with,omitempty"`
+	// SplitGroupID names the Splitwise group it goes in (one of the member's groups); 0 clears it.
+	SplitGroupID *int64 `json:"split_group_id,omitempty"`
 }
 
 type AnswerResult struct {
@@ -111,6 +113,11 @@ func Apply(ctx context.Context, q db.Q, c Caller, a Answer, now time.Time) (Answ
 			if _, err := q.Exec(ctx, `UPDATE txn_proposal SET split_with = $2 WHERE id = $1`, a.ProposalID, names); err != nil {
 				return res, err
 			}
+		}
+	}
+	if a.SplitGroupID != nil {
+		if err := setSplitGroup(ctx, q, c, a.ProposalID, *a.SplitGroupID); err != nil {
+			return res, err
 		}
 	}
 	if len(a.Note) > 500 {
@@ -487,4 +494,30 @@ func setContext(ctx context.Context, q db.Q, c Caller, pr proposalRow, id int64)
 		return contexts.TagFromProposal(ctx, q, pr.id, *pr.entryID)
 	}
 	return nil
+}
+
+// setSplitGroup records the Splitwise group a shared payment goes in: one of the answering member's
+// groups, or none (0). Its other members become split_with when no names were given.
+func setSplitGroup(ctx context.Context, q db.Q, c Caller, pid, group int64) error {
+	if group == 0 {
+		_, err := q.Exec(ctx, `UPDATE txn_proposal SET split_group_id = NULL, split_group_name = NULL WHERE id = $1`, pid)
+		return err
+	}
+	var name string
+	var people []string
+	err := q.QueryRow(ctx, `SELECT name, people FROM splitwise_contact WHERE member_id = $1 AND kind = 'group' AND splitwise_id = $2`,
+		c.MemberID, group).Scan(&name, &people)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("%w: that isn't one of your Splitwise groups", ErrInvalid)
+	}
+	if err != nil {
+		return err
+	}
+	if len(people) > 10 {
+		people = people[:10]
+	}
+	_, err = q.Exec(ctx, `UPDATE txn_proposal SET split_group_id = $2, split_group_name = $3,
+		split_with = CASE WHEN COALESCE(cardinality(split_with), 0) = 0 AND cardinality($4::text[]) > 0 THEN $4 ELSE split_with END
+		WHERE id = $1`, pid, group, name, people)
+	return err
 }

@@ -304,7 +304,7 @@ class MainViewModel @Inject constructor(
         null
     }
 
-    // ---- Plans: trips, reminders, obligations, bills, deadlines, cash floats (P4) ----
+    // ---- Plans: budgets (trips, events, projects, ...), reminders, obligations, bills, deadlines, cash floats (P4) ----
 
     data class Plans(
         val contexts: List<MoneyContext> = emptyList(),
@@ -336,7 +336,7 @@ class MainViewModel @Inject constructor(
         }
         val old = _plans.value
         if (settings.members == null) runCatching { settings.members = api.members() }
-        val contexts = part("trips", old.contexts) { api.contexts().contexts.filter { it.status == MoneyContext.ACTIVE || it.status == MoneyContext.PROPOSED } }
+        val contexts = part("budgets", old.contexts) { api.contexts().contexts.filter { it.status == MoneyContext.ACTIVE || it.status == MoneyContext.PROPOSED } }
         val inbox = part("reminders", old.inbox) { api.inbox().items.filter { it.kind in PLANS_KINDS } }
         _plans.value = Plans(
             contexts = contexts,
@@ -350,9 +350,9 @@ class MainViewModel @Inject constructor(
             loaded = true,
             errors = errors,
         )
-        // The trip this phone tags captures with ended or was closed elsewhere: stop using it.
+        // The budget this phone tags captures with ended or was closed elsewhere: stop using it.
         val active = settings.activeContext.value
-        if (active != null && errors.none { it.startsWith("trips") } && contexts.none { it.id == active.id && it.status == MoneyContext.ACTIVE }) {
+        if (active != null && errors.none { it.startsWith("budgets") } && contexts.none { it.id == active.id && it.status == MoneyContext.ACTIVE }) {
             settings.setActiveContext(null)
         }
     }
@@ -360,10 +360,10 @@ class MainViewModel @Inject constructor(
     private fun ctxOf(item: InboxItem): Long? =
         (item.payload as? JsonObject)?.get("context_id")?.jsonPrimitive?.content?.toLongOrNull()
 
-    /** Captures from now on carry this trip until it ends; null stops tagging. */
+    /** Captures from now on carry this budget until it ends; null stops tagging. */
     fun useForCaptures(c: MoneyContext?) {
         settings.setActiveContext(c?.let { Settings.ActiveContext(it.id, it.name, it.endsOn) })
-        message.value = c?.let { "New payments are tagged to ${it.name}" } ?: "New payments aren't tagged to a trip"
+        message.value = c?.let { "New payments are tagged to ${it.name}" } ?: "New payments aren't tagged to a budget"
     }
 
     fun contextAction(id: Long, name: String, action: String) = work {
@@ -383,10 +383,11 @@ class MainViewModel @Inject constructor(
         }
     }
 
-    fun createTrip(name: String, startsOn: String?, endsOn: String?, budgetRupees: String, useNow: Boolean) = work {
+    /** A budget of any kind: trip, event, wedding, project, renovation, club or other. */
+    fun createBudget(kind: String, name: String, startsOn: String?, endsOn: String?, budgetRupees: String, useNow: Boolean) = work {
         val api = engine.api() ?: return@work "Register this phone first"
         val budget = budgetRupees.takeIf { it.isNotBlank() }?.let { Money.parseRupees(it) ?: return@work "The budget isn't an amount" }
-        val c = api.createContext(NewContext(name.trim(), startsOn = startsOn, endsOn = endsOn, budgetPaise = budget))
+        val c = api.createContext(NewContext(name.trim(), kind = kind, startsOn = startsOn, endsOn = endsOn, budgetPaise = budget))
         if (useNow) settings.setActiveContext(Settings.ActiveContext(c.id, c.name, c.endsOn))
         refreshPlansInner()
         "${c.name} added"

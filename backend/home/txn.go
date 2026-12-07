@@ -34,6 +34,13 @@ type Txn struct {
 	Guessed       bool     `json:"guessed,omitempty"`
 	Note          string   `json:"note,omitempty"`
 	SplitWith     []string `json:"split_with,omitempty"`
+	// SplitGroupID / SplitGroup: the Splitwise group it goes in, when picked.
+	SplitGroupID int64  `json:"split_group_id,omitempty"`
+	SplitGroup   string `json:"split_group,omitempty"`
+	// SplitOptions answer "Split with who?" once it is split: the member's Splitwise groups
+	// (key "group:<id>", pick one), then people (key "person:<name>", pick any): household members
+	// and Splitwise friends.
+	SplitOptions []Option `json:"split_options"`
 	// For is me | family | shared | member:<id>.
 	For       string `json:"for,omitempty"`
 	ContextID int64  `json:"context_id,omitempty"`
@@ -49,8 +56,8 @@ type Txn struct {
 	Place   string   `json:"place,omitempty"`
 }
 
-// starter categories a spend card offers when the household has little history.
-var starterSpend = []string{"Expenses:Food:Dining", "Expenses:Food:Delivery", "Expenses:Food:Groceries", "Expenses:Transport:Cabs",
+// StarterSpend: categories a spend offers when the household has little history.
+var StarterSpend = []string{"Expenses:Food:Dining", "Expenses:Food:Delivery", "Expenses:Food:Groceries", "Expenses:Transport:Cabs",
 	"Expenses:Shopping:Household", "Expenses:Utilities:Mobile-Internet", "Expenses:Entertainment:Outings", "Expenses:Health:Medical",
 	"Expenses:Transport:Fuel", "Expenses:Travel:Tickets"}
 
@@ -100,7 +107,7 @@ func via(p capture.Proposal) string {
 func TxnFor(p capture.Proposal, env Env) Txn {
 	t := Txn{ProposalID: p.ID, Status: p.Status, AmountPaise: p.AmountPaise, Direction: p.Direction,
 		Account: AccountLabel(p), Via: via(p), At: p.OccurredAt.Format("2006-01-02T15:04:05Z07:00"),
-		CategoryOptions: []Option{}, ForOptions: []Option{}, Contexts: []Option{}}
+		CategoryOptions: []Option{}, ForOptions: []Option{}, Contexts: []Option{}, SplitOptions: []Option{}}
 	if p.Counterparty != nil {
 		t.Merchant = strings.TrimSpace(*p.Counterparty)
 	}
@@ -121,6 +128,12 @@ func TxnFor(p capture.Proposal, env Env) Txn {
 	}
 	if len(p.SplitWith) > 0 {
 		t.SplitWith = p.SplitWith
+	}
+	if p.SplitGroupID != nil {
+		t.SplitGroupID = *p.SplitGroupID
+	}
+	if p.SplitGroupName != nil {
+		t.SplitGroup = *p.SplitGroupName
 	}
 	if p.ContextID != nil {
 		t.ContextID = *p.ContextID
@@ -143,7 +156,7 @@ func TxnFor(p capture.Proposal, env Env) Txn {
 		t.CategoryOptions = append(t.CategoryOptions, Option{Key: name, Label: categorize.Label(name)})
 	}
 	add(t.Category)
-	pool := append(append([]string{}, env.Categories...), starterSpend...)
+	pool := append(append([]string{}, env.Categories...), StarterSpend...)
 	if p.Direction == "credit" {
 		pool = append(append([]string{}, env.Categories...), starterIncome...)
 	}
@@ -180,6 +193,9 @@ func TxnFor(p capture.Proposal, env Env) Txn {
 		}
 	}
 	t.Contexts = append(t.Contexts, env.Contexts...)
+	if p.Direction == "debit" {
+		t.SplitOptions = SplitOptions(env)
+	}
 
 	switch {
 	case !t.Editable:
@@ -188,6 +204,8 @@ func TxnFor(p capture.Proposal, env Env) Txn {
 		t.Question = "What was this money?"
 	case t.Category == "":
 		t.Question = "What was it?"
+	case t.For == "shared" && len(t.SplitWith) == 0 && t.SplitGroupID == 0:
+		t.Question = "Split with who?"
 	case p.Direction == "debit":
 		t.Question = "Who was it for?"
 	default:
@@ -248,4 +266,49 @@ func institutionFrom(p map[string]any) string {
 		}
 	}
 	return ""
+}
+
+// MaxSplitOptions caps the split choices on a card.
+const MaxSplitOptions = 16
+
+// SplitOptions: the member's Splitwise groups (most used first), then household members, then
+// Splitwise friends, each person once.
+func SplitOptions(env Env) []Option {
+	out := []Option{}
+	seen := map[string]bool{}
+	for _, c := range env.Splitwise {
+		if c.Kind == "group" && len(out) < 8 {
+			label := c.Name
+			if len(c.People) > 0 {
+				label += " (" + strings.Join(firstN(c.People, 3), ", ") + ")"
+			}
+			out = append(out, Option{Key: fmt.Sprintf("group:%d", c.ID), Label: label})
+		}
+	}
+	person := func(name string) {
+		k := strings.ToLower(strings.TrimSpace(name))
+		if k == "" || seen[k] || len(out) >= MaxSplitOptions {
+			return
+		}
+		seen[k] = true
+		out = append(out, Option{Key: "person:" + strings.TrimSpace(name), Label: strings.TrimSpace(name)})
+	}
+	for _, m := range env.Members {
+		if m.ID != env.Me {
+			person(m.Name)
+		}
+	}
+	for _, c := range env.Splitwise {
+		if c.Kind == "friend" {
+			person(c.Name)
+		}
+	}
+	return out
+}
+
+func firstN(xs []string, n int) []string {
+	if len(xs) > n {
+		return append(append([]string{}, xs[:n]...), "…")
+	}
+	return xs
 }

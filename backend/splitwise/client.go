@@ -139,3 +139,11 @@ func (c *Client) Friends(ctx context.Context) ([]Friend, error) {
 	err := c.get(ctx, "/get_friends", nil, &r)
 	return r.Friends, err
 }
+
+func (c *Client) Groups(ctx context.Context) ([]Group, error) {
+	var r struct {
+		Groups []Group `json:"groups"`
+	}
+	err := c.get(ctx, "/get_groups", nil, &r)
+	return r.Groups, err
+}

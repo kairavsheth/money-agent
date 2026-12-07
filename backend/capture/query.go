@@ -38,13 +38,17 @@ type Proposal struct {
 	EntryID        *int64  `json:"entry_id"`
 	// SplitWith names who a shared payment was split with (Splitwise matching reads it).
 	SplitWith []string `json:"split_with"`
+	// SplitGroupID / SplitGroupName: the Splitwise group it goes in, when the member picked one.
+	SplitGroupID   *int64  `json:"split_group_id"`
+	SplitGroupName *string `json:"split_group_name"`
 }
 
 const proposalCols = `p.id, COALESCE(p.occurred_at, p.occurred_on::timestamptz), p.amount_paise, p.direction,
 		p.counterparty, a.name, s.name, p.status,
 		n.id, n.kind, p.spent_by_member_id, p.spent_for,
 		p.spent_for_member_id, cat.name, p.note, p.context_id, r.kind, r.institution, COALESCE(r.last4, p.account_last4),
-		r.nickname, e.source, e.sender, p.entry_id, COALESCE(p.split_with, '{}')`
+		r.nickname, e.source, e.sender, p.entry_id, COALESCE(p.split_with, '{}'),
+		p.split_group_id, p.split_group_name`
 
 const proposalFrom = `FROM txn_proposal p
 		JOIN raw_event e ON e.id = p.raw_event_id

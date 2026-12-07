@@ -63,6 +63,11 @@ data class CardTxn(
     /** me | family | shared | member:<id> */
     val `for`: String? = null,
     @SerialName("context_id") val contextId: Long? = null,
+    @SerialName("split_with") val splitWith: List<String> = emptyList(),
+    @SerialName("split_group_id") val splitGroupId: Long? = null,
+    @SerialName("split_group") val splitGroup: String? = null,
+    /** Answers to "Split with who?": "group:<id>" (the member's Splitwise groups) and "person:<name>". */
+    @SerialName("split_options") val splitOptions: List<CardOption> = emptyList(),
     val question: String = "",
     @SerialName("category_options") val categoryOptions: List<CardOption> = emptyList(),
     @SerialName("for_options") val forOptions: List<CardOption> = emptyList(),
@@ -76,7 +81,14 @@ data class CardTxn(
     val filed: Boolean get() = status == "confirmed" || status == "edited" || status == "auto_posted"
 
     /** The answer that files it as [category] for [forKey] (me | family | shared | member:<id>). */
-    fun answer(category: String?, forKey: String?, contextId: Long?, note: String? = null): Answer {
+    fun answer(
+        category: String?,
+        forKey: String?,
+        contextId: Long?,
+        note: String? = null,
+        splitWith: List<String>? = null,
+        splitGroupId: Long? = null,
+    ): Answer {
         val (spentFor, member) = when {
             forKey == null || !isSpend -> null to null
             forKey == "me" -> SpentFor.MEMBER to null
@@ -94,6 +106,8 @@ data class CardTxn(
             spentFor = spentFor,
             spentForMemberId = member,
             contextId = contextId ?: if (this.contextId != null) 0L else null,
+            splitWith = splitWith?.takeIf { it.isNotEmpty() },
+            splitGroupId = splitGroupId,
         )
     }
 }
@@ -177,4 +191,49 @@ data class TimelineRow(
     val place: String? = null,
     /** The member's own captured payment behind it, which they can change. */
     @SerialName("proposal_id") val proposalId: Long? = null,
+    /** How many comments the household left on it. */
+    val comments: Int = 0,
 )
+
+/** A comment on a transaction; [note] marks the note said or typed when it was filed. */
+@Serializable
+data class TxnComment(
+    val id: Long = 0,
+    @SerialName("member_id") val memberId: Long = 0,
+    val author: String = "",
+    val body: String,
+    val at: String = "",
+    val mine: Boolean = false,
+    val note: Boolean = false,
+)
+
+@Serializable
+data class TxnComments(val comments: List<TxnComment> = emptyList())
+
+@Serializable
+data class CommentText(val text: String)
+
+/** A posted transaction's detail: what can be changed on it outside a card (a Splitwise share). */
+@Serializable
+data class TxnView(
+    @SerialName("entry_id") val entryId: Long,
+    @SerialName("proposal_id") val proposalId: Long? = null,
+    val date: String = "",
+    val narration: String = "",
+    @SerialName("amount_paise") val amountPaise: Long = 0,
+    val category: String? = null,
+    @SerialName("category_label") val categoryLabel: String? = null,
+    val splitwise: Boolean = false,
+    @SerialName("splitwise_note") val splitwiseNote: String? = null,
+    @SerialName("can_categorise") val canCategorise: Boolean = false,
+    @SerialName("category_options") val categoryOptions: List<CardOption> = emptyList(),
+    val budgets: List<CardOption> = emptyList(),
+    @SerialName("context_ids") val contextIds: List<Long> = emptyList(),
+    val comments: Int = 0,
+)
+
+@Serializable
+data class CategoryChoice(val category: String)
+
+@Serializable
+data class CategorySet(val category: String = "", @SerialName("category_label") val categoryLabel: String = "", val done: String = "")

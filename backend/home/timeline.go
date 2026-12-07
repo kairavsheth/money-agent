@@ -25,6 +25,8 @@ type Row struct {
 	Place   string   `json:"place,omitempty"`
 	// ProposalID: the member's own captured payment behind it, which they can change (GET /proposals/{id}/card).
 	ProposalID *int64 `json:"proposal_id,omitempty"`
+	// Comments: how many comments the household left on it.
+	Comments int `json:"comments"`
 }
 
 // timelineSQL runs as the member: row-level security leaves only entries they may see.
@@ -48,9 +50,12 @@ rows AS (
 		      WHERE e2.grp = h.grp ORDER BY c.name) AS ctxs,
 		EXISTS (SELECT 1 FROM e e2 JOIN txn_context t ON t.entry_id = e2.id WHERE e2.grp = h.grp AND t.context_id = $4) AS in_ctx,
 		(SELECT tp.id FROM e e2 JOIN txn_proposal tp ON tp.entry_id = e2.id WHERE e2.grp = h.grp
-		 AND tp.status IN ('confirmed','edited','auto_posted') ORDER BY tp.id LIMIT 1) AS pid
+		 AND tp.status IN ('confirmed','edited','auto_posted') ORDER BY tp.id LIMIT 1) AS pid,
+		(SELECT count(*) FROM txn_comment k WHERE k.deleted_at IS NULL AND (
+			k.entry_id IN (SELECT e2.id FROM e e2 WHERE e2.grp = h.grp)
+			OR k.proposal_id IN (SELECT tp.id FROM e e2 JOIN txn_proposal tp ON tp.entry_id = e2.id WHERE e2.grp = h.grp)))::int AS ncom
 	FROM head h)
-SELECT grp, id, entry_date::text, narration, cat, spend, income, moved, acct, ctxs, pid FROM rows
+SELECT grp, id, entry_date::text, narration, cat, spend, income, moved, acct, ctxs, pid, ncom FROM rows
 WHERE moved <> 0
   AND ($4 = 0 OR in_ctx)
   AND ($3 = '' OR narration ILIKE '%' || $3 || '%' OR cat ILIKE '%' || $3 || '%' OR acct ILIKE '%' || $3 || '%'
@@ -72,7 +77,7 @@ func Timeline(ctx context.Context, tx pgx.Tx, from, to time.Time, words string, 
 		var r Row
 		var cat, acct string
 		var spend, income, moved int64
-		if err := rows.Scan(&r.Key, &r.EntryID, &r.Date, &r.Narration, &cat, &spend, &income, &moved, &acct, &r.Contexts, &r.ProposalID); err != nil {
+		if err := rows.Scan(&r.Key, &r.EntryID, &r.Date, &r.Narration, &cat, &spend, &income, &moved, &acct, &r.Contexts, &r.ProposalID, &r.Comments); err != nil {
 			return nil, err
 		}
 		r.Account = Short(acct)

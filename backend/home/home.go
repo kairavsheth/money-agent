@@ -105,6 +105,8 @@ type Env struct {
 	Me         int64
 	Contexts   []Option
 	Categories []string
+	// Splitwise: the member's groups and friends, for "Split with who?".
+	Splitwise []splitwise.Contact
 }
 
 // InboxItem is an open inbox row the member can see.
