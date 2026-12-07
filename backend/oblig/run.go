@@ -17,6 +17,7 @@ type RunResult struct {
 	CardNotices         cardstmt.Result `json:"card_notices"`
 	CardBillsOpened     int             `json:"card_bills_opened"`
 	SubscriptionsOpened int             `json:"subscriptions_opened"`
+	MandateCharges      int             `json:"mandate_charges"`
 	Match               MatchResult     `json:"match"`
 	Escalate            EscalateResult  `json:"escalate"`
 }
@@ -37,6 +38,9 @@ func Run(ctx context.Context, q db.Q, hh int64, now time.Time) (RunResult, error
 	}
 	if res.Match, err = Match(ctx, q, hh, now); err != nil {
 		return res, fmt.Errorf("match: %w", err)
+	}
+	if res.MandateCharges, err = MandatesFromLedger(ctx, q, hh, now); err != nil {
+		return res, fmt.Errorf("mandates: %w", err)
 	}
 	if res.CardBillsOpened, err = AfterStatement(ctx, q, hh, now); err != nil {
 		return res, err

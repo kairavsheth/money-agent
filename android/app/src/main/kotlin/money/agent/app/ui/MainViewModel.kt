@@ -41,6 +41,8 @@ import money.agent.core.Money
 import money.agent.core.api.AskAnswer
 import money.agent.core.api.AskRequest
 import money.agent.core.api.WeekReview
+import money.agent.core.api.SubscriptionList
+import money.agent.core.api.SubscriptionUpdate
 import money.agent.core.api.Proposal
 import money.agent.core.api.RegisterRequest
 import money.agent.core.api.Bill
@@ -221,6 +223,32 @@ class MainViewModel @Inject constructor(
         _backfill.value = st
         st.run?.let { BackfillProgress.start(app, it.id, it.since) }
         "Reading everything back to $since. Mail is read a batch every 15 minutes, so a long look back takes a while."
+    }
+
+    // ---- Subscriptions and autopay mandates ----
+
+    private val _subs = MutableStateFlow<SubscriptionList?>(null)
+    val subs: StateFlow<SubscriptionList?> = _subs
+
+    fun refreshSubs() = work {
+        val api = engine.api() ?: return@work "Register this phone first"
+        _subs.value = api.subscriptions()
+        null
+    }
+
+    /** "using" or "cancel". */
+    fun setSubVerdict(id: Long, verdict: String) = work {
+        val api = engine.api() ?: return@work "Register this phone first"
+        api.updateSubscription(id, SubscriptionUpdate(verdict = verdict))
+        _subs.value = api.subscriptions()
+        if (verdict == "cancel") "Cancel it in its app or website (and revoke the autopay). I'll tell you if it charges again." else null
+    }
+
+    fun stopSubSplit(id: Long) = work {
+        val api = engine.api() ?: return@work "Register this phone first"
+        api.updateSubscription(id, SubscriptionUpdate(splitWith = emptyList()))
+        _subs.value = api.subscriptions()
+        null
     }
 
     // ---- Email: the household's Gmail mailboxes and sender rules ----

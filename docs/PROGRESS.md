@@ -697,3 +697,16 @@ Not yet / unverified:
 
 Not yet: reward points from statement PDFs; a card not on file gets no bill until it is added (the notice
 is tied to it then).
+
+## C2 Subscriptions, autopay mandates, shared subscriptions (built, synthetic messages only)
+
+Migration 087 (`subscription_info`, `mandate`, `mandate_entry_seen`); 088–089 left free.
+
+- **Mandate list**: every UPI AutoPay, e-mandate/NACH, standing instruction or card autopay seen in a set-up or charge SMS/alert (`oblig.fromMandate`) or a past year's statement narration (`oblig.MandatesFromLedger`: NACH, ACH, ECS, AutoPay, SI), one per account and payee, with amount or limit, last charge and the subscription it pays. A revoke/cancel message marks it revoked and stops its subscription; pause marks it paused.
+- **Trials**: an email (or alert) saying a free trial ends on a date opens the subscription it turns into, due that day, with a "Keep it / I'll cancel it" card; another card 2 days before if unanswered. The first charge clears the trial.
+- **Price hikes**: an announced new price on a subscription the household has becomes a card (ignored for services it doesn't pay); a charged rise also becomes a card unless it was announced (the old `subscription_alert` stays).
+- **Unused**: "Still using X?" with the last year's spend, at most one card a day per member, every 180 days per subscription (yearly ones only in the 14 days before renewal). "Cancel" stops expecting it when no charge comes; a charge after "cancel" becomes a card ("Refund due" opens a refund to expect).
+- **Paid twice**: two subscriptions to one service (merchant key or name) on different accounts or members.
+- **Shared**: once the member split a charge, "Split X every time?"; yes marks each later charge's proposal with the same people or Splitwise group, so it isn't asked again. Creating the Splitwise expense is still N4 (after confirmation).
+- Agent: `list_subscriptions` (read), `update_subscription` (context lane, undoable). App 0.7.0: "Subscriptions and autopay" page in the menu.
+- Exit check pending real data: trial and price wording from real mail; mandate narrations from real statements.

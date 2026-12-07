@@ -487,7 +487,12 @@ func (r *Runner) runOne(ctx context.Context, c *claimed) (any, error) {
 		}
 		// Then duplicate, unknown-payee and above-usual charges become cards (no model).
 		flags, err := agent.FlagCharges(ctx, r.Sys, r.App, *c.hh, r.now())
-		return map[string]any{"obligations": res, "flags": flags}, err
+		if err != nil {
+			return map[string]any{"obligations": res, "flags": flags}, err
+		}
+		// Subscription creep: trials ending, services maybe unused, paid twice, splits to repeat.
+		subs, err := agent.ReviewSubscriptions(ctx, r.Sys, *c.hh, r.now())
+		return map[string]any{"obligations": res, "flags": flags, "subscriptions": subs}, err
 
 	case KindFamily:
 		var low int
