@@ -114,12 +114,12 @@ func (e *env) one(member int64, ev capture.Event) capture.Result {
 func (e *env) debit(id string, offset time.Duration, mut func(*capture.Parsed)) capture.Event {
 	at := e.base.Add(offset)
 	p := capture.Parsed{AmountPaise: 45000, Direction: "debit", AccountLast4: "2210", AccountKind: "bank",
-		Reference: "402912345678", Counterparty: "Swiggy", VPA: "swiggy@icici", OccurredAt: &at}
+		Reference: "402912345678", Counterparty: "Sharma Traders", VPA: "sharmatraders@icici", OccurredAt: &at}
 	if mut != nil {
 		mut(&p)
 	}
 	return capture.Event{ClientID: id, Source: "sms", Sender: "VM-SYNBNK",
-		TextRedacted: "Rs.450.00 debited from a/c XX2210 to VPA swiggy@icici", Parsed: &p, ReceivedAt: at}
+		TextRedacted: "Rs.450.00 debited from a/c XX2210 to VPA sharmatraders@icici", Parsed: &p, ReceivedAt: at}
 }
 
 func (e *env) apply(member int64, a capture.Answer) (capture.AnswerResult, error) {
@@ -250,7 +250,7 @@ func TestAnswerWithoutAccount(t *testing.T) {
 	e := setup(t)
 	// A payment that names no account: answered, it goes to the member's Unknown account.
 	none := e.debit("n1", 0, func(p *capture.Parsed) { p.AccountLast4 = ""; p.VPA = ""; p.Reference = "" })
-	none.TextRedacted = "You paid Rs.450.00 to Swiggy"
+	none.TextRedacted = "You paid Rs.450.00 to Sharma Traders"
 	r := e.one(e.priya, none)
 	if r.Status != "new" {
 		t.Fatalf("no account: %+v", r)
@@ -313,7 +313,7 @@ func TestApplyAndMerchantMemory(t *testing.T) {
 	}
 	mem := func() (conf, over int) {
 		e.sys(func(tx pgx.Tx) error {
-			return tx.QueryRow(e.ctx, `SELECT confirmations, overrides FROM merchant_memory WHERE merchant_key = 'vpa:swiggy@icici'`).Scan(&conf, &over)
+			return tx.QueryRow(e.ctx, `SELECT confirmations, overrides FROM merchant_memory WHERE merchant_key = 'vpa:sharmatraders@icici'`).Scan(&conf, &over)
 		})
 		return
 	}
@@ -465,5 +465,63 @@ func TestCheckHeartbeats(t *testing.T) {
 	}
 	if n := e.count(`SELECT count(*) FROM inbox_item WHERE kind = 'sync_error' AND member_id = $1`, e.kairav); n != 1 {
 		t.Fatalf("sync_error items: %d", n)
+	}
+}
+
+// A first payment to a well-known merchant comes with its category guessed; an unknown one doesn't.
+func TestKnownMerchantGuess(t *testing.T) {
+	e := setup(t)
+	r := e.one(e.kairav, e.debit("k1", 0, func(p *capture.Parsed) {
+		p.Counterparty, p.VPA, p.Reference = "SWIGGY", "swiggy.stores@icici", "402900000001"
+	}))
+	if r.Suggested != "Expenses:Food:Delivery" {
+		t.Fatalf("swiggy: suggested %q", r.Suggested)
+	}
+	r = e.one(e.kairav, e.debit("k2", time.Minute, func(p *capture.Parsed) { p.Reference = "402900000002" }))
+	if r.Suggested != "" {
+		t.Fatalf("unknown merchant: suggested %q", r.Suggested)
+	}
+}
+
+// A message sent unparsed and later read by the phone (same client id) becomes a proposal once;
+// a plain resend after that is a duplicate.
+func TestPhoneRereadsUnparsed(t *testing.T) {
+	e := setup(t)
+	ev := e.debit("late", 0, nil)
+	parsed := ev.Parsed
+	ev.Parsed = nil
+	if r := e.one(e.kairav, ev); r.Status != "unparsed" {
+		t.Fatalf("first: %+v", r)
+	}
+	ev.Parsed = parsed
+	r := e.one(e.kairav, ev)
+	if r.Status != "new" || r.ProposalID == nil {
+		t.Fatalf("reread: %+v", r)
+	}
+	var state string
+	e.sys(func(tx pgx.Tx) error {
+		return tx.QueryRow(e.ctx, `SELECT pa.state FROM parse_attempt pa JOIN txn_proposal p ON p.raw_event_id = pa.raw_event_id
+			WHERE p.id = $1`, *r.ProposalID).Scan(&state)
+	})
+	if state != "parsed" {
+		t.Fatalf("attempt state %q", state)
+	}
+	if r2 := e.one(e.kairav, ev); r2.Status != "duplicate" || r2.ProposalID == nil || *r2.ProposalID != *r.ProposalID {
+		t.Fatalf("resend: %+v", r2)
+	}
+}
+
+// A category confirmed for one merchant is guessed for a similar one, ahead of the built-in list.
+func TestGuessLearnsFromConfirmations(t *testing.T) {
+	e := setup(t)
+	r := e.one(e.kairav, e.debit("l1", 0, nil)) // Sharma Traders, sharmatraders@icici
+	if _, err := e.apply(e.kairav, capture.Answer{ProposalID: *r.ProposalID, Action: "change", Category: "Expenses:Home:Maintenance"}); err != nil {
+		t.Fatal(err)
+	}
+	r = e.one(e.kairav, e.debit("l2", time.Hour, func(p *capture.Parsed) {
+		p.Counterparty, p.VPA, p.Reference = "SHARMA TRADERS KIRANA", "q123456@ybl", "402900000003"
+	}))
+	if r.Suggested != "Expenses:Home:Maintenance" { // learned beats the list's "kirana" → groceries
+		t.Fatalf("similar merchant: suggested %q", r.Suggested)
 	}
 }

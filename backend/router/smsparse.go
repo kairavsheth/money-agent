@@ -25,14 +25,17 @@ const smsSystem = `You read one Indian bank or payment-app message (SMS, app not
 Account and card numbers are masked and OTPs and balances are removed.
 Decide whether it reports a completed transaction on the holder's account: money debited, credited, spent,
 received, sent or refunded. OTPs, offers, reminders, due-date notices, failed or declined payments, and
-balance updates are not transactions.
+balance updates are not transactions. Neither are notices from a fund house, broker, travel or shopping
+site about money that the bank reports separately: "your SIP of Rs 5000 has been processed", "refund
+of Rs 3516 initiated to your source account", order or booking confirmations.
 If it is one, copy each field exactly as it is written in the message: amount (the transaction amount, not a
 balance or limit, with its digits, commas and decimals as printed), the account's last four digits, the
 reference (UTR, RRN, reference or approval number), the counterparty (merchant, payee or payer name), the
 UPI ID (VPA) if one is printed, and the transaction date as printed. Use null for anything not printed.
 Never compute, convert or guess a value. direction is debit when money left the holder's account, credit
 when it arrived. account_kind is card for credit or debit card spends, upi for UPI transfers, wallet for
-wallets, otherwise bank. confidence is your probability, from 0 to 1, that every field is right.`
+wallets, otherwise bank. confidence is your probability, from 0 to 1, that your whole answer is right,
+including whether it is a transaction at all.`
 
 // smsSchema is the sms_parse output. Every extracted value carries x-literal.
 var smsSchema = json.RawMessage(`{

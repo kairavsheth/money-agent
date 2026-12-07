@@ -1,0 +1,111 @@
+package money.agent.core.sms
+
+import com.expenseengine.sms.ExpenseSmsEngine
+import com.expenseengine.sms.InMemoryRuleStore
+import com.expenseengine.sms.host.Amounts
+import com.expenseengine.sms.host.DirectionTable
+import com.expenseengine.sms.host.SmsDates
+import com.expenseengine.sms.model.ParsedExpenseMessage
+import com.expenseengine.sms.model.SmsParseResult
+import money.agent.core.AccountKind
+import money.agent.core.Direction
+import money.agent.core.ParsedTxn
+import java.time.OffsetDateTime
+import java.time.format.DateTimeFormatter
+import java.util.Date
+import com.expenseengine.sms.host.Direction as EngineDirection
+
+/**
+ * Bank SMS read by the rule engine from kairavsheth/txnTracker (module :smsengine, Kairav's choice
+ * on 2026-12-07): thousands of sender rules, tried before this app's own templates. It reads the
+ * unredacted text on the phone; only the fields below leave the device.
+ */
+class RuleEngine(private val engine: ExpenseSmsEngine) {
+    sealed interface Reading {
+        data class Txn(val parsed: ParsedTxn) : Reading
+
+        /** A balance, statement or rule-deleted message: about money, but not a transaction. */
+        data object NotTxn : Reading
+
+        /** An OTP or a blacklisted text: never stored. */
+        data object Ignore : Reading
+
+        /** No rule fits (or nothing usable came out): the app's templates and the backend try next. */
+        data object Unknown : Reading
+    }
+
+    fun knowsSender(sender: String): Boolean = runCatching { engine.isKnownSender(sender) }.getOrDefault(false)
+
+    fun read(sender: String, text: String, receivedAt: OffsetDateTime): Reading {
+        val result = try {
+            engine.parse(sender, text, Date.from(receivedAt.toInstant()))
+        } catch (_: Exception) {
+            return Reading.Unknown
+        }
+        return when (result.status) {
+            SmsParseResult.Status.BLACKLISTED_OR_OTP -> Reading.Ignore
+            SmsParseResult.Status.PARSED -> convert(result.messages.first(), text, receivedAt)
+            else -> Reading.Unknown
+        }
+    }
+
+    private fun convert(m: ParsedExpenseMessage, text: String, receivedAt: OffsetDateTime): Reading {
+        val dir = DirectionTable.of(m, text)
+        if (dir.direction == EngineDirection.NOT_TRANSACTION || m.flags["deleted"] == true) return Reading.NotTxn
+        val currency = m.fields["currency"]?.trim()?.uppercase()
+        if (currency != null && currency !in setOf("", "RS", "RS.", "INR", "₹")) return Reading.Unknown
+        val amount = Amounts.toPaise(m.fields["amount"])?.takeIf { it > 0 } ?: return Reading.Unknown
+        val pos = m.fields["pos"]?.trim()?.takeIf { it.isNotEmpty() }
+        val ref = m.fields["network_reference_id"]?.trim()?.takeIf {
+            // A mandate's UMRN repeats every month: only a per-payment reference may dedupe.
+            it.isNotEmpty() && (m.fields["network_reference_type"].let { t -> t != null && t != "unknown" } || UTR.matches(it))
+        }
+        return Reading.Txn(
+            ParsedTxn(
+                amountPaise = amount,
+                direction = if (dir.direction == EngineDirection.CR) Direction.CREDIT else Direction.DEBIT,
+                accountLast4 = m.fields["pan"]?.filter { it.isDigit() }?.takeIf { it.length >= 4 }?.takeLast(4),
+                accountKind = kind(m.accountType) ?: kind(m.ruleAccountType),
+                reference = ref,
+                counterparty = pos,
+                vpa = pos?.lowercase()?.takeIf { VPA.matches(it) },
+                occurredAt = occurredAt(m, receivedAt).format(DateTimeFormatter.ISO_OFFSET_DATE_TIME),
+                template = "engine:" + (m.patternUid ?: "?"),
+            ),
+        )
+    }
+
+    /** The stated date when it differs from the day the SMS came (its start), else the SMS time. */
+    private fun occurredAt(m: ParsedExpenseMessage, receivedAt: OffsetDateTime): OffsetDateTime {
+        val zone = receivedAt.offset
+        val r = runCatching {
+            SmsDates.parse(m.fields["date"], m.dateFormats, m.dateFormatUseSmsTime, m.dateUseSmsTime,
+                receivedAt.toInstant().toEpochMilli(), zone)
+        }.getOrNull() ?: return receivedAt
+        if (r.fellBack || r.date == receivedAt.toLocalDate() || r.date.isAfter(receivedAt.toLocalDate())) return receivedAt
+        return r.date.atStartOfDay().atOffset(zone)
+    }
+
+    private fun kind(t: String?): AccountKind? = when (t?.lowercase()) {
+        "bank" -> AccountKind.BANK
+        "credit_card", "debit_card", "prepaid" -> AccountKind.CARD
+        "wallet" -> AccountKind.WALLET
+        "upi" -> AccountKind.UPI
+        else -> null
+    }
+
+    companion object {
+        private val VPA = Regex("""[a-z0-9._-]+@[a-z][a-z0-9.]*""")
+        private val UTR = Regex("""\d{10,}""")
+
+        /** The engine's bundled rules carry min_app_version 591 (the original app's numbering). */
+        private const val ENGINE_VERSION = 1_000_000
+
+        /** The engine with its bundled rules, or null when they can't be loaded (then templates only). */
+        fun bundled(): RuleEngine? = runCatching {
+            val e = ExpenseSmsEngine(InMemoryRuleStore(), ENGINE_VERSION)
+            check(e.installBundledRules()) { "bundled rules refused" }
+            RuleEngine(e)
+        }.getOrNull()
+    }
+}

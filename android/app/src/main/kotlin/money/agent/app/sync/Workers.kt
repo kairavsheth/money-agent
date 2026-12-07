@@ -31,11 +31,16 @@ class SyncWorker @AssistedInject constructor(
     @Assisted context: Context,
     @Assisted params: WorkerParameters,
     private val engine: SyncEngine,
+    private val captures: money.agent.app.capture.CaptureProcessor,
 ) : CoroutineWorker(context, params) {
-    override suspend fun doWork(): Result = when (engine.sync()) {
-        SyncEngine.Outcome.DONE, SyncEngine.Outcome.NOT_REGISTERED -> Result.success()
-        SyncEngine.Outcome.RETRY -> Result.retry()
-        SyncEngine.Outcome.AUTH_FAILED -> Result.failure()
+    override suspend fun doWork(): Result {
+        // SMS sent unparsed earlier get a second reading with the rule engine first.
+        runCatching { captures.rereadUnparsed() }
+        return when (engine.sync()) {
+            SyncEngine.Outcome.DONE, SyncEngine.Outcome.NOT_REGISTERED -> Result.success()
+            SyncEngine.Outcome.RETRY -> Result.retry()
+            SyncEngine.Outcome.AUTH_FAILED -> Result.failure()
+        }
     }
 
     // Expedited work on Android 11 and older runs as a short foreground service.

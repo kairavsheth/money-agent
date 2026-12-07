@@ -87,7 +87,8 @@ fun EmailScreen(vm: MainViewModel) {
                         (if (m.shared && m.memberId == null) "Household's mail" else "${email.name(m.memberId)}'s mail") +
                             when (m.status) {
                                 "expired" -> " · stopped: sign in again"
-                                else -> m.lastSyncedAt?.let { " · last read ${it.take(16).replace('T', ' ')}" } ?: " · waiting for the first read"
+                                else -> (m.lastSyncedAt?.let { " · last read ${it.take(16).replace('T', ' ')}" } ?: " · waiting for the first read") +
+                                    (m.reason?.takeIf { it.isNotBlank() }?.let { "\nCouldn't read it last time: ${it.take(160)}" } ?: "")
                             },
                         style = MaterialTheme.typography.bodySmall,
                     )
