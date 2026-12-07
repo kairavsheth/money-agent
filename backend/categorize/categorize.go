@@ -1,0 +1,21 @@
+// Package categorize names categories for people. Guessing a category from a merchant's name lives
+// in one place, capture's known-merchant list, and runs only on merchant names, never on what a
+// member said (short words like "best" or "tea" misfire in a sentence).
+package categorize
+
+import "strings"
+
+// Label is a category for people: "Expenses:Food:Delivery" → "Food · Delivery".
+func Label(name string) string {
+	parts := strings.Split(name, ":")
+	if len(parts) > 1 && (parts[0] == "Expenses" || parts[0] == "Income") {
+		parts = parts[1:]
+	}
+	if len(parts) > 2 {
+		parts = parts[len(parts)-2:]
+	}
+	for i, p := range parts {
+		parts[i] = strings.ReplaceAll(p, "-", " / ")
+	}
+	return strings.Join(parts, " · ")
+}

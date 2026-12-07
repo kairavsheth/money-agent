@@ -199,6 +199,37 @@ class ApiClient(
 
     fun home(): Home = call("GET", "/home", null, null, Home.serializer())
 
+    /** One payment as an editable card (to change it after it was filed). */
+    fun proposalCard(id: Long): CardTxn = call("GET", "/proposals/$id/card", null, null, CardTxn.serializer())
+
+    /** A reply in words to a payment's card: the server reads it and files it when it can. */
+    fun replyToCard(id: Long, text: String): CardReply =
+        call("POST", "/proposals/$id/reply", ReplyText(text), ReplyText.serializer(), CardReply.serializer())
+
+    /** A reply in words to an account's card: whose it is, a name for it, or "not ours". */
+    fun replyToAccount(id: Long, text: String): CardReply =
+        call("POST", "/accounts/$id/reply", ReplyText(text), ReplyText.serializer(), CardReply.serializer())
+
+    /** A reply in words to any card that takes one ([HomeCard.reply]). */
+    fun replyTo(target: CardReplyTarget, text: String): CardReply =
+        ApiJson.decodeFromString(CardReply.serializer(), send(target.method, target.path, ApiJson.encodeToJsonElement(ReplyText.serializer(), ReplyText(text))))
+
+    fun accounts(): RegistryAccounts = call("GET", "/accounts", null, null, RegistryAccounts.serializer())
+
+    fun createAccount(a: NewAccount): RegistryAccount = call("POST", "/accounts", a, NewAccount.serializer(), RegistryAccount.serializer())
+
+    fun updateAccount(id: Long, p: AccountPatch): RegistryAccount =
+        call("PATCH", "/accounts/$id", p, AccountPatch.serializer(), RegistryAccount.serializer())
+
+    /** "Not ours": its new payments are ignored; its history stays. */
+    fun removeAccount(id: Long) {
+        call<Unit, Unit>("DELETE", "/accounts/$id", null, null, null)
+    }
+
+    /** Undo for removeAccount. */
+    fun restoreAccount(id: Long): RegistryAccount =
+        call<Unit, RegistryAccount>("POST", "/accounts/$id/restore", null, null, RegistryAccount.serializer())
+
     fun backfill(): BackfillStatus = call("GET", "/backfill", null, null, BackfillStatus.serializer())
 
     fun startBackfill(since: String): BackfillStatus =

@@ -24,23 +24,49 @@ type side struct {
 	amount   int64 // positive
 	out      bool  // money left the account
 	date     time.Time
+	// filed: a member already said it was a transfer, so it sits in the clearing account and
+	// only waits for its other side.
+	filed bool
+}
+
+// MarkTransfer files proposal pid as money moved between the household's own accounts: it goes to
+// the transfer clearing account (neither spending nor income) and is paired with the other
+// account's side now, or whenever that side arrives. It reports whether a pair was booked.
+func MarkTransfer(ctx context.Context, q db.Q, hh, pid int64, by, note string, now time.Time) (bool, error) {
+	clearing, err := ledger.SystemAccount(ctx, q, hh, ledger.KeyTransfers)
+	if err != nil {
+		return false, err
+	}
+	if _, err := capture.PostTransfer(ctx, q, pid, clearing, now); err != nil {
+		return false, err
+	}
+	if _, err := q.Exec(ctx, `UPDATE txn_proposal SET decided_by = $2, note = NULLIF($3, '') WHERE id = $1`, pid, by, note); err != nil {
+		return false, err
+	}
+	if _, err := PairTransfers(ctx, q, hh, now); err != nil {
+		return false, err
+	}
+	var paired bool
+	err = q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM household_transfer t JOIN txn_proposal p ON p.entry_id IN (t.out_entry_id, t.in_entry_id)
+		WHERE p.id = $1)`, pid).Scan(&paired)
+	return paired, err
 }
 
 // PairTransfers finds debits and credits of the same amount on two different household accounts
 // within two days of each other, and books both through the transfer clearing account so they are
 // neither spending nor income. Only unambiguous pairs are booked. It returns how many.
 func PairTransfers(ctx context.Context, q db.Q, hh int64, now time.Time) (int, error) {
-	sides, err := candidates(ctx, q, hh, now)
+	clearing, err := ledger.SystemAccount(ctx, q, hh, ledger.KeyTransfers)
+	if err != nil {
+		return 0, err
+	}
+	sides, err := candidates(ctx, q, hh, clearing, now)
 	if err != nil {
 		return 0, err
 	}
 	match := func(a, b side) bool {
 		d := a.date.Sub(b.date)
 		return a.out != b.out && a.reg != b.reg && a.amount == b.amount && d <= pairWindow && d >= -pairWindow
-	}
-	clearing, err := ledger.SystemAccount(ctx, q, hh, ledger.KeyTransfers)
-	if err != nil {
-		return 0, err
 	}
 	n := 0
 	for i, o := range sides {
@@ -79,22 +105,23 @@ func PairTransfers(ctx context.Context, q db.Q, hh int64, now time.Time) (int, e
 	return n, nil
 }
 
-func candidates(ctx context.Context, q db.Q, hh int64, now time.Time) ([]side, error) {
+func candidates(ctx context.Context, q db.Q, hh, clearing int64, now time.Time) ([]side, error) {
 	since := now.AddDate(0, 0, -90)
 	var out []side
 	// Phone proposals nobody has answered yet (a transfer shouldn't need a question).
 	rows, err := q.Query(ctx, `SELECT p.id, p.entry_id, p.registry_id, p.amount_paise, p.direction = 'debit',
-		COALESCE(p.occurred_at, p.occurred_on::timestamptz)
+		COALESCE(p.occurred_at, p.occurred_on::timestamptz), p.status <> 'pending'
 		FROM txn_proposal p
-		WHERE p.household_id = $1 AND p.status = 'pending' AND p.registry_id IS NOT NULL AND p.occurred_on >= $2
-		  AND NOT EXISTS (SELECT 1 FROM household_transfer t WHERE p.entry_id IN (t.out_entry_id, t.in_entry_id))`, hh, since)
+		WHERE p.household_id = $1 AND p.registry_id IS NOT NULL AND p.occurred_on >= $2
+		  AND (p.status = 'pending' OR (p.status IN ('confirmed','edited') AND p.category_account_id = $3 AND p.entry_id IS NOT NULL))
+		  AND NOT EXISTS (SELECT 1 FROM household_transfer t WHERE p.entry_id IN (t.out_entry_id, t.in_entry_id))`, hh, since, clearing)
 	if err != nil {
 		return nil, err
 	}
 	for rows.Next() {
 		var s side
 		var pid int64
-		if err := rows.Scan(&pid, &s.entry, &s.reg, &s.amount, &s.out, &s.date); err != nil {
+		if err := rows.Scan(&pid, &s.entry, &s.reg, &s.amount, &s.out, &s.date, &s.filed); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -140,6 +167,9 @@ func candidates(ctx context.Context, q db.Q, hh int64, now time.Time) ([]side, e
 // book moves both sides into the clearing account and records the pair.
 func book(ctx context.Context, q db.Q, hh, clearing int64, o, in side, now time.Time) error {
 	post := func(s side) (entry, reclass *int64, err error) {
+		if s.filed {
+			return s.entry, nil, nil
+		}
 		if s.proposal != nil {
 			e, err := capture.PostTransfer(ctx, q, *s.proposal, clearing, now)
 			return e, nil, err

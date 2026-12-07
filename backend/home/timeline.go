@@ -23,6 +23,8 @@ type Row struct {
 	// dictation, investments, manual, location), drawn as small icons; Place: where it happened.
 	Sources []string `json:"sources"`
 	Place   string   `json:"place,omitempty"`
+	// ProposalID: the member's own captured payment behind it, which they can change (GET /proposals/{id}/card).
+	ProposalID *int64 `json:"proposal_id,omitempty"`
 }
 
 // timelineSQL runs as the member: row-level security leaves only entries they may see.
@@ -44,9 +46,11 @@ rows AS (
 		COALESCE((SELECT name FROM p WHERE p.grp = h.grp AND kind IN ('asset','liability') ORDER BY abs(amt) DESC, name LIMIT 1), '') AS acct,
 		ARRAY(SELECT DISTINCT c.name FROM e e2 JOIN txn_context t ON t.entry_id = e2.id JOIN context c ON c.id = t.context_id
 		      WHERE e2.grp = h.grp ORDER BY c.name) AS ctxs,
-		EXISTS (SELECT 1 FROM e e2 JOIN txn_context t ON t.entry_id = e2.id WHERE e2.grp = h.grp AND t.context_id = $4) AS in_ctx
+		EXISTS (SELECT 1 FROM e e2 JOIN txn_context t ON t.entry_id = e2.id WHERE e2.grp = h.grp AND t.context_id = $4) AS in_ctx,
+		(SELECT tp.id FROM e e2 JOIN txn_proposal tp ON tp.entry_id = e2.id WHERE e2.grp = h.grp
+		 AND tp.status IN ('confirmed','edited','auto_posted') ORDER BY tp.id LIMIT 1) AS pid
 	FROM head h)
-SELECT grp, id, entry_date::text, narration, cat, spend, income, moved, acct, ctxs FROM rows
+SELECT grp, id, entry_date::text, narration, cat, spend, income, moved, acct, ctxs, pid FROM rows
 WHERE moved <> 0
   AND ($4 = 0 OR in_ctx)
   AND ($3 = '' OR narration ILIKE '%' || $3 || '%' OR cat ILIKE '%' || $3 || '%' OR acct ILIKE '%' || $3 || '%'
@@ -68,7 +72,7 @@ func Timeline(ctx context.Context, tx pgx.Tx, from, to time.Time, words string, 
 		var r Row
 		var cat, acct string
 		var spend, income, moved int64
-		if err := rows.Scan(&r.Key, &r.EntryID, &r.Date, &r.Narration, &cat, &spend, &income, &moved, &acct, &r.Contexts); err != nil {
+		if err := rows.Scan(&r.Key, &r.EntryID, &r.Date, &r.Narration, &cat, &spend, &income, &moved, &acct, &r.Contexts, &r.ProposalID); err != nil {
 			return nil, err
 		}
 		r.Account = Short(acct)

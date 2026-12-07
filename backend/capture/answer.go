@@ -29,6 +29,10 @@ type Answer struct {
 	SpentBy        *int64 `json:"spent_by_member_id,omitempty"`
 	SpentFor       string `json:"spent_for,omitempty"`
 	SpentForMember *int64 `json:"spent_for_member_id,omitempty"`
+	// ContextID puts the transaction in an active context (a trip, an event); 0 takes it out.
+	ContextID *int64 `json:"context_id,omitempty"`
+	// SplitWith names who it was split with, stored on the proposal for Splitwise matching.
+	SplitWith []string `json:"split_with,omitempty"`
 }
 
 type AnswerResult struct {
@@ -88,12 +92,49 @@ func Apply(ctx context.Context, q db.Q, c Caller, a Answer, now time.Time) (Answ
 		return res, err
 	}
 	wasAuto := pr.status == "auto_posted"
-	if pr.status != "pending" && !wasAuto {
+	// A transaction filed already can still be changed: its money moves to the new category.
+	refile := (pr.status == "confirmed" || pr.status == "edited") && pr.category != nil && (a.Action == "change" || a.Action == "confirm")
+	if pr.status != "pending" && !wasAuto && !refile {
 		return res, ErrAnswered
+	}
+	if len(a.SplitWith) > 0 {
+		var names []string
+		for _, n := range a.SplitWith {
+			if n = strings.TrimSpace(n); n != "" && len(n) <= 60 {
+				names = append(names, n)
+			}
+		}
+		if len(names) > 10 {
+			return res, fmt.Errorf("%w: split with at most 10 people", ErrInvalid)
+		}
+		if len(names) > 0 {
+			if _, err := q.Exec(ctx, `UPDATE txn_proposal SET split_with = $2 WHERE id = $1`, a.ProposalID, names); err != nil {
+				return res, err
+			}
+		}
+	}
+	if len(a.Note) > 500 {
+		return res, fmt.Errorf("%w: a note is at most 500 characters", ErrInvalid)
+	}
+	if a.ContextID != nil {
+		if err := setContext(ctx, q, c, pr, *a.ContextID); err != nil {
+			return res, err
+		}
 	}
 	decidedBy := fmt.Sprintf("member:%d", c.MemberID)
 	finish := func(newStatus string) error {
 		res.Status = newStatus
+		if refile {
+			if pr.status == "edited" && newStatus == "confirmed" {
+				newStatus, res.Status = "edited", "edited"
+			}
+			_, err := q.Exec(ctx, `UPDATE txn_proposal SET status = $2, decided_by = $3, decided_at = $4,
+				note = COALESCE(NULLIF($5, ''), note) WHERE id = $1`, a.ProposalID, newStatus, decidedBy, now, a.Note)
+			if err != nil {
+				return err
+			}
+			return recordAttribution(ctx, q, a.ProposalID, true)
+		}
 		if err := templateOutcome(ctx, q, a.ProposalID, newStatus != "rejected"); err != nil {
 			return err
 		}
@@ -140,7 +181,7 @@ func Apply(ctx context.Context, q db.Q, c Caller, a Answer, now time.Time) (Answ
 	newStatus := "confirmed"
 	if a.Action == "confirm" {
 		switch {
-		case wasAuto:
+		case wasAuto, refile:
 			catID = *pr.category
 		case sugg != nil:
 			catID = *sugg
@@ -164,7 +205,7 @@ func Apply(ctx context.Context, q db.Q, c Caller, a Answer, now time.Time) (Answ
 			return res, err
 		}
 		guess := sugg
-		if wasAuto {
+		if wasAuto || refile {
 			guess = pr.category
 		}
 		if guess != nil && *guess != catID {
@@ -414,4 +455,36 @@ func PostTransfer(ctx context.Context, q db.Q, pid, clearingID int64, now time.T
 	_, err = q.Exec(ctx, `UPDATE nudge SET status = 'answered', answered_at = $2, answer = $3
 		WHERE proposal_id = $1 AND status IN ('pending','digested')`, pid, now, ans)
 	return entry, err
+}
+
+// setContext puts the proposal (and its entry, once posted) in context id, or takes it out of every
+// context when id is 0. Only an active context of the household can be chosen.
+func setContext(ctx context.Context, q db.Q, c Caller, pr proposalRow, id int64) error {
+	if id == 0 {
+		if _, err := q.Exec(ctx, `UPDATE txn_proposal SET context_id = NULL WHERE id = $1`, pr.id); err != nil {
+			return err
+		}
+		if pr.entryID != nil {
+			_, err := q.Exec(ctx, `DELETE FROM txn_context WHERE entry_id = $1`, *pr.entryID)
+			return err
+		}
+		return nil
+	}
+	ok, err := contexts.ActiveForCapture(ctx, q, c.HouseholdID, id)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return fmt.Errorf("%w: that plan isn't running", ErrInvalid)
+	}
+	if _, err := q.Exec(ctx, `UPDATE txn_proposal SET context_id = $2 WHERE id = $1`, pr.id, id); err != nil {
+		return err
+	}
+	if pr.entryID != nil {
+		if _, err := q.Exec(ctx, `DELETE FROM txn_context WHERE entry_id = $1 AND context_id <> $2`, *pr.entryID, id); err != nil {
+			return err
+		}
+		return contexts.TagFromProposal(ctx, q, pr.id, *pr.entryID)
+	}
+	return nil
 }

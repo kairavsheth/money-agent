@@ -40,6 +40,10 @@ type Account struct {
 	IsFamilyAccount    bool     `json:"is_family_account"`
 	Access             []Access `json:"access"`
 	Policies           []Policy `json:"settlement_policies"`
+	Nickname           *string  `json:"nickname,omitempty"`
+	Verified           bool     `json:"verified"`
+	// Label is how people see it: the nickname, else "HDFC card ··4250".
+	Label string `json:"label"`
 }
 
 // ledgerName derives the ledger account from the registry facts, e.g. Assets:Bank:HDFC-2210 or
@@ -182,13 +186,37 @@ func rlsErr(err error) error {
 }
 
 const accountCols = `r.id, a.name, r.kind, r.institution, r.last4, r.vpa, r.sender_ids, r.legal_owner_member_id,
-	r.purpose, r.spend_default, r.visibility, r.is_family_account`
+	r.purpose, r.spend_default, r.visibility, r.is_family_account, r.nickname, r.verified_at IS NOT NULL`
 
 func scanAccount(row pgx.Row) (Account, error) {
 	var a Account
 	err := row.Scan(&a.ID, &a.LedgerAccount, &a.Kind, &a.Institution, &a.Last4, &a.VPA, &a.SenderIDs,
-		&a.LegalOwnerMemberID, &a.Purpose, &a.SpendDefault, &a.Visibility, &a.IsFamilyAccount)
+		&a.LegalOwnerMemberID, &a.Purpose, &a.SpendDefault, &a.Visibility, &a.IsFamilyAccount, &a.Nickname, &a.Verified)
+	a.Label = Label(a.Kind, a.Institution, a.Last4, a.VPA, a.Nickname)
 	return a, err
+}
+
+// Label names an account for people: its nickname, else "HDFC card ··4250", "SBI a/c ··1492".
+func Label(kind, institution string, last4, vpa, nickname *string) string {
+	if nickname != nil && strings.TrimSpace(*nickname) != "" {
+		return strings.TrimSpace(*nickname)
+	}
+	inst := strings.TrimSpace(institution)
+	noun := map[string]string{"bank": "a/c", "card": "card", "upi": "UPI", "wallet": "wallet", "demat": "demat",
+		"cash": "cash", "loan": "loan", "other": ""}[kind]
+	if strings.HasPrefix(inst, "Unknown ") {
+		return "Unknown account"
+	}
+	out := strings.TrimSpace(inst + " " + noun)
+	if last4 != nil && *last4 != "" {
+		out += " ··" + *last4
+	} else if vpa != nil && *vpa != "" {
+		out = *vpa
+	}
+	if out == "" {
+		return "Account"
+	}
+	return out
 }
 
 // GetAccount reads one account with its access list and policies. Under RLS a hidden account is not found.
@@ -220,7 +248,8 @@ func withDetails(ctx context.Context, q db.Q, a Account) (Account, error) {
 
 // ListAccounts returns the accounts the current member may see.
 func ListAccounts(ctx context.Context, q db.Q) ([]Account, error) {
-	rows, err := q.Query(ctx, `SELECT `+accountCols+` FROM account_registry r JOIN account a ON a.id = r.account_id ORDER BY r.id`)
+	rows, err := q.Query(ctx, `SELECT `+accountCols+` FROM account_registry r JOIN account a ON a.id = r.account_id
+		WHERE r.archived_at IS NULL ORDER BY r.id`)
 	if err != nil {
 		return nil, err
 	}

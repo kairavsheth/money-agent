@@ -1,0 +1,248 @@
+package home
+
+import (
+	"fmt"
+	"strconv"
+	"strings"
+
+	"github.com/kairavsheth/money-agent/backend/capture"
+	"github.com/kairavsheth/money-agent/backend/categorize"
+	"github.com/kairavsheth/money-agent/backend/household"
+)
+
+// Option is one choice on a card: Key is what goes back to the server, Label what the member reads.
+type Option struct {
+	Key   string `json:"key"`
+	Label string `json:"label"`
+}
+
+// Txn is a transaction as a card shows it, with the choices that fit it. The phone edits it in
+// place (tapping a choice never files it) and saves once with POST /answers:
+// {proposal_id, action: confirm|change, category, note, spent_for, spent_for_member_id, context_id, split_with}.
+type Txn struct {
+	ProposalID  int64  `json:"proposal_id"`
+	Status      string `json:"status"` // pending | auto_posted | confirmed | edited
+	AmountPaise int64  `json:"amount_paise"`
+	Direction   string `json:"direction"` // debit | credit
+	Merchant    string `json:"merchant"`
+	Account     string `json:"account"` // "HDFC card ··4250"
+	Via         string `json:"via"`     // "SMS", "Bank app", "Email", "You said it", "Statement"
+	At          string `json:"at"`
+	// Category is where it is filed, or the guess; Guessed says it is only a guess so far.
+	Category      string   `json:"category,omitempty"`
+	CategoryLabel string   `json:"category_label,omitempty"`
+	Guessed       bool     `json:"guessed,omitempty"`
+	Note          string   `json:"note,omitempty"`
+	SplitWith     []string `json:"split_with,omitempty"`
+	// For is me | family | shared | member:<id>.
+	For       string `json:"for,omitempty"`
+	ContextID int64  `json:"context_id,omitempty"`
+	// Question is the one thing the card asks; the choices below answer it.
+	Question        string   `json:"question"`
+	CategoryOptions []Option `json:"category_options"`
+	ForOptions      []Option `json:"for_options"`
+	Contexts        []Option `json:"contexts"`
+	// Editable: the member can change it here ("Who made this?" goes to the spender first).
+	Editable bool `json:"editable"`
+}
+
+// starter categories a spend card offers when the household has little history.
+var starterSpend = []string{"Expenses:Food:Dining", "Expenses:Food:Delivery", "Expenses:Food:Groceries", "Expenses:Transport:Cabs",
+	"Expenses:Shopping:Household", "Expenses:Utilities:Mobile-Internet", "Expenses:Entertainment:Outings", "Expenses:Health:Medical",
+	"Expenses:Transport:Fuel", "Expenses:Travel:Tickets"}
+
+var starterIncome = []string{"Income:Salary", "Income:Interest", "Income:Gifts", "Income:Other"}
+
+// AccountLabel names the account a proposal moved money in.
+func AccountLabel(p capture.Proposal) string {
+	kind, inst := "", ""
+	if p.AccountKind != nil {
+		kind = *p.AccountKind
+	}
+	if p.Institution != nil {
+		inst = *p.Institution
+	}
+	if kind == "" && inst == "" {
+		if p.Last4 != nil && *p.Last4 != "" {
+			return "Account ··" + *p.Last4
+		}
+		if p.Account != nil {
+			return Short(*p.Account)
+		}
+		return "Account not known yet"
+	}
+	return household.Label(kind, inst, p.Last4, nil, p.Nickname)
+}
+
+func via(p capture.Proposal) string {
+	switch p.Channel {
+	case "sms":
+		if p.Sender != nil && *p.Sender != "" {
+			return "SMS from " + *p.Sender
+		}
+		return "SMS"
+	case "notification":
+		return "App notification"
+	case "email":
+		return "Email"
+	case "dictation":
+		return "You said it"
+	case "csv":
+		return "Statement"
+	}
+	return ""
+}
+
+// TxnFor builds the editable view of a proposal.
+func TxnFor(p capture.Proposal, env Env) Txn {
+	t := Txn{ProposalID: p.ID, Status: p.Status, AmountPaise: p.AmountPaise, Direction: p.Direction,
+		Account: AccountLabel(p), Via: via(p), At: p.OccurredAt.Format("2006-01-02T15:04:05Z07:00"),
+		CategoryOptions: []Option{}, ForOptions: []Option{}, Contexts: []Option{}}
+	if p.Counterparty != nil {
+		t.Merchant = strings.TrimSpace(*p.Counterparty)
+	}
+	if t.Merchant == "" {
+		t.Merchant = "Unknown payee"
+	}
+	switch {
+	case p.Category != nil:
+		t.Category = *p.Category
+	case p.Suggested != nil:
+		t.Category, t.Guessed = *p.Suggested, true
+	}
+	if t.Category != "" {
+		t.CategoryLabel = categorize.Label(t.Category)
+	}
+	if p.Note != nil {
+		t.Note = *p.Note
+	}
+	if len(p.SplitWith) > 0 {
+		t.SplitWith = p.SplitWith
+	}
+	if p.ContextID != nil {
+		t.ContextID = *p.ContextID
+	}
+	t.Editable = p.NudgeKind == nil || *p.NudgeKind != "who_made"
+
+	// Category choices: the current one, then its siblings, then what the household uses most.
+	seen := map[string]bool{}
+	add := func(name string) {
+		if name == "" || seen[name] || len(t.CategoryOptions) >= 8 {
+			return
+		}
+		if !strings.HasPrefix(name, "Expenses:") && !(p.Direction == "credit" && strings.HasPrefix(name, "Income:")) {
+			return
+		}
+		if name == "Expenses:Uncategorized" {
+			return
+		}
+		seen[name] = true
+		t.CategoryOptions = append(t.CategoryOptions, Option{Key: name, Label: categorize.Label(name)})
+	}
+	add(t.Category)
+	pool := append(append([]string{}, env.Categories...), starterSpend...)
+	if p.Direction == "credit" {
+		pool = append(append([]string{}, env.Categories...), starterIncome...)
+	}
+	if t.Category != "" {
+		group := t.Category[:strings.LastIndex(t.Category, ":")+1]
+		for _, c := range pool {
+			if strings.HasPrefix(c, group) && strings.Count(c, ":") > 1 {
+				add(c)
+			}
+		}
+	}
+	for _, c := range pool {
+		add(c)
+	}
+
+	// Who it was for: only a spend has one.
+	if p.Direction == "debit" {
+		t.ForOptions = append(t.ForOptions, Option{"me", "Just me"}, Option{"family", "Household"}, Option{"shared", "Split"})
+		for _, m := range env.Members {
+			if m.ID != env.Me {
+				t.ForOptions = append(t.ForOptions, Option{fmt.Sprintf("member:%d", m.ID), "For " + m.Name})
+			}
+		}
+		t.For = "me"
+		if p.SpentFor != nil {
+			switch *p.SpentFor {
+			case "family", "shared":
+				t.For = *p.SpentFor
+			case "member":
+				if p.SpentForMember != nil && *p.SpentForMember != env.Me {
+					t.For = "member:" + strconv.FormatInt(*p.SpentForMember, 10)
+				}
+			}
+		}
+	}
+	t.Contexts = append(t.Contexts, env.Contexts...)
+
+	switch {
+	case !t.Editable:
+		t.Question = "Who made this?"
+	case t.Category == "" && p.Direction == "credit":
+		t.Question = "What was this money?"
+	case t.Category == "":
+		t.Question = "What was it?"
+	case p.Direction == "debit":
+		t.Question = "Who was it for?"
+	default:
+		t.Question = "Looks right?"
+	}
+	return t
+}
+
+// accountCard is "check this account": the owner confirms it, says whose it is, renames it or
+// drops it, right on the card.
+func accountCard(c Card, it InboxItem, p map[string]any, env Env) Card {
+	id := int64(num(p["registry_id"]))
+	if id == 0 {
+		c.Actions = []Action{dismiss(it.ID, "Got it", true)}
+		return c
+	}
+	path := fmt.Sprintf("/accounts/%d", id)
+	if unknown, _ := p["unknown"].(bool); unknown {
+		c.Tag, c.Title = "Accounts", "Some payments didn't say which account they came from"
+		c.Body = "Add your bank accounts and cards so new payments are matched to them."
+		c.Actions = []Action{{Label: "Add an account", Primary: true, Type: EditAccount}, dismiss(it.ID, "Later", false)}
+		return c
+	}
+	sender, _ := p["sender"].(string)
+	last4, _ := p["last4"].(string)
+	kind, _ := p["kind"].(string)
+	noun := "account"
+	if kind == "card" {
+		noun = "card"
+	}
+	c.Tag = "New " + noun
+	c.Title = fmt.Sprintf("Is ··%s yours?", last4)
+	if inst := institutionFrom(p); inst != "" {
+		c.Title = fmt.Sprintf("Is the %s %s ··%s yours?", inst, noun, last4)
+	}
+	c.Body = joinDot("Seen in a message from "+orDash(sender), "Its payments show on your cards")
+	c.Actions = []Action{{Label: "Yes, mine", Primary: true, Type: Call, Method: "PATCH", Path: path,
+		Body: map[string]any{"verified": true}, Done: "Marked as yours", Clears: true}}
+	for _, m := range env.Members {
+		if m.ID == env.Me {
+			continue
+		}
+		c.Actions = append(c.Actions, Action{Label: m.Name + "’s", Type: Call, Method: "PATCH", Path: path,
+			Body: map[string]any{"verified": true, "legal_owner_member_id": m.ID}, Done: "Marked as " + m.Name + "’s", Clears: true})
+	}
+	c.Reply = &Reply{Method: "POST", Path: path + "/reply", Placeholder: "Or say it: “Dad’s”, “salary account”, “not ours”"}
+	c.Actions = append(c.Actions,
+		Action{Label: "Rename or edit", Type: EditAccount, AccountID: id},
+		Action{Label: "Not ours", Type: Call, Method: "DELETE", Path: path, Done: "Its payments will be ignored", Clears: true})
+	return c
+}
+
+func institutionFrom(p map[string]any) string {
+	if l, _ := p["ledger_account"].(string); l != "" {
+		tail := l[strings.LastIndex(l, ":")+1:]
+		if i := strings.LastIndex(tail, "-"); i > 0 {
+			return strings.ReplaceAll(tail[:i], "-", " ")
+		}
+	}
+	return ""
+}
