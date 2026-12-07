@@ -118,7 +118,9 @@ var readTools = []router.Tool{
   "top": {"type": "integer", "minimum": 1, "maximum": 30}`, "from", "to", "b_from", "b_to")},
 	{Name: "find_unusual", Description: "Checks spending since a date against the six months before it: possible " +
 		"duplicate charges, amounts far above a payee's usual, monthly charges whose price changed, large first " +
-		"payments to new payees, and categories on course to end the month well above usual. Each finding has a key.",
+		"payments to new payees, and categories on course to end the month well above usual. Each finding has a key. " +
+		"Duplicates, large new payees and charges far above usual are shown to the member as cards on their own: " +
+		"card says what became of it (open, answered, dismissed); don't post another card for those.",
 		Schema: json.RawMessage(`{"type": "object", "additionalProperties": false, "properties": {
   "since": {"type": "string", "description": "YYYY-MM-DD. Default: 7 days ago."}}}`)},
 }
@@ -134,6 +136,7 @@ var writeTools = []router.Tool{
 		Schema: json.RawMessage(`{"type": "object", "additionalProperties": false, "required": ["note"], "properties": {
   "note": {"type": "string", "minLength": 3, "maxLength": 300},
   "entry_ids": {"type": "array", "maxItems": 20, "items": {"type": "integer"}}}}`)},
+	expectRefundTool,
 }
 
 var cardTool = router.Tool{Name: "post_card", Description: "Put a card on the member's home screen. kind insight: " +
@@ -258,11 +261,16 @@ func (s *session) run(ctx context.Context, c router.ToolCall) (string, error) {
 		if f == nil {
 			f = []Finding{}
 		}
+		if err := s.cardStates(ctx, f); err != nil {
+			return "", err
+		}
 		out = map[string]any{"since": since.Format("2006-01-02"), "findings": f}
 	case "tag_context":
 		out, err = s.tagContext(ctx, c.Input)
 	case "remember":
 		out, err = s.remember(ctx, c.Input)
+	case "expect_refund":
+		out, err = s.expectRefundCall(ctx, c.Input)
 	case "post_card":
 		if !s.cards {
 			return "", errors.New("cards can't be posted here; answer in words")

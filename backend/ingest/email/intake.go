@@ -213,6 +213,15 @@ func (in *Intake) Receive(ctx context.Context, env Envelope, raw []byte) (Result
 				return err
 			}
 		}
+		if res.Kind == "alert" || (res.Kind == "other" && refundSubject.MatchString(subject)) {
+			// A failed payment that took money, or a refund the merchant says it started, opens the
+			// refund to expect (as the same SMS would). Other mail only when the subject is about it:
+			// order mails quote refund policies.
+			if _, _, err := oblig.FromMessage(ctx, tx, oblig.Message{HouseholdID: rt.household, MemberID: rt.member,
+				RawEventID: id, Text: body, ReceivedAt: received}); err != nil {
+				return fmt.Errorf("obligation: %w", err)
+			}
+		}
 		return nil
 	})
 	if err != nil {
@@ -228,6 +237,8 @@ func (in *Intake) Receive(ctx context.Context, env Envelope, raw []byte) (Result
 	res.Attachments, err = in.attachmentResults(ctx, res.RawEventID)
 	return res, err
 }
+
+var refundSubject = regexp.MustCompile(`(?i)\b(?:refund(?:ed)?|reversal|reversed|payment\s+(?:failed|unsuccessful|declined)|transaction\s+(?:failed|unsuccessful|declined))\b`)
 
 func nullID(id int64) *int64 {
 	if id == 0 {

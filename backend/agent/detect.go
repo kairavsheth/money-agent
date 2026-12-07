@@ -13,6 +13,12 @@ type Finding struct {
 	Key      string  `json:"key"`  // stable: use it as the card's dedupe key
 	Summary  string  `json:"summary"`
 	EntryIDs []int64 `json:"entry_ids,omitempty"`
+	// Card is what became of the card this finding put on the member's screen, when it did
+	// ("open", "answered: Charged twice", "dismissed").
+	Card string `json:"card,omitempty"`
+
+	merchant string // the payee word
+	expect   int64  // paise to expect back if the member says it is wrong
 }
 
 // Detect looks at spending dated in [since, today] against everything before it in txns (load
@@ -48,6 +54,7 @@ func Detect(txns []Txn, since, today time.Time) []Finding {
 		}
 		if len(hist) == 0 && t.AmountPaise >= 5000_00 {
 			out = append(out, Finding{Kind: "new_merchant_large", Key: fmt.Sprintf("new:%d", t.EntryID), EntryIDs: []int64{t.EntryID},
+				merchant: m, expect: t.AmountPaise,
 				Summary: fmt.Sprintf("%s on %s at %s, a payee with no earlier payments in the records", Rupees(t.AmountPaise),
 					t.Date.Format("2 Jan"), t.Narration)})
 		}
@@ -84,6 +91,7 @@ func duplicates(recent, all []Txn) []Finding {
 			}
 			seen[[2]int64{lo, hi}] = true
 			out = append(out, Finding{Kind: "possible_duplicate", Key: fmt.Sprintf("dup:%d:%d", lo, hi), EntryIDs: []int64{lo, hi},
+				merchant: Merchant(a.Narration), expect: a.AmountPaise,
 				Summary: fmt.Sprintf("%s to %s twice: %s and %s", Rupees(a.AmountPaise), Merchant(a.Narration),
 					b.Date.Format("2 Jan"), a.Date.Format("2 Jan"))})
 		}
@@ -115,6 +123,7 @@ func unusual(t Txn, m string, hist []Txn) (Finding, bool) {
 		return Finding{}, false
 	}
 	return Finding{Kind: "unusual_amount", Key: fmt.Sprintf("big:%d", t.EntryID), EntryIDs: []int64{t.EntryID},
+		merchant: m, expect: t.AmountPaise - med,
 		Summary: fmt.Sprintf("%s to %s on %s; usually %s (%d earlier payments)", Rupees(t.AmountPaise), m,
 			t.Date.Format("2 Jan"), Rupees(med), len(hist))}, true
 }
