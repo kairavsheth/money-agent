@@ -48,7 +48,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.longOrNull
 import money.agent.core.Money
-import money.agent.core.api.Allowance
+import money.agent.core.api.PocketMoney
 import money.agent.core.api.Bill
 import money.agent.core.api.Booking
 import money.agent.core.api.CashFloat
@@ -316,7 +316,7 @@ private fun FloatCard(vm: MainViewModel, f: CashFloat, onClose: () -> Unit) {
 private val WEEKDAYS = listOf("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 
 @Composable
-private fun AllowanceCard(vm: MainViewModel, a: Allowance) {
+private fun AllowanceCard(vm: MainViewModel, a: PocketMoney) {
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp)) {
             val every = if (a.period == "weekly") "every ${WEEKDAYS.getOrElse(a.day - 1) { "week" }}" else "on the ${a.day}${ordinal(a.day)} of each month"

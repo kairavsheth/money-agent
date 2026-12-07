@@ -45,7 +45,7 @@ import money.agent.core.api.Proposal
 import money.agent.core.api.RegisterRequest
 import money.agent.core.api.Bill
 import money.agent.core.api.Booking
-import money.agent.core.api.Allowance
+import money.agent.core.api.PocketMoney
 import money.agent.core.api.AllowancePatch
 import money.agent.core.api.CashFloat
 import money.agent.core.api.CloseFloat
@@ -319,7 +319,7 @@ class MainViewModel @Inject constructor(
         val bills: List<Bill> = emptyList(),
         val deadlines: List<Deadline> = emptyList(),
         val floats: List<CashFloat> = emptyList(),
-        val allowances: List<Allowance> = emptyList(),
+        val allowances: List<PocketMoney> = emptyList(),
         val requests: List<MoneyRequest> = emptyList(),
         val inbox: List<InboxItem> = emptyList(),
         /** "contextId:entryId" answered on this screen, hidden until the server resolves the question. */
@@ -478,7 +478,7 @@ class MainViewModel @Inject constructor(
         "Pocket money for ${a.member} set up"
     }
 
-    fun setAllowanceStatus(a: Allowance, status: String) = work {
+    fun setAllowanceStatus(a: PocketMoney, status: String) = work {
         val api = engine.api() ?: return@work "Register this phone first"
         api.patchAllowance(a.id, AllowancePatch(status))
         refreshPlansInner()

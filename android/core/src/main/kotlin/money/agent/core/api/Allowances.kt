@@ -6,7 +6,7 @@ import kotlinx.serialization.Serializable
 // ---- F1: pocket money (allowances) and money requests (backend/allow) ----
 
 @Serializable
-data class Allowance(
+data class PocketMoney(
     val id: Long,
     @SerialName("member_id") val memberId: Long,
     val member: String = "",
@@ -26,7 +26,7 @@ data class Allowance(
 )
 
 @Serializable
-data class Allowances(val allowances: List<Allowance> = emptyList())
+data class PocketMoneys(val allowances: List<PocketMoney> = emptyList())
 
 @Serializable
 data class NewAllowance(
