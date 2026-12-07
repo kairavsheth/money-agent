@@ -62,6 +62,12 @@ import money.agent.core.api.HomeCard
 import money.agent.core.api.BackfillStatus
 import money.agent.app.sync.BackfillProgress
 import money.agent.core.api.TimelineRow
+import money.agent.core.api.CardTxn
+import money.agent.core.api.RegistryAccount
+import money.agent.core.api.NewAccount
+import money.agent.core.api.AccountPatch
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
@@ -627,9 +633,268 @@ class MainViewModel @Inject constructor(
                     }
                     val cur = _home.value
                     _home.value = cur.copy(running = null, hidden = if (msg == null && a.clears) cur.hidden + card.id else cur.hidden)
-                    toast.value = msg ?: a.done
+                    val removed = ACCOUNT_PATH.matchEntire(path)?.groupValues?.get(1)?.toLongOrNull()
+                    if (msg == null && method == "DELETE" && removed != null) {
+                        // "Not ours" stops tracking an account: offer Undo instead of a plain toast.
+                        undo.value = Undo(card.id, a.done ?: "Stopped tracking it", restoreAccountId = removed)
+                    } else {
+                        toast.value = msg ?: a.done
+                    }
                     if (msg == null) refreshHome()
                 }
+            }
+        }
+    }
+
+    /** A filed card the member can still take back: the snackbar offers Undo. */
+    data class Undo(val cardId: String, val message: String, val restoreAccountId: Long? = null)
+
+    val undo = MutableStateFlow<Undo?>(null)
+    private val pendingFiles = mutableMapOf<String, Pair<Job, Answer>>()
+
+    /** Questions a card asks again after a reply that didn't say enough, by card id. */
+    val cardQuestions = MutableStateFlow<Map<String, String>>(emptyMap())
+
+    private fun hide(id: String) { _home.value = _home.value.copy(hidden = _home.value.hidden + id) }
+    private fun unhide(id: String) { _home.value = _home.value.copy(hidden = _home.value.hidden - id) }
+
+    /**
+     * Files a card the way its option said. The card goes at once; the answer is sent after a few
+     * seconds, so Undo can take it back.
+     */
+    fun fileCard(card: HomeCard, a: Answer, done: String) {
+        hide(card.id)
+        pendingFiles.remove(card.id)?.first?.cancel()
+        val job = viewModelScope.launch {
+            undo.value = Undo(card.id, done)
+            delay(UNDO_MS)
+            pendingFiles.remove(card.id)
+            val msg = withContext(Dispatchers.IO) { sendAnswer(a) }
+            if (msg != null) { unhide(card.id); toast.value = msg } else refreshHome()
+        }
+        pendingFiles[card.id] = job to a
+    }
+
+    /** Undo for "Not ours": the account is tracked again and its unanswered payments come back. */
+    fun restoreAccount(id: Long) {
+        viewModelScope.launch {
+            val err = withContext(Dispatchers.IO) {
+                val api = engine.api() ?: return@withContext "Register this phone first"
+                try { api.restoreAccount(id); null } catch (e: ApiException) { friendly(e) } catch (e: IOException) { "Couldn't reach the server" }
+            }
+            toast.value = err ?: "Tracking it again"
+            refreshAccounts(); refreshHome()
+        }
+    }
+
+    fun undoFile(cardId: String) {
+        pendingFiles.remove(cardId)?.first?.cancel()
+        unhide(cardId)
+    }
+
+    private fun sendAnswer(a: Answer): String? {
+        val api = engine.api() ?: return "Register this phone first"
+        return try {
+            api.answer(a); null
+        } catch (e: ApiException) {
+            if (e.conflict) null else friendly(e)
+        } catch (e: IOException) {
+            "Couldn't reach the server; try again"
+        }
+    }
+
+    override fun onCleared() {
+        // The screen went away before Undo ran out: send what was tapped anyway.
+        val left = pendingFiles.values.map { it.second }
+        pendingFiles.values.forEach { it.first.cancel() }
+        pendingFiles.clear()
+        if (left.isNotEmpty()) Thread { left.forEach { sendAnswer(it) } }.start()
+        super.onCleared()
+    }
+
+    /** The member answered a card in their own words (typed or spoken). */
+    fun replyToCard(card: HomeCard, proposalId: Long, text: String) {
+        _home.value = _home.value.copy(running = "${card.id}/reply")
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                val api = engine.api() ?: return@withContext Result.failure(IOException("Register this phone first"))
+                runCatching { api.replyToCard(proposalId, text) }
+            }
+            _home.value = _home.value.copy(running = null)
+            res.fold(
+                onSuccess = { r ->
+                    if (r.filed) {
+                        hide(card.id)
+                        cardQuestions.value = cardQuestions.value - card.id
+                        toast.value = r.done ?: "Done"
+                        refreshHome()
+                    } else {
+                        cardQuestions.value = cardQuestions.value + (card.id to (r.question ?: "Say a bit more about it"))
+                    }
+                },
+                onFailure = { e -> toast.value = (e as? ApiException)?.let(::friendly) ?: "Couldn't reach the server; try again" },
+            )
+        }
+    }
+
+    /** The member answered a card that takes words ([HomeCard.reply]): an account, an agent question. */
+    fun replyTo(card: HomeCard, text: String) {
+        val target = card.reply ?: return
+        _home.value = _home.value.copy(running = "${card.id}/reply")
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                val api = engine.api() ?: return@withContext Result.failure(IOException("Register this phone first"))
+                runCatching { api.replyTo(target, text) }
+            }
+            _home.value = _home.value.copy(running = null)
+            res.fold(
+                onSuccess = { r ->
+                    if (r.finished) {
+                        hide(card.id)
+                        cardQuestions.value = cardQuestions.value - card.id
+                        toast.value = r.done ?: r.answer ?: "Done"
+                        refreshHome()
+                        if (card.kind == "registry_prompt") refreshAccounts()
+                    } else {
+                        cardQuestions.value = cardQuestions.value + (card.id to (r.question ?: r.answer ?: "Say a bit more"))
+                    }
+                },
+                onFailure = { e -> toast.value = (e as? ApiException)?.let(::friendly) ?: "Couldn't reach the server; try again" },
+            )
+        }
+    }
+
+    // ---- One filed payment, from History ----
+
+    data class TxnEdit(val proposalId: Long, val txn: CardTxn? = null, val error: String? = null, val busy: Boolean = false, val question: String? = null)
+
+    val txnEdit = MutableStateFlow<TxnEdit?>(null)
+
+    fun openTxn(proposalId: Long) {
+        txnEdit.value = TxnEdit(proposalId, busy = true)
+        viewModelScope.launch {
+            val next = withContext(Dispatchers.IO) {
+                val api = engine.api() ?: return@withContext TxnEdit(proposalId, error = "Register this phone first")
+                try {
+                    TxnEdit(proposalId, api.proposalCard(proposalId))
+                } catch (e: ApiException) {
+                    TxnEdit(proposalId, error = friendly(e))
+                } catch (e: IOException) {
+                    TxnEdit(proposalId, error = "Couldn't reach the server")
+                }
+            }
+            if (txnEdit.value?.proposalId == proposalId) txnEdit.value = next
+        }
+    }
+
+    fun closeTxn() { txnEdit.value = null }
+
+    /** Saves a change to a filed payment straight away (there's no card to hide). */
+    fun refileTxn(a: Answer, done: String) {
+        val cur = txnEdit.value ?: return
+        txnEdit.value = cur.copy(busy = true)
+        viewModelScope.launch {
+            val msg = withContext(Dispatchers.IO) { sendAnswer(a) }
+            if (msg == null) {
+                txnEdit.value = null
+                toast.value = done
+                val h = _history.value
+                search(h.query, h.contextId)
+            } else {
+                txnEdit.value = cur.copy(busy = false, error = msg)
+            }
+        }
+    }
+
+    fun replyToTxn(text: String) {
+        val cur = txnEdit.value ?: return
+        txnEdit.value = cur.copy(busy = true)
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                val api = engine.api() ?: return@withContext Result.failure(IOException("Register this phone first"))
+                runCatching { api.replyToCard(cur.proposalId, text) }
+            }
+            res.fold(
+                onSuccess = { r ->
+                    if (r.filed) {
+                        txnEdit.value = null
+                        toast.value = r.done ?: "Saved"
+                        val h = _history.value
+                        search(h.query, h.contextId)
+                    } else txnEdit.value = cur.copy(busy = false, question = r.question)
+                },
+                onFailure = { e -> txnEdit.value = cur.copy(busy = false, error = (e as? ApiException)?.let(::friendly) ?: "Couldn't reach the server") },
+            )
+        }
+    }
+
+    /** Every category the household has, for the search under a card's options. */
+    val allCategories: List<String>
+        get() = settings.categories?.let { it.expense + it.income }.orEmpty()
+
+    fun loadCategories() {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { engine.api()?.categories() }.getOrNull()?.let { settings.categories = it }
+        }
+    }
+
+    // ---- Accounts ----
+
+    data class AccountsUi(val list: List<RegistryAccount> = emptyList(), val loaded: Boolean = false, val error: String? = null, val saving: Boolean = false)
+
+    private val _accounts = MutableStateFlow(AccountsUi())
+    val accounts: StateFlow<AccountsUi> = _accounts
+
+    fun refreshAccounts() {
+        viewModelScope.launch {
+            val next = withContext(Dispatchers.IO) {
+                val api = engine.api() ?: return@withContext AccountsUi(loaded = true, error = "Register this phone first")
+                try {
+                    runCatching { settings.members = api.members() }
+                    AccountsUi(api.accounts().accounts, loaded = true)
+                } catch (e: ApiException) {
+                    _accounts.value.copy(loaded = true, error = friendly(e))
+                } catch (e: IOException) {
+                    _accounts.value.copy(loaded = true, error = "Couldn't reach the server")
+                }
+            }
+            _accounts.value = next
+        }
+    }
+
+    /** Adds (id null) or changes an account, then runs [done] with an error line or null. */
+    fun saveAccount(id: Long?, create: NewAccount?, patch: AccountPatch?, done: (String?) -> Unit) {
+        _accounts.value = _accounts.value.copy(saving = true)
+        viewModelScope.launch {
+            val err = withContext(Dispatchers.IO) {
+                val api = engine.api() ?: return@withContext "Register this phone first"
+                try {
+                    var acctId = id
+                    if (acctId == null && create != null) acctId = api.createAccount(create).id
+                    if (acctId != null && patch != null) api.updateAccount(acctId, patch)
+                    null
+                } catch (e: ApiException) {
+                    friendly(e)
+                } catch (e: IOException) {
+                    "Couldn't reach the server"
+                }
+            }
+            _accounts.value = _accounts.value.copy(saving = false)
+            done(err)
+            if (err == null) { refreshAccounts(); refreshHome() }
+        }
+    }
+
+    fun removeAccount(id: Long, done: (String?) -> Unit) {
+        viewModelScope.launch {
+            val err = withContext(Dispatchers.IO) {
+                val api = engine.api() ?: return@withContext "Register this phone first"
+                try { api.removeAccount(id); null } catch (e: ApiException) { friendly(e) } catch (e: IOException) { "Couldn't reach the server" }
+            }
+            done(err)
+            if (err == null) {
+                refreshAccounts(); refreshHome()
+                undo.value = Undo("account/$id", "Stopped tracking it. New payments on it are ignored", restoreAccountId = id)
             }
         }
     }
@@ -721,6 +986,11 @@ class MainViewModel @Inject constructor(
         }
     }
 }
+
+private val ACCOUNT_PATH = Regex("/accounts/(\\d+)")
+
+/** How long a tapped card can still be taken back. */
+const val UNDO_MS = 4_000L
 
 /** Obligation states that still wait on money. */
 val OPEN_OBLIGATION = setOf("open", "escalated")

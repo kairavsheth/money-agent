@@ -101,6 +101,7 @@ func (s *Server) Handler() http.Handler {
 	s.familyRoutes(mux)
 	s.splitwiseRoutes(mux)
 	s.homeRoutes(mux)
+	s.accountRoutes(mux)
 	s.backfillRoutes(mux)
 	s.appRoutes(mux)
 	publicRoutes(mux)
@@ -141,7 +142,7 @@ func (s *Server) fail(w http.ResponseWriter, err error) {
 	case errors.Is(err, gmail.ErrInvalid):
 		writeJSON(w, 400, map[string]string{"error": err.Error()})
 	case errors.Is(err, ingest.ErrNotVisible), errors.Is(err, pgx.ErrNoRows), errors.Is(err, email.ErrNotFound),
-		errors.Is(err, gmail.ErrNotFound):
+		errors.Is(err, gmail.ErrNotFound), errors.Is(err, household.ErrNotFound):
 		writeJSON(w, 404, map[string]string{"error": "not found"})
 	default:
 		if s.Log != nil {

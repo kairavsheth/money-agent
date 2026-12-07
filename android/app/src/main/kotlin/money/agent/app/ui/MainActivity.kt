@@ -122,11 +122,12 @@ private fun App(vm: MainViewModel) {
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 val p = page
                 if (p == null) {
-                    HomeScreen(vm) { page = it }
+                    HomeScreen(vm, openPage = { page = it })
                 } else {
                     BackHandler { page = null }
                     PageFrame(p.title, onBack = { page = null }) {
                         when (p) {
+                            Page.ACCOUNTS -> AccountsScreen(vm)
                             Page.PLANS -> PlansScreen(vm)
                             Page.PEOPLE -> PeopleScreen(vm)
                             Page.EMAIL -> EmailScreen(vm)

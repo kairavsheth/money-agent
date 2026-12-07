@@ -62,7 +62,7 @@ type Event struct {
 
 type Result struct {
 	ClientID   string `json:"client_id"`
-	Status     string `json:"status"` // new | duplicate | unparsed | rejected
+	Status     string `json:"status"` // new | duplicate | unparsed | rejected | ignored
 	ProposalID *int64 `json:"proposal_id,omitempty"`
 	NudgeID    *int64 `json:"nudge_id,omitempty"`
 	// Suggested is the category the phone can offer on its nudge ("Confirm guess").
@@ -286,6 +286,17 @@ func Propose(ctx context.Context, q db.Q, c Caller, src Source, p Parsed, confid
 			return res, fmt.Errorf("register account: %w", err)
 		}
 		regID, accID = &r, &a
+	}
+	if regID != nil {
+		// An account the household said isn't theirs: its payments are ignored.
+		var archived bool
+		if err := q.QueryRow(ctx, `SELECT archived_at IS NOT NULL FROM account_registry WHERE id = $1`, *regID).Scan(&archived); err != nil {
+			return res, err
+		}
+		if archived {
+			res.Status, res.Message = "ignored", "the account it names was marked as not the household's"
+			return res, nil
+		}
 	}
 
 	// The same payment seen before (SMS and notification, or another phone)?

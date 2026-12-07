@@ -77,6 +77,8 @@ data class Answer(
     @SerialName("spent_for") val spentFor: String? = null,
     @SerialName("spent_for_member_id") val spentForMemberId: Long? = null,
     @SerialName("spent_by_member_id") val spentByMemberId: Long? = null,
+    /** An active plan to put it in; 0 takes it out of any. */
+    @SerialName("context_id") val contextId: Long? = null,
 ) {
     companion object {
         const val WHO = "who"

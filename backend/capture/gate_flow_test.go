@@ -110,9 +110,12 @@ func TestChangeAutoPostMovesMoneyAndCountsAsOverride(t *testing.T) {
 	if r5.AutoPosted || r5.Suggested != groceries {
 		t.Fatalf("after override: %+v", r5)
 	}
-	// An answered proposal can't be answered twice.
-	if _, err := e.apply(e.kairav, capture.Answer{ProposalID: *r.ProposalID, Action: "confirm"}); !errors.Is(err, capture.ErrAnswered) {
-		t.Fatalf("second answer: %v", err)
+	// A filed payment can be changed again, but not turned into "not a payment".
+	if res, err := e.apply(e.kairav, capture.Answer{ProposalID: *r.ProposalID, Action: "confirm", Note: "checked"}); err != nil || res.Status != "edited" {
+		t.Fatalf("second answer: %+v %v", res, err)
+	}
+	if _, err := e.apply(e.kairav, capture.Answer{ProposalID: *r.ProposalID, Action: "reject"}); !errors.Is(err, capture.ErrAnswered) {
+		t.Fatalf("reject after filing: %v", err)
 	}
 }
 

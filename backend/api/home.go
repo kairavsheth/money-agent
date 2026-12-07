@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -13,10 +14,12 @@ import (
 
 	"github.com/kairavsheth/money-agent/backend/auth"
 	"github.com/kairavsheth/money-agent/backend/capture"
+	"github.com/kairavsheth/money-agent/backend/categorize"
 	"github.com/kairavsheth/money-agent/backend/contexts"
 	"github.com/kairavsheth/money-agent/backend/db"
 	"github.com/kairavsheth/money-agent/backend/dictation"
 	"github.com/kairavsheth/money-agent/backend/home"
+	"github.com/kairavsheth/money-agent/backend/household"
 	"github.com/kairavsheth/money-agent/backend/settle"
 )
 
@@ -24,6 +27,10 @@ func (s *Server) homeRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /home", s.homeFeed)
 	mux.HandleFunc("GET /timeline", s.member(s.timeline))
 	mux.HandleFunc("POST /inbox/{id}/dismiss", s.member(s.dismissInbox))
+	mux.HandleFunc("GET /proposals/{id}/card", s.system(s.proposalCard))
+	mux.HandleFunc("POST /proposals/{id}/say", s.system(s.sayToCard))
+	mux.HandleFunc("POST /proposals/{id}/reply", s.system(s.replyToCard))
+	mux.HandleFunc("POST /accounts/{id}/reply", s.system(s.replyToAccount))
 }
 
 // homeFeed: the phone's one screen. Proposals and household balances are read on the system pool
@@ -72,7 +79,18 @@ func (s *Server) homeFeed(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		out.Cards = home.Cards(props, items, members, c.MemberID)
+		env := home.Env{Members: members, Me: c.MemberID}
+		running, err := contexts.List(ctx, tx, c.HouseholdID, c.MemberID, "active", contexts.Today(now))
+		if err != nil {
+			return err
+		}
+		for _, x := range running {
+			env.Contexts = append(env.Contexts, home.Option{Key: strconv.FormatInt(x.ID, 10), Label: x.Name})
+		}
+		if env.Categories, err = usedCategories(ctx, tx, c.HouseholdID); err != nil {
+			return err
+		}
+		out.Cards = home.CardsFor(props, items, env)
 
 		from, to, _ := dictation.Window("month", now)
 		spent, n, err := dictation.Spent(ctx, tx, from, to)
@@ -230,4 +248,257 @@ func (s *Server) dismissInbox(ctx context.Context, tx pgx.Tx, c auth.Caller, r *
 		status = "dismissed"
 	}
 	return 200, map[string]any{"id": id, "status": status}, nil
+}
+
+// usedCategories: the categories the member's household filed most in the last 90 days.
+func usedCategories(ctx context.Context, tx pgx.Tx, hh int64) ([]string, error) {
+	rows, err := tx.Query(ctx, `SELECT a.name FROM posting p JOIN account a ON a.id = p.account_id
+		JOIN journal_entry e ON e.id = p.entry_id
+		WHERE a.household_id = $1 AND a.kind IN ('expense','income') AND a.name NOT LIKE '%Uncategorized' AND e.entry_date > current_date - 90
+		GROUP BY a.name ORDER BY count(*) DESC, a.name LIMIT 12`, hh)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
+// proposalCard: one transaction as an editable card, to change it after it was filed (History).
+func (s *Server) proposalCard(ctx context.Context, tx pgx.Tx, c capture.Caller, r *http.Request) (int, any, error) {
+	id, err := pathID(r)
+	if err != nil {
+		return 0, nil, err
+	}
+	p, err := capture.GetProposal(ctx, tx, c, id)
+	if err != nil {
+		return 0, nil, err
+	}
+	env, err := s.cardEnv(ctx, tx, c)
+	if err != nil {
+		return 0, nil, err
+	}
+	t := home.TxnFor(p, env)
+	t.Editable = p.Status != "rejected"
+	return 200, t, nil
+}
+
+func (s *Server) cardEnv(ctx context.Context, tx pgx.Tx, c capture.Caller) (home.Env, error) {
+	env := home.Env{Me: c.MemberID}
+	var err error
+	if env.Members, err = householdMembers(ctx, tx, c.HouseholdID, c.MemberID); err != nil {
+		return env, err
+	}
+	running, err := contexts.List(ctx, tx, c.HouseholdID, c.MemberID, "active", contexts.Today(s.now()))
+	if err != nil {
+		return env, err
+	}
+	for _, x := range running {
+		env.Contexts = append(env.Contexts, home.Option{Key: strconv.FormatInt(x.ID, 10), Label: x.Name})
+	}
+	env.Categories, err = usedCategories(ctx, tx, c.HouseholdID)
+	return env, err
+}
+
+// sayToCard: the member spoke (or typed) to one card. What they said is read into the card's
+// fields and sent back for the phone to show; nothing is filed (POST /proposals/{id}/reply files).
+func (s *Server) sayToCard(ctx context.Context, tx pgx.Tx, c capture.Caller, r *http.Request) (int, any, error) {
+	_, f, err := s.readCard(ctx, tx, c, r)
+	return 200, f, err
+}
+
+func (s *Server) readCard(ctx context.Context, tx pgx.Tx, c capture.Caller, r *http.Request) (capture.Proposal, dictation.Fill, error) {
+	var f dictation.Fill
+	id, err := pathID(r)
+	if err != nil {
+		return capture.Proposal{}, f, err
+	}
+	var req struct {
+		Text string `json:"text"`
+	}
+	if err := decode(r, &req); err != nil {
+		return capture.Proposal{}, f, err
+	}
+	if strings.TrimSpace(req.Text) == "" || len(req.Text) > 1000 {
+		return capture.Proposal{}, f, bad("say something about the payment (at most 1000 characters)")
+	}
+	p, err := capture.GetProposal(ctx, tx, c, id)
+	if err != nil {
+		return p, f, err
+	}
+	running, err := contexts.List(ctx, tx, c.HouseholdID, c.MemberID, "active", contexts.Today(s.now()))
+	if err != nil {
+		return p, f, err
+	}
+	var rs []dictation.Running
+	for _, x := range running {
+		rs = append(rs, dictation.Running{ID: x.ID, Name: x.Name})
+	}
+	merchant := ""
+	if p.Counterparty != nil {
+		merchant = *p.Counterparty
+	}
+	f, err = s.dictationService().ReadCard(ctx, tx, c.HouseholdID, c.MemberID, req.Text, merchant, rs)
+	if err != nil {
+		return p, f, err
+	}
+	if p.Direction != "debit" {
+		f.For, f.SplitWith = "", nil
+	}
+	return p, f, nil
+}
+
+// Reply is what the phone shows after a typed or spoken reply to a card.
+type Reply struct {
+	Filed bool `json:"filed"`
+	// Done is the line for the toast ("Filed as Food · Dining, split with Rohan").
+	Done string `json:"done,omitempty"`
+	// Question: what is still missing when nothing could be filed ("What was it?").
+	Question string         `json:"question,omitempty"`
+	Fill     dictation.Fill `json:"fill"`
+}
+
+// replyToCard: the member answered a card in their own words because no option fit. What they
+// said is read and filed in one go; when the words don't say what it was and nothing was guessed,
+// the card asks again.
+func (s *Server) replyToCard(ctx context.Context, tx pgx.Tx, c capture.Caller, r *http.Request) (int, any, error) {
+	p, f, err := s.readCard(ctx, tx, c, r)
+	if err != nil {
+		return 0, nil, err
+	}
+	out := Reply{Fill: f}
+	if f.SelfTransfer {
+		if p.Status == "rejected" {
+			return 0, nil, bad("this payment was left out")
+		}
+		paired, err := settle.MarkTransfer(ctx, tx, c.HouseholdID, p.ID, "member", f.Heard, s.now())
+		if err != nil {
+			return 0, nil, err
+		}
+		out.Filed, out.Done = true, "Marked as a transfer between your own accounts. It will be matched with the other account when that side shows up"
+		if paired {
+			out.Done = "Marked as a transfer between your own accounts and matched with the other side"
+		}
+		return 200, out, nil
+	}
+	if f.NotPayment {
+		if _, err := capture.Apply(ctx, tx, c, capture.Answer{ProposalID: p.ID, Action: "reject", Note: f.Heard}, s.now()); err != nil {
+			return 0, nil, err
+		}
+		out.Filed, out.Done = true, "Left out: not a payment"
+		return 200, out, nil
+	}
+	a := capture.Answer{ProposalID: p.ID, Note: f.Note, SplitWith: f.SplitWith}
+	current := ""
+	switch {
+	case p.Category != nil:
+		current = *p.Category
+	case p.Suggested != nil:
+		current = *p.Suggested
+	}
+	switch {
+	case f.Category != "" && f.Category != current:
+		a.Action, a.Category = "change", f.Category
+	case current != "":
+		a.Action = "confirm"
+		if p.Category != nil && p.Status != "auto_posted" && p.Status != "pending" {
+			a.Action, a.Category = "change", current
+		}
+	default:
+		out.Question = "What was it? Say what you bought or pick a category."
+		return 200, out, nil
+	}
+	switch {
+	case f.For == "me":
+		a.SpentFor = "member"
+	case f.For == "family", f.For == "shared":
+		a.SpentFor = f.For
+	case strings.HasPrefix(f.For, "member:"):
+		id, _ := strconv.ParseInt(strings.TrimPrefix(f.For, "member:"), 10, 64)
+		a.SpentFor, a.SpentForMember = "member", &id
+	}
+	if f.ContextID != 0 {
+		a.ContextID = &f.ContextID
+	}
+	if _, err := capture.Apply(ctx, tx, c, a, s.now()); err != nil {
+		return 0, nil, err
+	}
+	cat := f.Category
+	if cat == "" {
+		cat = current
+	}
+	parts := []string{"Filed as " + categorize.Label(cat)}
+	for _, u := range f.Understood {
+		if u != categorize.Label(cat) {
+			parts = append(parts, u)
+		}
+	}
+	out.Filed, out.Done = true, strings.Join(parts, ", ")
+	return 200, out, nil
+}
+
+var (
+	notSureRe = regexp.MustCompile(`\b(?:don'?t know|do not know|not sure|no idea|maybe)\b`)
+	notOursRe = regexp.MustCompile(`\b(?:not ours|not mine|not my|isn'?t ours|isn'?t mine|nobody'?s|no one'?s)\b`)
+)
+
+var possessive = regexp.MustCompile(`(?i)^(?:it'?s |its |this is |that'?s )?(?:my )?([a-z]+)(?:'s|s)\b`)
+
+// replyToAccount: the member said something about an account card in their own words: whose it
+// is ("Dad's"), that it isn't theirs ("not ours"), or a name for it ("salary account").
+func (s *Server) replyToAccount(ctx context.Context, tx pgx.Tx, c capture.Caller, r *http.Request) (int, any, error) {
+	id, err := pathID(r)
+	if err != nil {
+		return 0, nil, err
+	}
+	var req struct {
+		Text string `json:"text"`
+	}
+	if err := decode(r, &req); err != nil {
+		return 0, nil, err
+	}
+	text := strings.TrimSpace(req.Text)
+	if text == "" || len(text) > 200 {
+		return 0, nil, bad("say whose account it is or what to call it (at most 200 characters)")
+	}
+	low := strings.ToLower(text)
+	now := s.now()
+	// Words never stop tracking an account on their own: "not ours" is asked back with the card's
+	// Not ours button (which has an Undo), and "don't know" leaves the card for later.
+	if notSureRe.MatchString(low) {
+		return 200, Reply{Done: "No problem. It stays on the list to check later"}, nil
+	}
+	if notOursRe.MatchString(low) {
+		a, err := household.GetAccount(ctx, tx, id)
+		if err != nil {
+			return 0, nil, err
+		}
+		return 200, Reply{Question: "Stop tracking " + a.Label + "? Tap Not ours to confirm. Its payments stay until you do."}, nil
+	}
+	members, err := householdMembers(ctx, tx, c.HouseholdID, c.MemberID)
+	if err != nil {
+		return 0, nil, err
+	}
+	yes := true
+	patch := household.AccountPatch{Verified: &yes}
+	done := "Saved"
+	if m := possessive.FindStringSubmatch(low); m != nil {
+		who, err := dictation.ResolveMember(ctx, tx, c.HouseholdID, m[1])
+		if err != nil {
+			return 0, nil, err
+		}
+		for _, x := range members {
+			if who != nil && x.ID == *who && x.ID != c.MemberID {
+				owner := x.ID
+				patch.LegalOwnerMemberID = &owner
+				done = "Marked as " + x.Name + "’s"
+			}
+		}
+	}
+	if patch.LegalOwnerMemberID == nil {
+		patch.Nickname = &text
+		done = "Named it “" + text + "”"
+	}
+	if err := household.UpdateAccount(ctx, tx, c.HouseholdID, c.MemberID, id, patch, now); err != nil {
+		return 0, nil, err
+	}
+	return 200, Reply{Filed: true, Done: done}, nil
 }
