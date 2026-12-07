@@ -10,6 +10,7 @@ import javax.inject.Inject
 @HiltAndroidApp
 class MoneyApp : Application(), Configuration.Provider {
     @Inject lateinit var workerFactory: HiltWorkerFactory
+    @Inject lateinit var locations: money.agent.app.location.LocationTracker
 
     override val workManagerConfiguration: Configuration
         get() = Configuration.Builder().setWorkerFactory(workerFactory).build()
@@ -17,5 +18,7 @@ class MoneyApp : Application(), Configuration.Provider {
     override fun onCreate() {
         super.onCreate()
         Channels.create(this)
+        // Free fixes other apps already asked for, while the process lives (KeepAliveService).
+        locations.startPassive()
     }
 }

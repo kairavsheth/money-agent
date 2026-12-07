@@ -31,6 +31,7 @@ import (
 	"github.com/kairavsheth/money-agent/backend/ledger"
 	"github.com/kairavsheth/money-agent/backend/oblig"
 	"github.com/kairavsheth/money-agent/backend/parsers"
+	"github.com/kairavsheth/money-agent/backend/places"
 	"github.com/kairavsheth/money-agent/backend/settle"
 	"github.com/kairavsheth/money-agent/backend/splitwise"
 	"github.com/kairavsheth/money-agent/backend/storage"
@@ -310,11 +311,19 @@ func (r *Runner) runOne(ctx context.Context, c *claimed) (any, error) {
 			return map[string]any{"bookings": bk}, err
 		}
 		var res contexts.RunResult
+		var placed, purged int
 		err = db.InTx(ctx, r.Sys, func(tx pgx.Tx) (err error) {
+			// Places first: trip detection reads the city of each payment.
+			if placed, err = places.Enrich(ctx, tx, *c.hh, r.now()); err != nil {
+				return
+			}
+			if purged, err = places.Purge(ctx, tx, *c.hh, r.now()); err != nil {
+				return
+			}
 			res, err = contexts.Run(ctx, tx, *c.hh, r.now())
 			return
 		})
-		return map[string]any{"bookings": bk, "contexts": res}, err
+		return map[string]any{"bookings": bk, "contexts": res, "placed": placed, "fixes_purged": purged}, err
 
 	case KindSWMatch:
 		var res splitwise.MatchResult

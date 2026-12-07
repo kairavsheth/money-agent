@@ -82,8 +82,29 @@ To add a template: write the pattern (named groups `amount`, `last4`, `ref`, `pa
 | `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` | The Setup tab's "Fix" button for battery optimisation |
 | `RECORD_AUDIO` | Dictation, asked the first time the "Say it" button is held |
 | `REQUEST_INSTALL_PACKAGES` | Installing its own updates (the user confirms each one) |
+| `ACCESS_FINE_LOCATION`, `ACCESS_COARSE_LOCATION` | Where a payment happened (place and city on each transaction, trip detection). Asked from Setup; nothing runs without it |
+| `ACCESS_BACKGROUND_LOCATION` | The same while the app is closed, which is when most alerts arrive ("Allow all the time", asked separately from Setup) |
 
 Backups and device transfer are disabled: the database key lives in this phone's Keystore.
+
+## Location (where a payment happened)
+
+`location/LocationTracker` keeps recent fixes on the phone (48 hours) without GPS: the passive
+provider (fixes other apps asked for, free), one network-provider fix (Wi-Fi and cell) when an alert
+arrives with no fix in the last 15 minutes, and `LocationWorker` about every 30 minutes (skipped when
+a fix from the last 20 minutes exists). The phone's geocoder names the area and city. Each captured
+alert carries the fix nearest its time (`location` on `POST /events`); the rest go to
+`POST /locations`, one per place visit. The backend clusters fixes into household places (rounded
+centre, area, city), drops raw fixes after 30 days, and places payments the phone never saw (an
+emailed alert) from the payer's fix within 20 minutes.
+
+## Where a transaction came from
+
+History rows and transaction cards show small source icons (SMS, app notification, email,
+statement, Splitwise, voice, location) from `sources` on `GET /timeline` and the card's `txn`.
+Tapping them opens a sheet from `GET /txn/{entry_id}/sources` or `GET /proposals/{id}/sources`: each
+fact (account, category, who spent, plan, place) with the icon of what gave it, then every source
+(what made it, what confirmed it, what added details) with its redacted text, and the ledger lines.
 
 ## Plans and dictation (P4)
 

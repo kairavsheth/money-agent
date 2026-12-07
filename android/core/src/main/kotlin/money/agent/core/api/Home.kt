@@ -86,4 +86,8 @@ data class TimelineRow(
     /** spend | income | transfer */
     val kind: String,
     val contexts: List<String> = emptyList(),
+    /** Kinds of source behind it ([SourceKind]), drawn as small icons. */
+    val sources: List<String> = emptyList(),
+    /** Where it happened, e.g. "Koregaon Park, Pune". */
+    val place: String? = null,
 )

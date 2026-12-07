@@ -219,6 +219,17 @@ class ApiClient(
         return call("GET", path, null, null, Timeline.serializer())
     }
 
+    /** Everything a posted transaction was read from (History rows carry the entry id). */
+    fun txnSources(entryId: Long): TxnSources = call("GET", "/txn/$entryId/sources", null, null, TxnSources.serializer())
+
+    /** The same for a proposal (a card), pending or posted. */
+    fun proposalSources(proposalId: Long): TxnSources =
+        call("GET", "/proposals/$proposalId/sources", null, null, TxnSources.serializer())
+
+    /** The phone's location fixes; the backend keeps places, and raw fixes only 30 days. */
+    fun postLocations(fixes: List<money.agent.core.LocationFix>): LocationsStored =
+        call("POST", "/locations", LocationBatch(fixes), LocationBatch.serializer(), LocationsStored.serializer())
+
     /**
      * Runs a card's "call" action: [method] [path] with [body], signed like any other request. Only
      * paths on this server are allowed. Returns the response body.

@@ -115,7 +115,7 @@ class P4Test {
             OffsetDateTime.parse("2026-12-02T13:05:11+05:30"), "c", contextId = 4,
         )!!.event
         assertEquals(4L, e.contextId)
-        assertTrue(ApiJson.encodeToString(money.agent.core.CaptureEvent.serializer(), e).endsWith(""","context_id":4}"""))
+        assertTrue(ApiJson.encodeToString(money.agent.core.CaptureEvent.serializer(), e).contains(""","context_id":4,"""))
         val edits = buildJsonObject { put("amount_paise", JsonPrimitive(15000)) }
         assertEquals("""{"reject":false,"edits":{"amount_paise":15000}}""", ApiJson.encodeToString(money.agent.core.api.DictationConfirm.serializer(), money.agent.core.api.DictationConfirm(edits = edits)))
     }

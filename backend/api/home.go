@@ -18,6 +18,7 @@ import (
 	"github.com/kairavsheth/money-agent/backend/dictation"
 	"github.com/kairavsheth/money-agent/backend/home"
 	"github.com/kairavsheth/money-agent/backend/settle"
+	"github.com/kairavsheth/money-agent/backend/sources"
 )
 
 func (s *Server) homeRoutes(mux *http.ServeMux) {
@@ -205,6 +206,20 @@ func (s *Server) timeline(ctx context.Context, tx pgx.Tx, c auth.Caller, r *http
 	rows, err := home.Timeline(ctx, tx, from, to, words, cid)
 	if err != nil {
 		return 0, nil, err
+	}
+	ids := make([]int64, len(rows))
+	for i, row := range rows {
+		ids[i] = row.EntryID
+	}
+	// The rows are the member's to see; their sources are read for the household.
+	badges, err := sources.ForEntries(ctx, s.Sys, c.HouseholdID, ids)
+	if err != nil {
+		return 0, nil, err
+	}
+	for i := range rows {
+		if b, ok := badges[rows[i].EntryID]; ok {
+			rows[i].Sources, rows[i].Place = b.Sources, b.Place
+		}
 	}
 	return 200, map[string]any{"items": rows, "from": from.Format("2006-01-02"), "next_before": from.Format("2006-01-02")}, nil
 }
