@@ -129,6 +129,31 @@ func ingestOne(ctx context.Context, q db.Q, c Caller, ev Event) (Result, error) 
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT DO NOTHING RETURNING id`,
 		c.HouseholdID, c.MemberID, ev.Source, sourceRef, ev.ReceivedAt, ev.Sender, text, hex.EncodeToString(sum[:])).Scan(&evID)
 	if errors.Is(err, pgx.ErrNoRows) {
+		if ev.Parsed != nil {
+			// The phone read again a message it sent unparsed (its rule engine knows it now): propose
+			// it from the event already here, unless the server read it meanwhile.
+			var prev int64
+			err := q.QueryRow(ctx, `SELECT e.id FROM raw_event e JOIN parse_attempt pa ON pa.raw_event_id = e.id
+				WHERE e.household_id = $1 AND e.source = $2 AND e.source_ref = $3 AND pa.state <> 'parsed'
+				FOR UPDATE OF pa`, c.HouseholdID, ev.Source, sourceRef).Scan(&prev)
+			if err == nil {
+				r, err := proposeParsed(ctx, q, c, ev, prev)
+				if err != nil {
+					return r, err
+				}
+				if _, err := q.Exec(ctx, `UPDATE parse_attempt SET state = 'parsed', last_error = NULL, updated_at = now()
+					WHERE raw_event_id = $1`, prev); err != nil {
+					return r, err
+				}
+				_, err = q.Exec(ctx, `UPDATE inbox_item SET status = 'resolved', resolved_at = now()
+					WHERE household_id = $1 AND dedupe_key = $2 AND status = 'open'`,
+					c.HouseholdID, fmt.Sprintf("model_ask:sms_parse:raw_event:%d", prev))
+				return r, err
+			}
+			if !errors.Is(err, pgx.ErrNoRows) {
+				return res, err
+			}
+		}
 		// The phone resent a batch: answer as before.
 		res.Status = "duplicate"
 		var pid *int64
@@ -160,12 +185,17 @@ func ingestOne(ctx context.Context, q db.Q, c Caller, ev Event) (Result, error) 
 		res.Status = "unparsed"
 		return res, nil
 	}
+	return proposeParsed(ctx, q, c, ev, evID)
+}
+
+// proposeParsed proposes the phone's parse of an event stored as evID.
+func proposeParsed(ctx context.Context, q db.Q, c Caller, ev Event, evID int64) (Result, error) {
 	src := Source{RawEventID: evID, Sender: ev.Sender, ReceivedAt: ev.ReceivedAt, PlaceID: ev.PlaceID,
 		DeviceID: &c.DeviceID, DocKind: docKind(*ev.Parsed), Channel: ev.Source}
 	if ev.ContextID != nil {
 		ok, err := contexts.ActiveForCapture(ctx, q, c.HouseholdID, *ev.ContextID)
 		if err != nil {
-			return res, err
+			return Result{ClientID: ev.ClientID}, err
 		}
 		if ok {
 			src.ContextID = ev.ContextID

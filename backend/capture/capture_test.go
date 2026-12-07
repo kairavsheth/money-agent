@@ -482,3 +482,31 @@ func TestKnownMerchantGuess(t *testing.T) {
 		t.Fatalf("unknown merchant: suggested %q", r.Suggested)
 	}
 }
+
+// A message sent unparsed and later read by the phone (same client id) becomes a proposal once;
+// a plain resend after that is a duplicate.
+func TestPhoneRereadsUnparsed(t *testing.T) {
+	e := setup(t)
+	ev := e.debit("late", 0, nil)
+	parsed := ev.Parsed
+	ev.Parsed = nil
+	if r := e.one(e.kairav, ev); r.Status != "unparsed" {
+		t.Fatalf("first: %+v", r)
+	}
+	ev.Parsed = parsed
+	r := e.one(e.kairav, ev)
+	if r.Status != "new" || r.ProposalID == nil {
+		t.Fatalf("reread: %+v", r)
+	}
+	var state string
+	e.sys(func(tx pgx.Tx) error {
+		return tx.QueryRow(e.ctx, `SELECT pa.state FROM parse_attempt pa JOIN txn_proposal p ON p.raw_event_id = pa.raw_event_id
+			WHERE p.id = $1`, *r.ProposalID).Scan(&state)
+	})
+	if state != "parsed" {
+		t.Fatalf("attempt state %q", state)
+	}
+	if r2 := e.one(e.kairav, ev); r2.Status != "duplicate" || r2.ProposalID == nil || *r2.ProposalID != *r.ProposalID {
+		t.Fatalf("resend: %+v", r2)
+	}
+}
