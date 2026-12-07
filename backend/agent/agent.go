@@ -324,13 +324,16 @@ func (a *Agent) Reply(ctx context.Context, hh, member, itemID int64, req ReplyRe
 	if err != nil {
 		return Answer{}, err
 	}
-	var card struct {
-		CardPayload
-		Thread []replyTurn `json:"thread"`
-	}
+	var card flagCard
 	_ = json.Unmarshal(payload, &card)
 	if status != "open" {
 		return Answer{Answer: "That card is already closed.", EntryIDs: []int64{}, Done: "Already done"}, nil
+	}
+	if card.Flag != nil && strings.TrimSpace(req.Text) == "" {
+		// A tap on a flag card is handled here, without a model; words go to the model below.
+		if ans, ok, err := a.answerFlag(ctx, hh, member, itemID, title, card, said); ok || err != nil {
+			return ans, err
+		}
 	}
 	if a.Models == nil {
 		s := a.session(hh, member, 0)

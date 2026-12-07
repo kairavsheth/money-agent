@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/kairavsheth/money-agent/backend/db"
+	"github.com/kairavsheth/money-agent/backend/oblig"
 	"github.com/kairavsheth/money-agent/backend/router"
 )
 
@@ -221,6 +222,7 @@ func (a *Agent) Undo(ctx context.Context, hh, member, actionID int64) (Action, e
 		var u struct {
 			Dismiss *int64 `json:"dismiss_inbox"`
 			Forget  *int64 `json:"forget_note"`
+			Cancel  *int64 `json:"cancel_obligation"`
 			Untag   *struct {
 				ContextID int64   `json:"context_id"`
 				EntryIDs  []int64 `json:"entry_ids"`
@@ -238,6 +240,10 @@ func (a *Agent) Undo(ctx context.Context, hh, member, actionID int64) (Action, e
 		case u.Dismiss != nil:
 			if _, err := tx.Exec(ctx, `UPDATE inbox_item SET status = 'dismissed', resolved_at = now()
 				WHERE id = $1 AND household_id = $2 AND status = 'open'`, *u.Dismiss, hh); err != nil {
+				return err
+			}
+		case u.Cancel != nil:
+			if err := oblig.Cancel(ctx, tx, hh, *u.Cancel); err != nil {
 				return err
 			}
 		case u.Forget != nil:

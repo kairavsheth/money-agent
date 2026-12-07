@@ -440,3 +440,46 @@ func TestReimbursementWeeklyFollowUp(t *testing.T) {
 		t.Fatalf("%+v", os)
 	}
 }
+
+// A failure notice that doesn't say money left opens a refund only when the debit is already in.
+func TestFailureNoticeMatchedToEarlierDebit(t *testing.T) {
+	e := setup(t)
+	paid := at(2026, 11, 2)
+	debit := func(id, ref string, when time.Time) {
+		e.t.Helper()
+		e.must(db.InTx(e.ctx, e.d.Sys, func(tx pgx.Tx) error {
+			_, err := capture.Ingest(e.ctx, tx, capture.Caller{HouseholdID: e.hh, MemberID: e.kairav, DeviceID: e.kDev},
+				[]capture.Event{{ClientID: id, Source: "sms", Sender: "VM-SYNBNK", ReceivedAt: when,
+					TextRedacted: "Rs 640.00 debited from a/c XX2210 to METRO RAIL. UPI Ref " + ref,
+					Parsed: &capture.Parsed{AmountPaise: 64000, Direction: "debit", AccountLast4: "2210", AccountKind: "bank",
+						Reference: ref, Counterparty: "METRO RAIL", OccurredAt: &when}}})
+			return err
+		}))
+	}
+	// No debit: the failure alone opens nothing.
+	e.sms("UPI transaction of Rs 640.00 to METRO RAIL failed. UPI Ref 600000000001", paid)
+	if n := len(e.obligations(oblig.Refund)); n != 0 {
+		t.Fatalf("%d refunds without a debit", n)
+	}
+	// The debit came first (same reference): the failure means it is owed back.
+	debit("d-2", "600000000002", paid)
+	e.sms("UPI transaction of Rs 640.00 to METRO RAIL failed. UPI Ref 600000000002", paid.Add(2*time.Minute))
+	os := e.obligations(oblig.Refund)
+	if len(os) != 1 || *os[0].expected != 64000 {
+		t.Fatalf("%+v", os)
+	}
+	if n := e.count(`SELECT count(*) FROM proposal_evidence WHERE kind = 'refund_notice'`); n != 1 {
+		t.Fatal("failure notice not filed on the debit")
+	}
+	cards := e.inbox("agent_question")
+	if len(cards) != 1 || !strings.Contains(cards[0]["_title"].(string), "failed, but ₹640 left") ||
+		cards[0]["flag"].(map[string]any)["kind"] != oblig.KindRefundWatch {
+		t.Fatalf("%+v", cards)
+	}
+	// Wrong PIN never took money, whatever was debited before.
+	debit("d-3", "600000000003", paid.Add(time.Hour))
+	e.sms("UPI transaction of Rs 640.00 to METRO RAIL failed due to incorrect PIN. UPI Ref 600000000003", paid.Add(time.Hour+time.Minute))
+	if n := len(e.obligations(oblig.Refund)); n != 1 {
+		t.Fatalf("%d refunds after a wrong PIN", n)
+	}
+}
