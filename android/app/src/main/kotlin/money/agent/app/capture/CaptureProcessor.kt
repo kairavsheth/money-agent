@@ -95,6 +95,26 @@ class CaptureProcessor @Inject constructor(
         return rowId
     }
 
+    /**
+     * Reads again the SMS the backend received unparsed (before the rule engine, or before a rule
+     * fitted) and queues the ones that now parse; the backend proposes them from the event it
+     * already has. Old ones are never nudged. Returns how many now parse.
+     */
+    suspend fun rereadUnparsed(limit: Int = 500): Int {
+        var n = 0
+        for (row in captures.unparsedSms(limit)) {
+            val at = OffsetDateTime.ofInstant(Instant.ofEpochMilli(row.receivedAtMillis), ZoneId.systemDefault())
+            val parsed = runCatching { policy.reread(row.sender, row.rawText, at) }.getOrNull()
+            if (parsed == null) {
+                captures.stillUnparsed(row.id)
+                continue
+            }
+            captures.reparsed(row.id, ApiJson.encodeToString(ParsedTxn.serializer(), parsed))
+            n++
+        }
+        return n
+    }
+
     private suspend fun finish(rowId: Long) {
         val synced = withTimeoutOrNull(SYNC_BUDGET_MS) { engine.sync() } == SyncEngine.Outcome.DONE
         val row = captures.byId(rowId) ?: return

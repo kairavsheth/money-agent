@@ -157,6 +157,9 @@ func TestWorkersAIJSON(t *testing.T) {
 		{name: "500", status: 500, resp: `oops`, wantStatus: 500, wantMsg: "Internal Server Error"},
 		{name: "success false", status: 200, resp: `{"success":false,"errors":[{"message":"JSON Mode couldn't be met"}],"result":null}`, wantStatus: 200, wantMsg: "JSON Mode"},
 		{name: "invalid json", status: 200, resp: `{"success":true,"result":{"response":"not json at all"}}`, wantStatus: 200, wantMsg: "not a valid JSON"},
+		{name: "object inside prose", status: 200, resp: `{"success":true,"result":{"choices":[{"message":{"content":"Here it is: {\"a\": \"x\"} done"}}],"usage":{"prompt_tokens":1,"completion_tokens":2}}}`, wantOut: wantOut, wantIn: 1, wantOutTok: 2},
+		{name: "close tag only", status: 200, resp: `{"success":true,"result":{"choices":[{"message":{"content":"hmm {\"b\":1}</think>\n{\"a\":\"x\"}"}}],"usage":{"prompt_tokens":1,"completion_tokens":2}}}`, wantOut: wantOut, wantIn: 1, wantOutTok: 2},
+		{name: "cut off while thinking", status: 200, resp: `{"success":true,"result":{"choices":[{"message":{"content":"<think>maybe {\"b\":1} or"}}],"usage":{"prompt_tokens":1,"completion_tokens":2}}}`, wantStatus: 200, wantMsg: "not a valid JSON"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -168,7 +171,7 @@ func TestWorkersAIJSON(t *testing.T) {
 					t.Errorf("auth %q", r.Header.Get("Authorization"))
 				}
 				msgs := m["messages"].([]any)
-				if len(msgs) != 2 || msgs[0].(map[string]any)["role"] != "system" || msgs[1].(map[string]any)["content"] != "hello" {
+				if len(msgs) != 2 || msgs[0].(map[string]any)["role"] != "system" || msgs[1].(map[string]any)["content"] != "hello\n/no_think" {
 					t.Errorf("messages %v", msgs)
 				}
 				rf := m["response_format"].(map[string]any)
@@ -248,4 +251,24 @@ func TestWorkersAIASR(t *testing.T) {
 	}
 	_, err = w.Call(context.Background(), Request{Model: Model{Endpoint: "m"}, Kind: KindASR})
 	asProviderErr(t, err)
+}
+
+// A reasoning model gets room to think even when the task's budget is small.
+func TestWorkersAIReasoningBudget(t *testing.T) {
+	for _, tc := range []struct {
+		caps []string
+		want float64
+	}{{[]string{CapJSONSchema, CapReasoning}, 2048}, {[]string{CapJSONSchema}, 400}} {
+		srv := serve(t, 200, `{"success":true,"result":{"response":{"a":"x"}}}`, func(r *http.Request, m map[string]any) {
+			if m["max_tokens"] != tc.want {
+				t.Errorf("caps %v: max_tokens %v, want %v", tc.caps, m["max_tokens"], tc.want)
+			}
+		})
+		w := &WorkersAI{AccountID: "acc1", Token: "tok", BaseURL: srv.URL}
+		if _, err := w.Call(context.Background(), Request{Model: Model{Endpoint: "@cf/x/y", Capabilities: tc.caps}, Kind: KindJSON,
+			Input: "hello", MaxTokens: 400, Schema: json.RawMessage(testSchema)}); err != nil {
+			t.Fatal(err)
+		}
+		srv.Close()
+	}
 }

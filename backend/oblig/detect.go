@@ -36,7 +36,7 @@ var (
 	// A failed payment owes a refund only when money left the account (or a refund is promised): a
 	// card declined at the counter moved nothing.
 	moneyLeftRe = regexp.MustCompile(`(?i)\b(?:debited|deducted|will\s+be\s+(?:refunded|reversed|credited)|be\s+(?:refunded|reversed))\b`)
-	initiatedRe = regexp.MustCompile(`(?i)\b(?:refund|reversal)\b.{0,80}?\b(?:initiated|processed|raised|issued)\b|\bwill\s+be\s+(?:refunded|reversed|credited\s+back)\b|\binitiated\s+(?:a|the|your)?\s*(?:refund|reversal)\b`)
+	initiatedRe = regexp.MustCompile(`(?i)\b(?:refund|reversal)\b.{0,80}?\b(?:initiated|processed|raised|issued)\b|\bwill\s+be\s+(?:refunded|reversed|credited\s+back)\b|\binitiated\s+(?:a|the|your)?\s*(?:[a-z]+\s+)?(?:refund|reversal)\b`)
 
 	amountRe = regexp.MustCompile(`(?i)(?:rs\.?|inr|₹)\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)`)
 	refRe    = regexp.MustCompile(`(?i)\b(?:ref(?:erence)?|utr|rrn|txn|transaction)\s*(?:no\.?|number|id|#)?\s*[:.#-]?\s*([A-Za-z0-9]*[0-9][A-Za-z0-9]{5,})`)
@@ -58,6 +58,7 @@ var partyStop = map[string]bool{
 	"working": true, "days": true, "max": true, "maximum": true, "frequency": true, "auto": true, "pay": true,
 	"standing": true, "instruction": true, "registered": true, "debited": true, "credited": true, "monthly": true,
 	"yearly": true, "please": true, "contact": true, "info": true, "not": true, "be": true, "can": true, "starting": true, "start": true, "plan": true,
+	"booking": true, "id": true, "source": true,
 }
 
 // Detect reads a redacted bank SMS or notification for a failed payment owed back, a refund

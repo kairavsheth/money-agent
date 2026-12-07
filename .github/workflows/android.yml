@@ -62,7 +62,7 @@ jobs:
           echo "keystore: $(stat -c %s "$RUNNER_TEMP/release.jks") bytes"
           echo "ANDROID_KEYSTORE_FILE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
       - name: core tests
-        run: ./gradlew --no-daemon :core:test
+        run: ./gradlew --no-daemon :smsengine:test :core:test
       - name: app unit tests and lint
         run: ./gradlew --no-daemon :app:testDebugUnitTest :app:lintDebug
       - name: assemble

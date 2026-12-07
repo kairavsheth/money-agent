@@ -1,6 +1,7 @@
 // The app module needs the Android SDK, which only CI and developer machines have. Without it
 // (`sdk.dir` in local.properties or ANDROID_HOME) only :core is built, so the pure logic and its
-// tests still run anywhere with a JDK.
+// tests still run anywhere with a JDK. :smsengine (plain Java) is the SMS rule engine from
+// kairavsheth/txnTracker; :core wraps it.
 pluginManagement {
     repositories {
         google()
@@ -19,6 +20,7 @@ dependencyResolutionManagement {
 
 rootProject.name = "money-agent-android"
 
+include(":smsengine")
 include(":core")
 
 val localProps = java.util.Properties().apply {

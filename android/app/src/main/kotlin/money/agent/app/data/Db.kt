@@ -115,6 +115,18 @@ interface CaptureDao {
     @Query("UPDATE capture SET attempts = attempts + 1, lastError = :error WHERE id IN (:ids)")
     suspend fun markAttempt(ids: List<Long>, error: String)
 
+    /** SMS the backend got without a parse (newest first), for a second reading on the phone. */
+    @Query("SELECT * FROM capture WHERE source = 'sms' AND parsedJson IS NULL AND resultStatus = 'unparsed' ORDER BY id DESC LIMIT :limit")
+    suspend fun unparsedSms(limit: Int): List<CaptureRow>
+
+    /** A second reading: queued to be sent again (the backend proposes it from the same event). */
+    @Query("UPDATE capture SET parsedJson = :parsedJson, state = 'pending', attempts = 0, lastError = NULL, resultStatus = NULL, nudgeShown = 1 WHERE id = :id")
+    suspend fun reparsed(id: Long, parsedJson: String)
+
+    /** Checked once: still nothing to read in it. */
+    @Query("UPDATE capture SET resultStatus = 'unparsed_checked' WHERE id = :id")
+    suspend fun stillUnparsed(id: Long)
+
     @Query("UPDATE capture SET nudgeShown = 1 WHERE id = :id")
     suspend fun markNudged(id: Long)
 

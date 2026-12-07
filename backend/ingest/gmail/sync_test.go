@@ -327,3 +327,29 @@ func TestExpiredGrantAndRelink(t *testing.T) {
 }
 
 func ptr[T any](v T) *T { return &v }
+
+// A mailbox that can't be read says why (the app shows it) until a read goes through.
+func TestSyncErrorIsShown(t *testing.T) {
+	g := gmailtest.New(t, "Kairav@Gmail.example")
+	w := setup(t, g)
+	ctx := context.Background()
+	mb := w.signIn(w.me, gmail.LinkRequest{Label: "Personal"})
+	g.Add("m1", mail("Streaming <billing@stream.example>", "kairav@gmail.example", "Thanks for staying with us", "m1", "Renews for Rs 199."))
+	w.llm.err = errors.New("router: unknown task \"email_triage\"")
+	if _, err := w.sync.Sync(ctx, mb.ID, far()); err == nil {
+		t.Fatal("expected an error")
+	}
+	got, err := w.link.Get(ctx, w.hh, mb.ID)
+	w.must(err)
+	if got.Status != "active" || !strings.Contains(got.Reason, "email_triage") || got.LastSyncedAt != nil {
+		t.Fatalf("after a failed read: %+v", got)
+	}
+	w.llm.err = nil
+	_, err = w.sync.Sync(ctx, mb.ID, far())
+	w.must(err)
+	got, err = w.link.Get(ctx, w.hh, mb.ID)
+	w.must(err)
+	if got.Reason != "" || got.LastSyncedAt == nil {
+		t.Fatalf("after a good read: %+v", got)
+	}
+}

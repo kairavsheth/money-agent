@@ -210,7 +210,7 @@ func TestFallbackRejectsAmountNotInText(t *testing.T) {
 	if n := e.count(`SELECT count(*) FROM txn_proposal`); n != 0 {
 		t.Fatalf("proposals: %d", n)
 	}
-	if n := e.count(`SELECT count(*) FROM parser_template`); n != 0 {
+	if n := e.count(`SELECT count(*) FROM parser_template WHERE origin = 'llm'`); n != 0 {
 		t.Fatalf("templates: %d", n)
 	}
 }
@@ -354,5 +354,42 @@ func TestTemplateRetiredAfterTwoRejections(t *testing.T) {
 	e.answer(e.proposalOf(c), capture.Answer{Action: "change", Category: "Expenses:Food:Dining"})
 	if s, _ := status(); s != "retired" {
 		t.Fatalf("status %s", s)
+	}
+}
+
+// Wordings the app missed are read by the seed templates without a model; notices about money the
+// bank reports separately are set aside; a "couldn't read" card left from an earlier try closes.
+func TestFallbackSeedsAndNotices(t *testing.T) {
+	e := setup(t)
+	card := e.unparsed("JX-HDFCBK-S", "Txn Rs.116.82\nOn HDFC Bank Card 4250\nAt *bdpg@hdfcbank")
+	e.unparsed("VM-HDFCBK-S", "PAYMENT ALERT!\nINR 5000.00 deducted from HDFC Bank A/C No 9270 towards NJ INDIA INVEST PVT LTD UMRN: HDFCXX5088")
+	sip := e.unparsed("AX-NJGRUP-S", "Dear Client, Your 1 SIP transaction(s) of Rs. 5000 has been processed on 25.11.26. Pls refer email for details. NJ")
+	e.must(db.InTx(e.ctx, e.d.Sys, func(tx pgx.Tx) error {
+		_, err := tx.Exec(e.ctx, `INSERT INTO inbox_item (household_id, kind, dedupe_key, title) VALUES ($1, 'model_ask', $2, 'x')`,
+			e.hh, fmt.Sprintf("model_ask:sms_parse:raw_event:%d", card))
+		return err
+	}))
+	st := e.fallback(nil)
+	if st.Templates != 2 || st.NotTxn != 1 || st.Waiting != 0 {
+		t.Fatalf("stats %+v", st)
+	}
+	if n := e.count(`SELECT count(*) FROM txn_proposal WHERE raw_event_id = $1 AND amount_paise = 11682 AND account_last4 = '4250'`, card); n != 1 {
+		t.Fatal("card payment not proposed")
+	}
+	if n := e.count(`SELECT count(*) FROM parse_attempt WHERE raw_event_id = $1 AND state = 'not_txn'`, sip); n != 1 {
+		t.Fatal("SIP notice not set aside")
+	}
+	// The fund house's confirmation is filed as evidence on the bank's mandate debit.
+	if n := e.count(`SELECT count(*) FROM proposal_evidence v JOIN txn_proposal p ON p.id = v.proposal_id
+		WHERE v.raw_event_id = $1 AND v.kind = 'investment_confirmation' AND p.amount_paise = 500000`, sip); n != 1 {
+		t.Fatal("SIP notice not linked to the debit")
+	}
+	if n := e.count(`SELECT count(*) FROM inbox_item WHERE kind = 'model_ask' AND status = 'open'`); n != 0 {
+		t.Fatal("old card still open")
+	}
+	// Seeding twice stores nothing new; phones are served the seeds.
+	e.fallback(nil)
+	if n := e.count(`SELECT count(*) FROM parser_template WHERE origin = 'human' AND status = 'active'`); n != len(parsers.Seeds) {
+		t.Fatalf("seed templates: %d", n)
 	}
 }
