@@ -15,7 +15,8 @@ class CardTxnTest {
         "for":"me","question":"Who was it for?","category_options":[{"key":"Expenses:Food:Delivery","label":"Food · Delivery"}],
         "for_options":[{"key":"me","label":"Just me"},{"key":"family","label":"Household"},{"key":"member:6","label":"For Mom"}],
         "contexts":[{"key":"4","label":"Goa trip"}],"editable":true}},
-        {"id":"i:3","kind":"registry_prompt","tag":"New card","title":"Is it yours?","actions":[{"label":"Rename or edit","type":"edit_account","account_id":12}]}]}"""
+        {"id":"i:3","kind":"registry_prompt","tag":"New card","title":"Is it yours?","actions":[{"label":"Rename or edit","type":"edit_account","account_id":12}],
+        "reply":{"method":"POST","path":"/accounts/12/reply","placeholder":"Dad's?"}}]}"""
 
     @Test
     fun decodesAndAnswers() {
@@ -23,6 +24,9 @@ class CardTxnTest {
         val t = home.cards[0].txn!!
         assertEquals("HDFC card ··4250", t.account)
         assertEquals(12L, home.cards[1].accountId)
+        assertEquals("/accounts/12/reply", home.cards[1].reply?.path)
+        assertEquals(true, ApiJson.decodeFromString(money.agent.core.api.CardReply.serializer(), """{"answer":"₹4,200 on food"}""").finished)
+        assertEquals(false, ApiJson.decodeFromString(money.agent.core.api.CardReply.serializer(), """{"filed":false,"question":"What was it?"}""").finished)
 
         // Keeping the guess confirms it, with who it was for.
         val a = t.answer(null, "family", null)

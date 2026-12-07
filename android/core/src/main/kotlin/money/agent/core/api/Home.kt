@@ -34,6 +34,8 @@ data class HomeCard(
     val actions: List<CardAction> = emptyList(),
     /** Set on a transaction card: the payment, and the choices that fit it. */
     val txn: CardTxn? = null,
+    /** The card also takes an answer in words: {"text": "..."} goes to [CardReplyTarget.path]. */
+    val reply: CardReplyTarget? = null,
 ) {
     /** The registry account an account card is about (from its edit action). */
     val accountId: Long? get() = actions.firstOrNull { it.type == CardAction.EDIT_ACCOUNT && (it.accountId ?: 0) > 0 }?.accountId
@@ -93,13 +95,20 @@ data class CardTxn(
     }
 }
 
-/** What the server made of a reply in words. */
+@Serializable
+data class CardReplyTarget(val method: String = "POST", val path: String, val placeholder: String? = null)
+
+/** What the server made of a reply in words: done or answer is shown; question is asked on the card. */
 @Serializable
 data class CardReply(
     val filed: Boolean = false,
     val done: String? = null,
     val question: String? = null,
-)
+    val answer: String? = null,
+) {
+    /** The card has nothing more to ask. */
+    val finished: Boolean get() = filed || done != null || (answer != null && question == null)
+}
 
 @Serializable
 data class ReplyText(val text: String)

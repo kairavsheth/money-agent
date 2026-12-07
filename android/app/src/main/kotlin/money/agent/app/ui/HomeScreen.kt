@@ -245,7 +245,7 @@ fun HomeScreen(vm: MainViewModel, openPage: (Page) -> Unit, openTxn: (entryId: L
                                     onOpenTxn = { openTxn(null, t.proposalId) },
                                 )
                             } else {
-                                HomeCardView(c, ui.running, onAccountReply = { id, text -> vm.replyToAccount(c, id, text) }) { a -> act(c, a) }
+                                HomeCardView(c, ui.running, questions[c.id], onReply = { text -> vm.replyTo(c, text) }) { a -> act(c, a) }
                             }
                         }
                         if (ui.home != null && cards.isEmpty()) item { CaughtUp() }
@@ -353,7 +353,7 @@ private fun GlanceRow(list: List<Glance>, onOpen: (Glance) -> Unit) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun HomeCardView(c: HomeCard, running: String?, onAccountReply: (Long, String) -> Unit, onAction: (CardAction) -> Unit) {
+private fun HomeCardView(c: HomeCard, running: String?, question: String?, onReply: (String) -> Unit, onAction: (CardAction) -> Unit) {
     Card(shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = Color.White), modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -383,7 +383,8 @@ private fun HomeCardView(c: HomeCard, running: String?, onAccountReply: (Long, S
                     }
                 }
             }
-            if (c.kind == "registry_prompt") AccountReply(c, enabled = running == null, onReply = onAccountReply)
+            question?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = HomeColors.Accent) }
+            c.reply?.let { r -> ReplyBox(hint = r.placeholder ?: "Or answer in your own words", enabled = running == null, onSend = onReply) }
         }
     }
 }

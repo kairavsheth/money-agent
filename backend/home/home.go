@@ -65,8 +65,18 @@ type Card struct {
 	At      time.Time `json:"at"`
 	Actions []Action  `json:"actions"`
 	// Txn is set on a transaction card: what the phone shows and lets the member edit in place.
-	Txn  *Txn `json:"txn,omitempty"`
-	rank int
+	Txn *Txn `json:"txn,omitempty"`
+	// Reply: the card also takes an answer in the member's own words (typed or spoken). The phone
+	// sends {"text": "..."} to Method Path and shows the response's done, answer or question.
+	Reply *Reply `json:"reply,omitempty"`
+	rank  int
+}
+
+// Reply is where a card's free-text answer goes.
+type Reply struct {
+	Method      string `json:"method"`
+	Path        string `json:"path"`
+	Placeholder string `json:"placeholder,omitempty"`
 }
 
 type Glance struct {
@@ -119,6 +129,10 @@ func CardsFor(props []capture.Proposal, items []InboxItem, env Env) []Card {
 		if c, ok := proposalCard(p, env.Members, env.Me); ok {
 			t := TxnFor(p, env)
 			c.Txn = &t
+			if t.Editable {
+				c.Reply = &Reply{Method: "POST", Path: fmt.Sprintf("/proposals/%d/reply", p.ID),
+					Placeholder: "Or say it: “groceries, split with Rohan”"}
+			}
 			out = append(out, c)
 		}
 	}

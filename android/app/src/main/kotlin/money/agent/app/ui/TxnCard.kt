@@ -53,7 +53,6 @@ import androidx.core.content.ContextCompat
 import money.agent.app.dictation.OnDeviceSpeech
 import money.agent.core.api.Answer
 import money.agent.core.api.CardTxn
-import money.agent.core.api.HomeCard
 
 /**
  * A payment as a question with one-tap answers, the way a chat asks: the category is already
@@ -293,12 +292,5 @@ fun ReplyBox(hint: String, enabled: Boolean, onSend: (String) -> Unit) {
 fun shortCategory(name: String): String {
     val parts = name.split(':').let { if (it.size > 1 && (it[0] == "Expenses" || it[0] == "Income")) it.drop(1) else it }
     return parts.takeLast(2).joinToString(" · ") { it.replace("-", " / ") }
-}
-
-/** The account card's own answer box: "Dad's", "salary account", "not ours". */
-@Composable
-fun AccountReply(card: HomeCard, enabled: Boolean, onReply: (Long, String) -> Unit) {
-    val id = card.accountId ?: return
-    ReplyBox(hint = "Or say it: “Dad’s”, “salary account”, “not ours”", enabled = enabled) { onReply(id, it) }
 }
 

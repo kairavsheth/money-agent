@@ -226,6 +226,7 @@ func accountCard(c Card, it InboxItem, p map[string]any, env Env) Card {
 		c.Actions = append(c.Actions, Action{Label: m.Name + "’s", Type: Call, Method: "PATCH", Path: path,
 			Body: map[string]any{"verified": true, "legal_owner_member_id": m.ID}, Done: "Marked as " + m.Name + "’s", Clears: true})
 	}
+	c.Reply = &Reply{Method: "POST", Path: path + "/reply", Placeholder: "Or say it: “Dad’s”, “salary account”, “not ours”"}
 	c.Actions = append(c.Actions,
 		Action{Label: "Rename or edit", Type: EditAccount, AccountID: id},
 		Action{Label: "Not ours", Type: Call, Method: "DELETE", Path: path, Done: "Its payments will be ignored", Clears: true})

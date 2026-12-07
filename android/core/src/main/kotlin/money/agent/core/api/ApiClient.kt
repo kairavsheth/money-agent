@@ -210,6 +210,10 @@ class ApiClient(
     fun replyToAccount(id: Long, text: String): CardReply =
         call("POST", "/accounts/$id/reply", ReplyText(text), ReplyText.serializer(), CardReply.serializer())
 
+    /** A reply in words to any card that takes one ([HomeCard.reply]). */
+    fun replyTo(target: CardReplyTarget, text: String): CardReply =
+        ApiJson.decodeFromString(CardReply.serializer(), send(target.method, target.path, ApiJson.encodeToJsonElement(ReplyText.serializer(), ReplyText(text))))
+
     fun accounts(): RegistryAccounts = call("GET", "/accounts", null, null, RegistryAccounts.serializer())
 
     fun createAccount(a: NewAccount): RegistryAccount = call("POST", "/accounts", a, NewAccount.serializer(), RegistryAccount.serializer())

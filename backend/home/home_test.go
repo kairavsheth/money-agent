@@ -100,6 +100,9 @@ func TestTxnCard(t *testing.T) {
 	if len(tx.ForOptions) != 4 || tx.ForOptions[3].Key != "member:6" || tx.ForOptions[3].Label != "For Mom" {
 		t.Fatalf("for: %+v", tx.ForOptions)
 	}
+	if cards[0].Reply == nil || cards[0].Reply.Path != "/proposals/2/reply" {
+		t.Fatalf("reply: %+v", cards[0].Reply)
+	}
 	if len(tx.Contexts) != 1 || cards[0].Body != "HDFC card ··4250 · Looks like Food · Delivery" {
 		t.Fatalf("card: %+v", cards[0])
 	}
@@ -112,7 +115,7 @@ func TestAccountCard(t *testing.T) {
 		Payload: []byte(`{"registry_id":12,"sender":"JD-HDFCBK-S","last4":"1492","kind":"bank","ledger_account":"Assets:Bank:HDFC-1492","auto_registered":true}`)}}
 	c := CardsFor(nil, items, env)[0]
 	if c.Title != "Is the HDFC account ··1492 yours?" || c.Actions[0].Method != "PATCH" || c.Actions[0].Path != "/accounts/12" ||
-		c.Actions[1].Label != "Dad’s" || c.Actions[2].Type != EditAccount || c.Actions[2].AccountID != 12 || c.Actions[3].Method != "DELETE" {
+		c.Actions[1].Label != "Dad’s" || c.Actions[2].Type != EditAccount || c.Actions[2].AccountID != 12 || c.Actions[3].Method != "DELETE" || c.Reply == nil || c.Reply.Path != "/accounts/12/reply" {
 		t.Fatalf("account card: %+v", c)
 	}
 }

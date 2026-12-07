@@ -719,17 +719,28 @@ class MainViewModel @Inject constructor(
         }
     }
 
-    /** The member said something about an account card: "Dad's", a name for it, or "not ours". */
-    fun replyToAccount(card: HomeCard, accountId: Long, text: String) {
+    /** The member answered a card that takes words ([HomeCard.reply]): an account, an agent question. */
+    fun replyTo(card: HomeCard, text: String) {
+        val target = card.reply ?: return
         _home.value = _home.value.copy(running = "${card.id}/reply")
         viewModelScope.launch {
             val res = withContext(Dispatchers.IO) {
                 val api = engine.api() ?: return@withContext Result.failure(IOException("Register this phone first"))
-                runCatching { api.replyToAccount(accountId, text) }
+                runCatching { api.replyTo(target, text) }
             }
             _home.value = _home.value.copy(running = null)
             res.fold(
-                onSuccess = { r -> hide(card.id); toast.value = r.done ?: "Saved"; refreshHome(); refreshAccounts() },
+                onSuccess = { r ->
+                    if (r.finished) {
+                        hide(card.id)
+                        cardQuestions.value = cardQuestions.value - card.id
+                        toast.value = r.done ?: r.answer ?: "Done"
+                        refreshHome()
+                        if (card.kind == "registry_prompt") refreshAccounts()
+                    } else {
+                        cardQuestions.value = cardQuestions.value + (card.id to (r.question ?: r.answer ?: "Say a bit more"))
+                    }
+                },
                 onFailure = { e -> toast.value = (e as? ApiException)?.let(::friendly) ?: "Couldn't reach the server; try again" },
             )
         }
