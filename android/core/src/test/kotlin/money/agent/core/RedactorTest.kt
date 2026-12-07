@@ -15,6 +15,8 @@ class RedactorTest {
         "Available balance: INR 1,00,000.00" to "[BALANCE]",
         "acct **1234 credited" to "acct XX1234 credited",
         "Amount 1234.50 at shop" to "Amount 1234.50 at shop",
+        "Bill due on 12-12-2026 for CA 1234-5678-9012" to "Bill due on 12-12-2026 for CA XX9012",
+        "Pay by 2026-01-05" to "Pay by 2026-01-05",
     )
 
     private val phone = mapOf(

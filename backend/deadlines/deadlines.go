@@ -35,7 +35,7 @@ var (
 var Stages = []int{30, 7, 1}
 
 var kinds = map[string]bool{"insurance_renewal": true, "insurance_premium": true, "fd_maturity": true, "sip": true,
-	"property_tax": true, "vehicle_insurance": true, "puc": true, "other": true}
+	"property_tax": true, "vehicle_insurance": true, "puc": true, "fee": true, "other": true}
 
 var recurrenceMonths = map[string]int{"none": 0, "monthly": 1, "quarterly": 3, "half_yearly": 6, "yearly": 12}
 
@@ -51,6 +51,7 @@ type Deadline struct {
 	Notes               string `json:"notes"`
 	Status              string `json:"status"`
 	CreatedBy           int64  `json:"created_by_member_id"`
+	Source              string `json:"source"` // manual | found (H1: read from an email or SMS)
 }
 
 // Input creates or changes a deadline.
@@ -94,7 +95,7 @@ func apply(d *Deadline, in Input) {
 
 func check(ctx context.Context, q db.Q, hh int64, d Deadline) error {
 	if !kinds[d.Kind] {
-		return fmt.Errorf("%w: kind must be insurance_renewal, insurance_premium, fd_maturity, sip, property_tax, vehicle_insurance, puc or other", ErrInvalid)
+		return fmt.Errorf("%w: kind must be insurance_renewal, insurance_premium, fd_maturity, sip, property_tax, vehicle_insurance, puc, fee or other", ErrInvalid)
 	}
 	if d.Title == "" || len(d.Title) > 120 {
 		return fmt.Errorf("%w: title is required (at most 120 characters)", ErrInvalid)
@@ -132,11 +133,11 @@ func rlsErr(err error) error {
 	return err
 }
 
-const cols = `id, kind, title, responsible_member_id, to_char(due_on, 'YYYY-MM-DD'), recurrence, amount_paise, notes, status, created_by_member_id`
+const cols = `id, kind, title, responsible_member_id, to_char(due_on, 'YYYY-MM-DD'), recurrence, amount_paise, notes, status, created_by_member_id, source`
 
 func scan(r pgx.Row) (Deadline, error) {
 	var d Deadline
-	err := r.Scan(&d.ID, &d.Kind, &d.Title, &d.ResponsibleMemberID, &d.DueOn, &d.Recurrence, &d.AmountPaise, &d.Notes, &d.Status, &d.CreatedBy)
+	err := r.Scan(&d.ID, &d.Kind, &d.Title, &d.ResponsibleMemberID, &d.DueOn, &d.Recurrence, &d.AmountPaise, &d.Notes, &d.Status, &d.CreatedBy, &d.Source)
 	return d, err
 }
 

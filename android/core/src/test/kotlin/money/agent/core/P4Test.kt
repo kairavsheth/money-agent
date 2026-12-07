@@ -17,6 +17,8 @@ import money.agent.core.api.Transport
 import java.time.OffsetDateTime
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class P4Test {
@@ -118,5 +120,18 @@ class P4Test {
         assertTrue(ApiJson.encodeToString(money.agent.core.CaptureEvent.serializer(), e).contains(""","context_id":4,"""))
         val edits = buildJsonObject { put("amount_paise", JsonPrimitive(15000)) }
         assertEquals("""{"reject":false,"edits":{"amount_paise":15000}}""", ApiJson.encodeToString(money.agent.core.api.DictationConfirm.serializer(), money.agent.core.api.DictationConfirm(edits = edits)))
+    }
+
+    @Test fun billAndDeadlineNoticesGoUpUnparsed() {
+        val at = OffsetDateTime.parse("2026-12-01T09:00:00+05:30")
+        val p = CapturePolicy()
+        val bill = p.capture(Source.SMS, "VM-BESCOM", "Dear Customer, bill of Rs 1,820 for A/c 1234567890 is due on 15-12-2026.", at, "b1")
+        assertNotNull(bill)
+        assertTrue(bill.event.textRedacted.contains("15-12-2026"), bill.event.textRedacted)
+        assertTrue(bill.event.textRedacted.contains("XX7890"))
+        assertNotNull(p.capture(Source.SMS, "VM-LICIND", "LIC: Premium due for Policy XX5521 Rs 12,450. Pay by 14/02/2027.", at, "b2"))
+        // Offers, and card dues (the card-notice rule's), are not bill notices.
+        assertNull(p.capture(Source.SMS, "VM-AIRTEL", "Get 5G now at Rs 299 only!", at, "b3"))
+        assertTrue(!p.looksLikeNotice("Credit card XX4417 bill: min due Rs 600, due date 15/12/2026"))
     }
 }

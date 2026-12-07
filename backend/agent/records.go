@@ -16,6 +16,7 @@ import (
 	"github.com/kairavsheth/money-agent/backend/db"
 	"github.com/kairavsheth/money-agent/backend/deadlines"
 	"github.com/kairavsheth/money-agent/backend/floats"
+	"github.com/kairavsheth/money-agent/backend/found"
 	"github.com/kairavsheth/money-agent/backend/invest"
 	"github.com/kairavsheth/money-agent/backend/router"
 	"github.com/kairavsheth/money-agent/backend/sources"
@@ -39,11 +40,14 @@ var recordTools = []router.Tool{
   "kind": {"type": "string", "enum": ["refund", "card_bill", "settlement", "reimbursement", "subscription", "return_window", "any"]},
   "status": {"type": "string", "enum": ["open", "closed", "all"]}}}`)},
 	{Name: "list_bills", Description: "The household's recurring bills (electricity, gas, broadband, maintenance, " +
-		"rent, school fees...): who pays each, the expected amount, next due date and days left, the last payment, and " +
-		"the recent due dates paid or missed.", Schema: noArgs()},
+		"rent, school fees, water, postpaid mobile...): who pays each, the expected amount, next due date and days left, " +
+		"the latest bill the biller sent (billed amount and its due date) when found from email or SMS, the last payment, " +
+		"the recent due dates paid or missed, and bills found in mail, SMS or payments still waiting for someone to say who pays.",
+		Schema: noArgs()},
 	{Name: "list_deadlines", Description: "The family deadline calendar: insurance renewals and premiums, FD " +
-		"maturities, SIP dates, property tax, vehicle insurance and PUC. Each with the member responsible, the date, days " +
-		"left (negative: overdue), how it repeats and any amount.",
+		"maturities, SIP dates, property tax, vehicle insurance and PUC, fee deadlines. Each with the member responsible, " +
+		"the date, days left (negative: overdue), how it repeats, any amount, and whether it was found from a notice; plus " +
+		"deadlines found in mail or SMS still waiting for someone to say who takes care of them.",
 		Schema: json.RawMessage(`{"type": "object", "additionalProperties": false, "properties": {
   "within_days": {"type": "integer", "minimum": 1, "maximum": 730, "description": "Only deadlines due within this many days (overdue ones always). Default 90."}}}`)},
 	{Name: "account_balances", Description: "Each account the member can see with its balance in the books " +
@@ -239,8 +243,29 @@ func (s *session) dues(ctx context.Context, kind, status string) (any, error) {
 	return map[string]any{"today": s.today().Format("2006-01-02"), "dues": list}, err
 }
 
+// foundWaiting are bills or deadlines read from mail, SMS or payments that nobody has said who pays.
+func foundWaiting(ctx context.Context, tx pgx.Tx, hh int64, what string) ([]map[string]any, error) {
+	rows, err := found.Pending(ctx, tx, hh)
+	out := []map[string]any{}
+	for _, n := range rows {
+		if n.What != what {
+			continue
+		}
+		d := map[string]any{"label": n.Label, "kind": n.Kind}
+		if n.AmountPaise != nil {
+			d["amount"] = Rupees(*n.AmountPaise)
+		}
+		if n.DueOn != nil {
+			d["due_on"] = *n.DueOn
+		}
+		out = append(out, d)
+	}
+	return out, err
+}
+
 func (s *session) bills(ctx context.Context) (any, error) {
 	list := []map[string]any{}
+	var waiting []map[string]any
 	err := s.asMember(ctx, func(tx pgx.Tx) error {
 		names, err := memberNames(ctx, tx, s.hh)
 		if err != nil {
@@ -268,6 +293,15 @@ func (s *session) bills(ctx context.Context) (any, error) {
 			if b.LastPaidOn != nil {
 				d["last_paid_on"] = *b.LastPaidOn
 			}
+			if b.BilledPaise != nil {
+				d["billed"] = Rupees(*b.BilledPaise)
+			}
+			if b.BilledDueOn != nil {
+				d["billed_due_on"] = *b.BilledDueOn
+			}
+			if b.Source == "found" {
+				d["found_from_sources"] = true
+			}
 			rows, err := tx.Query(ctx, `SELECT to_char(due_on, 'YYYY-MM-DD'), status, amount_paise, entry_id FROM bill_cycle
 				WHERE bill_id = $1 ORDER BY due_on DESC LIMIT 6`, b.ID)
 			if err != nil {
@@ -292,9 +326,10 @@ func (s *session) bills(ctx context.Context) (any, error) {
 			d["recent"] = cycles
 			list = append(list, d)
 		}
-		return nil
+		waiting, err = foundWaiting(ctx, tx, s.hh, "bill")
+		return err
 	})
-	return map[string]any{"today": s.today().Format("2006-01-02"), "bills": list}, err
+	return map[string]any{"today": s.today().Format("2006-01-02"), "bills": list, "found_waiting": waiting}, err
 }
 
 func (s *session) deadlines(ctx context.Context, within int) (any, error) {
@@ -302,6 +337,7 @@ func (s *session) deadlines(ctx context.Context, within int) (any, error) {
 		within = 90
 	}
 	list := []map[string]any{}
+	var waiting []map[string]any
 	err := s.asMember(ctx, func(tx pgx.Tx) error {
 		names, err := memberNames(ctx, tx, s.hh)
 		if err != nil {
@@ -327,12 +363,16 @@ func (s *session) deadlines(ctx context.Context, within int) (any, error) {
 			if x.Notes != "" {
 				d["notes"] = x.Notes
 			}
+			if x.Source == "found" {
+				d["found_from_sources"] = true
+			}
 			list = append(list, d)
 		}
-		return nil
+		waiting, err = foundWaiting(ctx, tx, s.hh, "deadline")
+		return err
 	})
 	sort.SliceStable(list, func(i, j int) bool { return list[i]["due_on"].(string) < list[j]["due_on"].(string) })
-	return map[string]any{"today": s.today().Format("2006-01-02"), "within_days": within, "deadlines": list}, err
+	return map[string]any{"today": s.today().Format("2006-01-02"), "within_days": within, "deadlines": list, "found_waiting": waiting}, err
 }
 
 func (s *session) balances(ctx context.Context) (any, error) {
