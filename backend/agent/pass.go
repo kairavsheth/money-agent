@@ -227,7 +227,7 @@ func (a *Agent) Undo(ctx context.Context, hh, member, actionID int64) (Action, e
 				ObligationID int64         `json:"obligation_id"`
 				Before       oblig.SubInfo `json:"before"`
 			} `json:"restore_subscription"`
-			Untag   *struct {
+			Untag *struct {
 				ContextID int64   `json:"context_id"`
 				EntryIDs  []int64 `json:"entry_ids"`
 				Before    []struct {
