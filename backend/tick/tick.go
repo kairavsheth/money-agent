@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/kairavsheth/money-agent/backend/agent"
 	"github.com/kairavsheth/money-agent/backend/attrib"
 	"github.com/kairavsheth/money-agent/backend/backup"
 	"github.com/kairavsheth/money-agent/backend/bills"
@@ -482,7 +483,12 @@ func (r *Runner) runOne(ctx context.Context, c *claimed) (any, error) {
 			res, err = oblig.Run(ctx, tx, *c.hh, r.now())
 			return
 		})
-		return res, err
+		if err != nil || r.App == nil {
+			return res, err
+		}
+		// Then duplicate, unknown-payee and above-usual charges become cards (no model).
+		flags, err := agent.FlagCharges(ctx, r.Sys, r.App, *c.hh, r.now())
+		return map[string]any{"obligations": res, "flags": flags}, err
 
 	case KindFamily:
 		var low int
