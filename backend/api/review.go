@@ -236,6 +236,29 @@ func dueSoon(ctx context.Context, tx pgx.Tx, today time.Time, me int64, members 
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	// Return windows closing on things bought (package C3), unless the member said they keep it.
+	rows, err = tx.Query(ctx, `SELECT coalesce(p.item, initcap(p.merchant) || ' order'), p.amount_paise,
+			coalesce(p.return_by, p.delivered_on + p.return_days)::text, coalesce(p.member_id, 0)
+		FROM purchase p WHERE p.cancelled_on IS NULL AND coalesce(p.verdict, '') NOT IN ('kept', 'returning', 'dismissed')
+		  AND coalesce(p.return_by, p.delivered_on + p.return_days) BETWEEN $1::date AND $2::date
+		ORDER BY 3 LIMIT 20`, day, horizon)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		it := DueItem{Kind: "return_window"}
+		var mid int64
+		if err := rows.Scan(&it.Title, &it.AmountPaise, &it.DueOn, &mid); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		it.Title, it.Who = "Last day to return "+it.Title, name(mid)
+		out = append(out, it)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].DueOn < out[j].DueOn })
 	return out, nil
 }
