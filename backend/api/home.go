@@ -54,6 +54,12 @@ func (s *Server) homeFeed(w http.ResponseWriter, r *http.Request) {
 		if props, err = capture.ListProposals(ctx, tx, cc, "pending", 50); err != nil {
 			return err
 		}
+		// Filed payments another member asked this one about.
+		shared, err := capture.ListShared(ctx, tx, cc, 20)
+		if err != nil {
+			return err
+		}
+		props = append(props, shared...)
 		if members, err = householdMembers(ctx, tx, c.HouseholdID, c.MemberID); err != nil {
 			return err
 		}

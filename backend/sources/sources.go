@@ -398,6 +398,8 @@ func build(ctx context.Context, q db.Q, hh int64, group []int64, props []proposa
 				add(x.id, Enriched, "investment")
 			case "refund_notice":
 				add(x.id, Enriched, "refund")
+			case "order":
+				add(x.id, Enriched, "order")
 			default:
 				add(x.id, Enriched, "details")
 			}

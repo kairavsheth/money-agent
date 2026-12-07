@@ -89,6 +89,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /events", s.system(s.events))
 	mux.HandleFunc("POST /answers", s.system(s.answers))
 	mux.HandleFunc("GET /proposals", s.system(s.proposals))
+	mux.HandleFunc("POST /proposals/{id}/ask", s.system(s.askMember))
+	mux.HandleFunc("GET /proposals/{id}/asks", s.system(s.asks))
 	mux.HandleFunc("GET /categories", s.system(s.categories))
 	mux.HandleFunc("GET /templates", s.system(s.templates))
 	mux.HandleFunc("GET /settle/balances", s.system(s.settleBalances))

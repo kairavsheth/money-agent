@@ -213,6 +213,23 @@ data class TxnComments(val comments: List<TxnComment> = emptyList())
 @Serializable
 data class CommentText(val text: String)
 
+/** One household member on a payment's "Ask" row: whether they were asked, and why they see it. */
+@Serializable
+data class AskMember(
+    @SerialName("member_id") val memberId: Long,
+    val name: String = "",
+    /** "" not asked, pending, answered, shared (sees it, nothing asked). */
+    val status: String = "",
+    /** asked, order (the order email reached them), repeat (the alert reached them too). */
+    val why: String = "",
+)
+
+@Serializable
+data class AskMembers(val members: List<AskMember> = emptyList())
+
+@Serializable
+data class AskRequest(@SerialName("member_id") val memberId: Long, val text: String = "")
+
 /** A posted transaction's detail: what can be changed on it outside a card (a Splitwise share). */
 @Serializable
 data class TxnView(

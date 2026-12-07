@@ -187,6 +187,9 @@ func proposalCard(p capture.Proposal, members []Member, me int64) (Card, bool) {
 		}
 		return c, true
 	}
+	if (kind == "asked" || kind == "context") && p.PayerID != nil && *p.PayerID != me {
+		return sharedCard(c, p, members, kind), true
+	}
 	c.Kind, c.Tag, c.rank = "new_spend", "New spend", 1
 	if p.Direction == "credit" {
 		c.Tag = "Money in"
@@ -207,7 +210,74 @@ func proposalCard(p capture.Proposal, members []Member, me int64) (Card, bool) {
 	method, path, body := answer(map[string]any{"proposal_id": p.ID, "action": "reject"})
 	c.Actions = append(c.Actions, Action{Label: "Not a payment", Type: Call, Method: method, Path: path, Body: body,
 		Done: "Left out", Clears: true})
+	c.Actions = append(c.Actions, askActions(p.ID, members, me)...)
 	return c, true
+}
+
+// MaxAsk caps the "Ask <member>" buttons on a card.
+const MaxAsk = 3
+
+// askActions: "Ask Dad" for each other member (delegating this one payment).
+func askActions(pid int64, members []Member, me int64) []Action {
+	var out []Action
+	for _, m := range members {
+		if m.ID == me || len(out) == MaxAsk {
+			continue
+		}
+		out = append(out, Action{Label: "Ask " + m.Name, Type: Call, Method: "POST", Path: fmt.Sprintf("/proposals/%d/ask", pid),
+			Body: map[string]any{"member_id": m.ID}, Done: "Asked " + m.Name + ". It shows on their phone"})
+	}
+	return out
+}
+
+func memberName(members []Member, id *int64) string {
+	if id == nil {
+		return ""
+	}
+	for _, m := range members {
+		if m.ID == *id {
+			return m.Name
+		}
+	}
+	return ""
+}
+
+// sharedCard: another member's payment this member was asked about ("Kairav asks"), or whose order
+// email reached their mailbox. They can file it, change it or say what it was; the payer hears back.
+func sharedCard(c Card, p capture.Proposal, members []Member, kind string) Card {
+	payer := orDash(memberName(members, p.PayerID))
+	c.Kind, c.rank = "shared_payment", 1
+	from := AccountLabel(p)
+	switch {
+	case kind == "asked":
+		asker := orDash(memberName(members, p.AskedBy))
+		c.Tag = asker + " asks"
+		q := "What was this for?"
+		if p.AskText != nil && strings.TrimSpace(*p.AskText) != "" {
+			q = "“" + strings.TrimSpace(*p.AskText) + "”"
+		}
+		c.Body = joinDot("Paid from "+payer+"’s "+from, q)
+	case p.Why != nil && *p.Why == "order":
+		c.Tag = "Your order"
+		c.Body = joinDot(payer+" paid from "+from, "The order email came to you. What was it?")
+	default:
+		c.Tag = payer + "’s payment"
+		c.Body = joinDot("Paid from "+from, "What was it?")
+	}
+	guess := ""
+	switch {
+	case p.Category != nil:
+		guess = Short(*p.Category)
+	case p.Suggested != nil:
+		guess = Short(*p.Suggested)
+	}
+	if guess != "" {
+		method, path, body := answer(map[string]any{"proposal_id": p.ID, "action": "confirm"})
+		c.Actions = append(c.Actions, Action{Label: "Yes, " + guess, Primary: true, Type: Call, Method: method, Path: path, Body: body,
+			Done: "Filed as " + guess + ". " + payer + " will see it", Clears: true})
+	}
+	c.Actions = append(c.Actions, Action{Label: "Change", Primary: guess == "", Type: Change, ProposalID: p.ID})
+	return c
 }
 
 func dismiss(id int64, label string, primary bool) Action {
@@ -343,6 +413,8 @@ func tagFor(kind string) (string, int) {
 		return "Account", 2
 	case "agent_question":
 		return "Question", 2
+	case "shared_answer":
+		return "Answered", 2
 	case "agent_insight":
 		return "Noticed", 3
 	case "digest":

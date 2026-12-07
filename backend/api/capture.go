@@ -130,3 +130,33 @@ func (s *Server) settleBalances(ctx context.Context, tx pgx.Tx, c capture.Caller
 	}
 	return 200, rep.For(c.MemberID, role == "admin"), nil
 }
+
+// askMember: "Ask Dad" about one payment (POST /proposals/{id}/ask {member_id, text}).
+func (s *Server) askMember(ctx context.Context, tx pgx.Tx, c capture.Caller, r *http.Request) (int, any, error) {
+	id, err := pathID(r)
+	if err != nil {
+		return 0, nil, err
+	}
+	var req struct {
+		MemberID int64  `json:"member_id"`
+		Text     string `json:"text"`
+	}
+	if err := decode(r, &req); err != nil {
+		return 0, nil, err
+	}
+	if err := capture.Ask(ctx, tx, c, id, req.MemberID, req.Text, s.now()); err != nil {
+		return 0, nil, err
+	}
+	list, err := capture.Asks(ctx, tx, c, id)
+	return 200, map[string]any{"members": list}, err
+}
+
+// asks: who can be asked about a payment, and who was (GET /proposals/{id}/asks).
+func (s *Server) asks(ctx context.Context, tx pgx.Tx, c capture.Caller, r *http.Request) (int, any, error) {
+	id, err := pathID(r)
+	if err != nil {
+		return 0, nil, err
+	}
+	list, err := capture.Asks(ctx, tx, c, id)
+	return 200, map[string]any{"members": list}, err
+}
