@@ -10,6 +10,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/kairavsheth/money-agent/backend/agent"
 	"github.com/kairavsheth/money-agent/backend/api"
 	"github.com/kairavsheth/money-agent/backend/auth"
 	"github.com/kairavsheth/money-agent/backend/config"
@@ -72,6 +73,7 @@ func main() {
 	s.Dictation = &dictation.Service{Sys: sys, App: app, Store: runner.Store, Log: log}
 	if rt, err := config.Router(sys, log); err == nil && len(rt.Providers) > 0 {
 		s.Dictation.Models = dictation.RouterModels{R: rt}
+		s.Agent = &agent.Agent{Sys: sys, App: app, Models: rt, Log: log}
 	}
 	srv := &http.Server{Addr: ":" + env.Port, Handler: s.Handler(), ReadHeaderTimeout: 10 * time.Second}
 	go func() {
