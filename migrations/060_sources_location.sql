@@ -1,8 +1,8 @@
 -- 060_sources_location.sql: where a transaction came from, and where it happened.
 --
---  * proposal_source: every further message that reported a proposal's payment (the bank's SMS and
---    the UPI app's notification, the same alert on two phones, the emailed alert) is kept against the
---    proposal it repeated, so a transaction can show all its sources (GET /txn/{id}/sources).
+--  * proposal_evidence kind 'repeat': every further message that reported a proposal's payment (the
+--    bank's SMS and the UPI app's notification, the same alert on two phones, the emailed alert) is
+--    kept against the proposal it repeated, so a transaction can show all its sources.
 --  * location_sample: the phone's coarse location fixes (with permission). Raw coordinates are kept
 --    30 days (tick purges them), each fix is clustered into a household place that keeps only a
 --    rounded centre, area and city.
@@ -11,16 +11,11 @@
 
 BEGIN;
 
-CREATE TABLE proposal_source (
-  raw_event_id  BIGINT PRIMARY KEY REFERENCES raw_event(id),
-  proposal_id   BIGINT NOT NULL REFERENCES txn_proposal(id),
-  household_id  BIGINT NOT NULL REFERENCES household(id),
-  created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
-);
-CREATE INDEX proposal_source_proposal_idx ON proposal_source (proposal_id);
-ALTER TABLE proposal_source ENABLE ROW LEVEL SECURITY;
-CREATE POLICY proposal_source_household ON proposal_source USING (household_id = app_household());
-GRANT SELECT ON proposal_source TO money_app;
+-- One evidence table (057's proposal_evidence) holds everything filed against a proposal besides its
+-- own message: 'repeat' is a further report of the same payment.
+ALTER TABLE proposal_evidence DROP CONSTRAINT proposal_evidence_kind_check;
+ALTER TABLE proposal_evidence ADD CONSTRAINT proposal_evidence_kind_check
+  CHECK (kind IN ('investment_confirmation','refund_notice','other','repeat'));
 
 ALTER TABLE place
   ADD COLUMN area     TEXT,                               -- neighbourhood, from the phone's geocoder

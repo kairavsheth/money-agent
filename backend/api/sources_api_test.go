@@ -106,7 +106,19 @@ func TestSourcesAndLocation(t *testing.T) {
 		t.Fatalf("row badge: %v %v", row["sources"], row["place"])
 	}
 	entry := int64(row["entry_id"].(float64))
+	// An obligation this payment closed shows as a link.
+	if _, err := d.Sys.Exec(ctx, `WITH o AS (INSERT INTO obligation (household_id, kind, counterparty, status, opened_by, closed_at)
+			VALUES ($1, 'subscription', 'Swiggy One', 'closed', 'system', now()) RETURNING id)
+		INSERT INTO obligation_match (obligation_id, entry_id, matched_by) SELECT id, $2, 'auto' FROM o`, hh, entry); err != nil {
+		t.Fatal(err)
+	}
 	st, out = kairav.json("GET", fmt.Sprintf("/txn/%d/sources", entry), nil)
+	if st != 200 {
+		t.Fatalf("entry sources: %d %v", st, out)
+	}
+	if links := out["links"].([]any); len(links) != 1 || links[0].(map[string]any)["title"] != "Subscription: Swiggy One" {
+		t.Fatalf("links: %v", out["links"])
+	}
 	if st != 200 || len(out["sources"].([]any)) != 3 || out["amount_paise"].(float64) != -45000 || len(out["entries"].([]any)) == 0 {
 		t.Fatalf("entry sources: %d %v", st, out)
 	}

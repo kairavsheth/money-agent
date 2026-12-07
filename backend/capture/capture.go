@@ -249,8 +249,8 @@ func noteSource(ctx context.Context, q db.Q, hh, rawEvent, proposal int64) error
 	if rawEvent == 0 {
 		return nil
 	}
-	_, err := q.Exec(ctx, `INSERT INTO proposal_source (raw_event_id, proposal_id, household_id)
-		SELECT $1, $2, $3 WHERE NOT EXISTS (SELECT 1 FROM txn_proposal WHERE id = $2 AND raw_event_id = $1)
+	_, err := q.Exec(ctx, `INSERT INTO proposal_evidence (proposal_id, raw_event_id, household_id, kind)
+		SELECT $2, $1, $3, 'repeat' WHERE NOT EXISTS (SELECT 1 FROM txn_proposal WHERE id = $2 AND raw_event_id = $1)
 		ON CONFLICT DO NOTHING`, rawEvent, proposal, hh)
 	return err
 }

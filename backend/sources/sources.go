@@ -95,7 +95,19 @@ type Detail struct {
 	Place       *Place   `json:"place,omitempty"`
 	Facts       []Fact   `json:"facts"`
 	Sources     []Source `json:"sources"`
-	Entries     []Entry  `json:"entries"`
+	// Links: what the agent matched this transaction with (the refund or bill it closed, the other
+	// side of a transfer, the broker or fund settlement), each opening the other entry where there is one.
+	Links   []Link  `json:"links"`
+	Entries []Entry `json:"entries"`
+}
+
+// Link is a match the agent made between this transaction and something else.
+type Link struct {
+	Kind    string `json:"kind"` // obligation | transfer | broker_funds | fund | booking
+	Title   string `json:"title"`
+	Detail  string `json:"detail,omitempty"`
+	EntryID *int64 `json:"entry_id,omitempty"` // the other entry, to open
+	By      string `json:"by,omitempty"`       // auto | you
 }
 
 // Badge is the glanceable summary: which kinds of source, and the place.
@@ -305,7 +317,7 @@ func clip(s string) string {
 }
 
 func build(ctx context.Context, q db.Q, hh int64, group []int64, props []proposal) (*Detail, error) {
-	d := &Detail{Facts: []Fact{}, Sources: []Source{}, Entries: []Entry{}}
+	d := &Detail{Facts: []Fact{}, Sources: []Source{}, Links: []Link{}, Entries: []Entry{}}
 	roles := map[int64]string{}
 	gave := map[int64][]string{}
 	order := []int64{}
@@ -362,16 +374,33 @@ func build(ctx context.Context, q db.Q, hh int64, group []int64, props []proposa
 		for i, p := range props {
 			ids[i] = p.id
 		}
-		rows, err := q.Query(ctx, `SELECT raw_event_id FROM proposal_source WHERE household_id = $1 AND proposal_id = ANY($2) ORDER BY raw_event_id`, hh, ids)
+		rows, err := q.Query(ctx, `SELECT raw_event_id, kind FROM proposal_evidence WHERE household_id = $1 AND proposal_id = ANY($2)
+			ORDER BY raw_event_id`, hh, ids)
 		if err != nil {
 			return nil, err
 		}
-		dups, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+		type evid struct {
+			id   int64
+			kind string
+		}
+		evs, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (evid, error) {
+			var x evid
+			return x, r.Scan(&x.id, &x.kind)
+		})
 		if err != nil {
 			return nil, err
 		}
-		for _, id := range dups {
-			add(id, Confirmed, "amount")
+		for _, x := range evs {
+			switch x.kind {
+			case "repeat":
+				add(x.id, Confirmed, "amount")
+			case "investment_confirmation":
+				add(x.id, Enriched, "investment")
+			case "refund_notice":
+				add(x.id, Enriched, "refund")
+			default:
+				add(x.id, Enriched, "details")
+			}
 		}
 	}
 
@@ -437,6 +466,16 @@ func build(ctx context.Context, q db.Q, hh int64, group []int64, props []proposa
 		}
 		for _, id := range sw {
 			add(id, Enriched, "split")
+		}
+	}
+
+	if len(group) > 0 {
+		evs, err := addLinks(ctx, q, hh, group, d)
+		if err != nil {
+			return nil, err
+		}
+		for _, x := range evs {
+			add(x.id, Enriched, x.gave)
 		}
 	}
 
@@ -728,7 +767,7 @@ func ForEntries(ctx context.Context, q db.Q, hh int64, entryIDs []int64) (map[in
 		ev AS (
 			SELECT head, raw_event_id FROM h WHERE raw_event_id IS NOT NULL
 			UNION SELECT head, raw_event_id FROM p
-			UNION SELECT p.head, s.raw_event_id FROM p JOIN proposal_source s ON s.proposal_id = p.id
+			UNION SELECT p.head, s.raw_event_id FROM p JOIN proposal_evidence s ON s.proposal_id = p.id
 			UNION SELECT h.head, x.raw_event_id FROM h JOIN raw_event_entry x ON x.entry_id = h.eid
 			UNION SELECT h.head, l.raw_event_id FROM h JOIN splitwise_match m ON m.bank_entry_id = h.eid
 				JOIN splitwise_link l ON l.id = m.link_id WHERE l.raw_event_id IS NOT NULL)
@@ -750,7 +789,7 @@ func ForProposals(ctx context.Context, q db.Q, hh int64, proposalIDs []int64) (m
 	rows, err := q.Query(ctx, `WITH p AS (SELECT id, raw_event_id, place_id, entry_id FROM txn_proposal WHERE household_id = $1 AND id = ANY($2)),
 		ev AS (
 			SELECT id AS head, raw_event_id FROM p
-			UNION SELECT s.proposal_id, s.raw_event_id FROM proposal_source s JOIN p ON p.id = s.proposal_id
+			UNION SELECT s.proposal_id, s.raw_event_id FROM proposal_evidence s JOIN p ON p.id = s.proposal_id
 			UNION SELECT p.id, x.raw_event_id FROM p JOIN raw_event_entry x ON x.entry_id = p.entry_id
 			UNION SELECT p.id, e.raw_event_id FROM p JOIN journal_entry e ON e.id = p.entry_id WHERE e.raw_event_id IS NOT NULL)
 		SELECT ev.head, array_agg(DISTINCT r.source), (SELECT place_id FROM p WHERE p.id = ev.head)
@@ -820,4 +859,187 @@ func collectBadges(ctx context.Context, q db.Q, hh int64, rows pgx.Rows) (map[in
 		out[r.head] = b
 	}
 	return out, nil
+}
+
+type linkedEvent struct {
+	id   int64
+	gave string
+}
+
+// addLinks: the matches the agent made with this transaction. It returns the raw events behind them
+// (the refund notice that opened an obligation, the booking email) to list as sources too.
+func addLinks(ctx context.Context, q db.Q, hh int64, group []int64, d *Detail) ([]linkedEvent, error) {
+	var evs []linkedEvent
+	// Obligations it closed: a refund, a card bill, a settle-up, a subscription charge.
+	rows, err := q.Query(ctx, `SELECT DISTINCT o.id, o.kind, COALESCE(o.counterparty, ''), o.status, o.due_by::text, om.matched_by, o.source_raw_event_id
+		FROM obligation_match om JOIN obligation o ON o.id = om.obligation_id
+		WHERE o.household_id = $1 AND om.entry_id = ANY($2) ORDER BY o.id`, hh, group)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var id int64
+		var kind, cp, status, by string
+		var due *string
+		var src *int64
+		if err := rows.Scan(&id, &kind, &cp, &status, &due, &by, &src); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		title := map[string]string{"refund": "Refund", "card_bill": "Card bill", "settlement": "Settle-up",
+			"reimbursement": "Reimbursement", "subscription": "Subscription", "return_window": "Return window"}[kind]
+		if title == "" {
+			title = kind
+		}
+		if cp != "" {
+			title += ": " + cp
+		}
+		detail := "closed by this payment"
+		if status != "closed" {
+			detail = "matched, still " + status
+		}
+		if due != nil {
+			detail += " · was due " + *due
+		}
+		d.Links = append(d.Links, Link{Kind: "obligation", Title: title, Detail: detail, By: by2(by)})
+		if src != nil {
+			evs = append(evs, linkedEvent{*src, kind})
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	// The other side of a transfer between household accounts.
+	rows, err = q.Query(ctx, `SELECT CASE WHEN t.out_entry_id = ANY($2) OR t.out_reclass_entry_id = ANY($2) THEN t.in_entry_id ELSE t.out_entry_id END,
+			CASE WHEN t.out_entry_id = ANY($2) OR t.out_reclass_entry_id = ANY($2) THEN 'to' ELSE 'from' END,
+			r.institution, r.last4, r.kind, t.method
+		FROM household_transfer t JOIN account_registry r
+		  ON r.id = CASE WHEN t.out_entry_id = ANY($2) OR t.out_reclass_entry_id = ANY($2) THEN t.to_registry_id ELSE t.from_registry_id END
+		WHERE t.household_id = $1 AND (t.out_entry_id = ANY($2) OR t.in_entry_id = ANY($2)
+		  OR t.out_reclass_entry_id = ANY($2) OR t.in_reclass_entry_id = ANY($2))`, hh, group)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var other int64
+		var dir, inst, kind, method string
+		var last4 *string
+		if err := rows.Scan(&other, &dir, &inst, &last4, &kind, &method); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		o := other
+		d.Links = append(d.Links, Link{Kind: "transfer", Title: "Transfer " + dir + " " + registryLabel(inst, last4, kind),
+			Detail: "the other side of this transfer", EntryID: &o, By: by2(method)})
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	// Money moved to or from a broker's funds account.
+	rows, err = q.Query(ctx, `SELECT r.institution, r.last4, r.kind, b.amount_paise, b.matched_by
+		FROM broker_transfer b JOIN account_registry r ON r.id = b.funds_registry_id
+		WHERE b.household_id = $1 AND (b.entry_id = ANY($2) OR b.reclass_entry_id = ANY($2))`, hh, group)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var inst, kind, by string
+		var last4 *string
+		var amt int64
+		if err := rows.Scan(&inst, &last4, &kind, &amt, &by); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		dir := "to"
+		if amt < 0 {
+			dir = "from"
+		}
+		d.Links = append(d.Links, Link{Kind: "broker_funds", Title: "Broker funds " + dir + " " + registryLabel(inst, last4, kind), By: by2(by)})
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	// A mutual fund purchase, redemption or dividend from the CAS this bank line settled.
+	rows, err = q.Query(ctx, `SELECT f.kind, f.trade_date::text, f.entry_id, hp.label
+		FROM fund_settlement f JOIN holding_pool hp ON hp.id = f.pool_id
+		WHERE f.household_id = $1 AND (f.bank_entry_id = ANY($2) OR f.reclass_entry_id = ANY($2))`, hh, group)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var kind, trade, name string
+		var entry int64
+		if err := rows.Scan(&kind, &trade, &entry, &name); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		e := entry
+		title := "Mutual fund " + kind
+		if name != "" {
+			title += ": " + name
+		}
+		d.Links = append(d.Links, Link{Kind: "fund", Title: title, Detail: "from the CAS, traded " + trade, EntryID: &e, By: "auto"})
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	// The booking behind its plan: same plan, same amount.
+	rows, err = q.Query(ctx, `SELECT DISTINCT b.kind, COALESCE(b.provider, ''), COALESCE(b.origin, ''), COALESCE(b.destination, ''),
+			b.starts_on::text, b.raw_event_id
+		FROM txn_context t JOIN booking b ON b.context_id = t.context_id AND b.household_id = $1
+		JOIN posting p ON p.entry_id = t.entry_id
+		WHERE t.entry_id = ANY($2) AND b.amount_paise IS NOT NULL AND b.amount_paise = abs(p.amount_paise)`, hh, group)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var kind, provider, from, to string
+		var starts *string
+		var ev *int64
+		if err := rows.Scan(&kind, &provider, &from, &to, &starts, &ev); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		title := strings.ToUpper(kind[:1]) + kind[1:]
+		if provider != "" {
+			title += " · " + provider
+		}
+		detail := strings.Trim(from+" → "+to, " →")
+		if starts != nil {
+			detail = strings.TrimPrefix(detail+" · "+*starts, " · ")
+		}
+		d.Links = append(d.Links, Link{Kind: "booking", Title: title, Detail: detail, By: "auto"})
+		if ev != nil {
+			evs = append(evs, linkedEvent{*ev, "booking"})
+		}
+	}
+	rows.Close()
+	return evs, rows.Err()
+}
+
+func by2(s string) string {
+	switch s {
+	case "user", "member", "manual", "confirmed":
+		return "you"
+	}
+	return "auto"
+}
+
+func registryLabel(inst string, last4 *string, kind string) string {
+	v := strings.TrimSpace(inst)
+	if last4 != nil {
+		v = strings.TrimSpace(v + " ••" + *last4)
+	}
+	if v == "" {
+		v = kind
+	}
+	return v
 }

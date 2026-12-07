@@ -20,7 +20,21 @@ data class TxnSources(
     val place: TxnPlace? = null,
     val facts: List<TxnFact> = emptyList(),
     val sources: List<TxnSource> = emptyList(),
+    /** What the agent matched it with: the refund or bill it closed, the other side of a transfer. */
+    val links: List<TxnLink> = emptyList(),
     val entries: List<TxnEntry> = emptyList(),
+)
+
+@Serializable
+data class TxnLink(
+    /** obligation | transfer | broker_funds | fund | booking */
+    val kind: String,
+    val title: String,
+    val detail: String = "",
+    /** The other entry, to open. */
+    @SerialName("entry_id") val entryId: Long? = null,
+    /** auto | you */
+    val by: String = "",
 )
 
 @Serializable
@@ -91,6 +105,10 @@ object SourceKind {
         else -> when {
             "place" in gave -> "Added the place"
             "split" in gave -> "Added the split"
+            "investment" in gave -> "Fund house confirmed"
+            "refund" in gave -> "Refund notice"
+            "booking" in gave -> "The booking"
+            gave.any { it in setOf("card_bill", "subscription", "settlement", "reimbursement", "return_window") } -> "Opened the reminder this closed"
             else -> "Added details"
         }
     }

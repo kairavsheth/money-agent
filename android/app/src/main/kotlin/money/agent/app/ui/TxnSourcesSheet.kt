@@ -97,7 +97,8 @@ class TxnSourcesViewModel @Inject constructor(private val engine: SyncEngine) : 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TxnSourcesSheet(entryId: Long?, proposalId: Long?, onDismiss: () -> Unit, vm: TxnSourcesViewModel = hiltViewModel()) {
-    LaunchedEffect(entryId, proposalId) { vm.load(entryId, proposalId) }
+    var shown by remember(entryId, proposalId) { mutableStateOf(entryId to proposalId) }
+    LaunchedEffect(shown) { vm.load(shown.first, shown.second) }
     val state by vm.state.collectAsStateWithLifecycle()
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = false)
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheet) {
@@ -106,13 +107,13 @@ fun TxnSourcesSheet(entryId: Long?, proposalId: Long?, onDismiss: () -> Unit, vm
                 CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
             }
             is TxnSourcesViewModel.State.Failed -> Text(s.message, Modifier.padding(24.dp), style = MaterialTheme.typography.bodyMedium)
-            is TxnSourcesViewModel.State.Loaded -> SourcesContent(s.txn)
+            is TxnSourcesViewModel.State.Loaded -> SourcesContent(s.txn) { other -> shown = other to null }
         }
     }
 }
 
 @Composable
-private fun SourcesContent(t: TxnSources) {
+private fun SourcesContent(t: TxnSources, onOpenEntry: (Long) -> Unit) {
     var ledger by rememberSaveable { mutableStateOf(false) }
     LazyColumn(
         Modifier.fillMaxWidth().navigationBarsPadding(),
@@ -147,6 +148,25 @@ private fun SourcesContent(t: TxnSources) {
         item { Text("Where this came from", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(bottom = 4.dp)) }
         if (t.sources.isEmpty()) item { Text("Nothing recorded yet.", style = MaterialTheme.typography.bodySmall) }
         items(t.sources) { SourceRow(it) }
+        if (t.links.isNotEmpty()) {
+            item { Text("Matched with", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 10.dp, bottom = 4.dp)) }
+            items(t.links) { l ->
+                Row(
+                    Modifier.fillMaxWidth().clickable(enabled = l.entryId != null) { l.entryId?.let(onOpenEntry) }.padding(vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(l.title, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            listOfNotNull(l.detail.ifBlank { null }, if (l.by == "you") "by you" else "by the agent").joinToString(" · "),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (l.entryId != null) Text("Open", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                }
+            }
+        }
         if (t.entries.isNotEmpty()) {
             item {
                 TextButton(onClick = { ledger = !ledger }, contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)) {
