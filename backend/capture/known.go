@@ -75,8 +75,61 @@ func GuessCategory(counterparty, vpa string) string {
 	return ""
 }
 
-// guessAccount is the household's category account for a known merchant (nil when there's none).
+// brandNoise are words in names and UPI IDs that say nothing about the merchant.
+var brandNoise = map[string]bool{
+	"pvt": true, "private": true, "ltd": true, "limited": true, "india": true, "indian": true, "store": true, "stores": true,
+	"enterprises": true, "enterprise": true, "services": true, "service": true, "technologies": true, "solutions": true,
+	"retail": true, "online": true, "payment": true, "payments": true, "merchant": true, "upi": true, "paytm": true,
+	"icici": true, "hdfc": true, "hdfcbank": true, "axis": true, "axisbank": true, "okaxis": true, "okicici": true,
+	"okhdfcbank": true, "oksbi": true, "ybl": true, "ibl": true, "axl": true, "sbi": true, "kotak": true, "yesbank": true,
+	"pay": true, "name": true, "trading": true, "traders": true, "and": true, "the": true, "shop": true, "mart": true,
+}
+
+// brandWords are the distinctive words of a merchant name or UPI ID ("SWIGGY INSTAMART",
+// "swiggy.stores@icici" → swiggy, instamart).
+func brandWords(s string) []string {
+	var out []string
+	for _, w := range strings.Fields(wordRe.ReplaceAllString(strings.ToLower(s), " ")) {
+		if len(w) >= 4 && !brandNoise[w] && strings.Trim(w, "0123456789") == w {
+			out = append(out, w)
+		}
+	}
+	return out
+}
+
+// learnedAccount is the category the household confirmed most for another merchant sharing a
+// distinctive word with this one: confirming "SWIGGY" once teaches "swiggy.stores@icici" too.
+// Overridden memories don't count.
+func learnedAccount(ctx context.Context, q db.Q, household int64, counterparty, vpa string) (*int64, string, error) {
+	words := brandWords(counterparty + " " + vpa)
+	if len(words) == 0 {
+		return nil, "", nil
+	}
+	pats := make([]string, len(words))
+	for i, w := range words {
+		pats[i] = "%" + w + "%"
+	}
+	var id int64
+	var name string
+	err := q.QueryRow(ctx, `SELECT m.account_id, a.name FROM merchant_memory m JOIN account a ON a.id = m.account_id
+		WHERE m.household_id = $1 AND m.merchant_key ILIKE ANY ($2) AND m.confirmations > m.overrides AND a.closed_on IS NULL
+		GROUP BY m.account_id, a.name ORDER BY sum(m.confirmations - m.overrides) DESC, m.account_id LIMIT 1`,
+		household, pats).Scan(&id, &name)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, "", nil
+	}
+	if err != nil {
+		return nil, "", err
+	}
+	return &id, name, nil
+}
+
+// guessAccount is the category to suggest for a merchant the household hasn't confirmed: what it
+// confirmed for a similar merchant first, else the known-merchant list (nil when neither knows).
 func guessAccount(ctx context.Context, q db.Q, household int64, counterparty, vpa string) (*int64, string, error) {
+	if id, name, err := learnedAccount(ctx, q, household, counterparty, vpa); err != nil || id != nil {
+		return id, name, err
+	}
 	cat := GuessCategory(counterparty, vpa)
 	if cat == "" {
 		return nil, "", nil

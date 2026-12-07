@@ -144,6 +144,10 @@ func one(ctx context.Context, q db.Q, hh int64, ts []Template, llm LLM, now time
 		return false, set("parsed", "")
 	}
 	if Notice(a.text) {
+		// Not a payment, but evidence for one (and a refund notice has opened a refund to expect).
+		if _, err := LinkNotice(ctx, q, hh, a.evID, a.text, a.receivedAt); err != nil {
+			return false, err
+		}
 		st.NotTxn++
 		return false, set("not_txn", "")
 	}

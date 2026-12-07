@@ -4,6 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"regexp"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/kairavsheth/money-agent/backend/db"
 )
@@ -76,4 +80,47 @@ func Notice(text string) bool {
 		}
 	}
 	return false
+}
+
+var noticeAmount = regexp.MustCompile(`(?i)(?:rs\.?|inr|₹)\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)`)
+
+// NoticeKind is how a notice backs a payment: investment_confirmation (an SIP or purchase a fund
+// distributor confirms) or refund_notice.
+func NoticeKind(text string) string {
+	if notices[0].MatchString(text) {
+		return "investment_confirmation"
+	}
+	return "refund_notice"
+}
+
+// LinkNotice files a notice as evidence on the payment it is about: the household's debit of the
+// amount it states, from up to 5 days before it to a day after (a refund notice points at the
+// purchase, which may be older: up to 60 days). Nothing is linked when the amount is missing or more
+// than one payment fits.
+func LinkNotice(ctx context.Context, q db.Q, hh, rawEventID int64, text string, at time.Time) (bool, error) {
+	m := noticeAmount.FindStringSubmatch(text)
+	if m == nil {
+		return false, nil
+	}
+	paise, ok := parseRupees(strings.TrimRight(m[1], "."))
+	if !ok || paise <= 0 {
+		return false, nil
+	}
+	kind := NoticeKind(text)
+	back := 5 * 24 * time.Hour
+	if kind == "refund_notice" {
+		back = 60 * 24 * time.Hour
+	}
+	rows, err := q.Query(ctx, `SELECT id FROM txn_proposal WHERE household_id = $1 AND direction = 'debit' AND amount_paise = $2
+		AND occurred_at BETWEEN $3 AND $4 AND status <> 'rejected' ORDER BY id LIMIT 2`, hh, paise, at.Add(-back), at.Add(24*time.Hour))
+	if err != nil {
+		return false, err
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil || len(ids) != 1 {
+		return false, err
+	}
+	_, err = q.Exec(ctx, `INSERT INTO proposal_evidence (proposal_id, raw_event_id, household_id, kind) VALUES ($1, $2, $3, $4)
+		ON CONFLICT DO NOTHING`, ids[0], rawEventID, hh, kind)
+	return err == nil, err
 }

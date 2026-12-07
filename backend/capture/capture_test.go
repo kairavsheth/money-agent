@@ -510,3 +510,18 @@ func TestPhoneRereadsUnparsed(t *testing.T) {
 		t.Fatalf("resend: %+v", r2)
 	}
 }
+
+// A category confirmed for one merchant is guessed for a similar one, ahead of the built-in list.
+func TestGuessLearnsFromConfirmations(t *testing.T) {
+	e := setup(t)
+	r := e.one(e.kairav, e.debit("l1", 0, nil)) // Sharma Traders, sharmatraders@icici
+	if _, err := e.apply(e.kairav, capture.Answer{ProposalID: *r.ProposalID, Action: "change", Category: "Expenses:Home:Maintenance"}); err != nil {
+		t.Fatal(err)
+	}
+	r = e.one(e.kairav, e.debit("l2", time.Hour, func(p *capture.Parsed) {
+		p.Counterparty, p.VPA, p.Reference = "SHARMA TRADERS KIRANA", "q123456@ybl", "402900000003"
+	}))
+	if r.Suggested != "Expenses:Home:Maintenance" { // learned beats the list's "kirana" → groceries
+		t.Fatalf("similar merchant: suggested %q", r.Suggested)
+	}
+}
