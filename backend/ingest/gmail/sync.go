@@ -96,8 +96,18 @@ func (s *Syncer) load(ctx context.Context, id int64) (conn, error) {
 // Sync reads one mailbox: finds new message ids, then triages and stores what it can before the
 // deadline. A grant Google refuses marks the mailbox expired and asks for a new sign-in (once);
 // that is not an error.
-func (s *Syncer) Sync(ctx context.Context, id int64, deadline time.Time) (SyncResult, error) {
-	res := SyncResult{Why: map[string]int{}}
+func (s *Syncer) Sync(ctx context.Context, id int64, deadline time.Time) (res SyncResult, err error) {
+	defer func() {
+		if err != nil {
+			// The app shows why a mailbox isn't being read, not "waiting for the first read" forever.
+			if _, uerr := s.Sys.Exec(context.WithoutCancel(ctx), `UPDATE gmail_connection SET status_reason = $2
+				WHERE id = $1 AND status = 'active'`, id, clipReason(err.Error())); uerr != nil {
+				s.log().Warn("gmail: record sync error", "connection", id, "err", uerr)
+			}
+			s.log().Warn("gmail sync failed", "connection", id, "err", err)
+		}
+	}()
+	res = SyncResult{Why: map[string]int{}}
 	c, err := s.load(ctx, id)
 	if err != nil {
 		return res, err
@@ -167,6 +177,13 @@ func (s *Syncer) Sync(ctx context.Context, id int64, deadline time.Time) (SyncRe
 			c.id, s.now())
 	}
 	return res, runErr
+}
+
+func clipReason(s string) string {
+	if r := []rune(s); len(r) > 300 {
+		return string(r[:300]) + "…"
+	}
+	return s
 }
 
 // refill queues the ids Gmail's history lists since the cursor, then one page of the look back.

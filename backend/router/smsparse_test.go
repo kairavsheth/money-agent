@@ -72,3 +72,14 @@ func TestIntegrationSMSParser(t *testing.T) {
 		t.Fatalf("invented: %+v %v", got, err)
 	}
 }
+
+func TestAskTitle(t *testing.T) {
+	got := AskTitle("sms_parse", SMSInput("VM-HDFCBK-S", "Txn Rs.116.82\nOn HDFC Bank Card 4250\nAt *bdpg@hdfcbank"))
+	want := "Couldn't read this message from VM-HDFCBK-S: “Txn Rs.116.82 On HDFC Bank Card 4250 At *bdpg@hdfcbank”"
+	if got != want {
+		t.Fatalf("got %q", got)
+	}
+	if got := AskTitle("x", ""); got != "Couldn't read this. Please check it." {
+		t.Fatalf("got %q", got)
+	}
+}

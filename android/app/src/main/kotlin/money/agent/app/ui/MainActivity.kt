@@ -304,7 +304,7 @@ private fun status(r: CaptureRow): String = when {
     r.state == CaptureRow.STATE_PENDING -> if (r.attempts > 0) "waiting (${r.attempts} tries)" else "waiting"
     r.duplicateOf != null || r.resultStatus == "duplicate" -> "duplicate"
     r.answered -> "answered"
-    else -> r.resultStatus ?: "sent"
+    else -> r.resultStatus?.removeSuffix("_checked") ?: "sent"
 }
 
 @SuppressLint("BatteryLife")

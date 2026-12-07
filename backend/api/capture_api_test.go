@@ -105,9 +105,9 @@ func TestCaptureAPI(t *testing.T) {
 
 	at := time.Now().Add(-time.Minute).UTC().Truncate(time.Second)
 	ev := map[string]any{"client_id": "sms-1", "source": "sms", "sender": "VM-SYNBNK", "received_at": at,
-		"text_redacted": "Rs.450.00 debited from a/c XX2210 to VPA swiggy@icici",
+		"text_redacted": "Rs.450.00 debited from a/c XX2210 to VPA sharmatraders@icici",
 		"parsed": map[string]any{"amount_paise": 45000, "direction": "debit", "account_last4": "2210", "account_kind": "bank",
-			"reference": "402912345678", "counterparty": "Swiggy", "vpa": "swiggy@icici"}}
+			"reference": "402912345678", "counterparty": "Sharma Traders", "vpa": "sharmatraders@icici"}}
 	st, out = p.json("POST", "/events", map[string]any{"events": []any{ev}})
 	if st != 200 {
 		t.Fatalf("events: %d %v", st, out)

@@ -3,6 +3,7 @@ package router
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/kairavsheth/money-agent/backend/inbox"
@@ -159,12 +160,43 @@ func (r *Router) askOwner(ctx context.Context, c Call, fe *FailedError) error {
 		HouseholdID: c.HouseholdID,
 		Kind:        "model_ask",
 		DedupeKey:   "model_ask:" + c.Task + ":" + subjectKey(c),
-		Title:       "Couldn't read this automatically. Please check it.",
+		Title:       AskTitle(c.Task, c.Input),
 		Payload: map[string]any{
 			"task": c.Task, "subject": c.Subject, "attempts": fe.Attempts, "skipped": fe.Skipped,
+			// The (already redacted) text that couldn't be read, so the card can show it.
+			"text": clip(c.Input, 600),
 		},
 	})
 	return err
+}
+
+// AskTitle says what couldn't be read: the sender and the start of the message, never only "this".
+func AskTitle(task, input string) string {
+	what := map[string]string{
+		"sms_parse":        "this message",
+		"email_extract":    "this email",
+		"dictation_intent": "what you said",
+	}[task]
+	if what == "" {
+		what = "this"
+	}
+	from, body := "", strings.TrimSpace(input)
+	if rest, ok := strings.CutPrefix(body, "From: "); ok {
+		from, body, _ = strings.Cut(rest, "\n")
+		from = strings.TrimSpace(from)
+	}
+	body = strings.Join(strings.Fields(body), " ")
+	if r := []rune(body); len(r) > 140 {
+		body = string(r[:140]) + "…"
+	}
+	t := "Couldn't read " + what
+	if from != "" {
+		t += " from " + from
+	}
+	if body == "" {
+		return t + ". Please check it."
+	}
+	return t + ": \u201c" + body + "\u201d"
 }
 
 // Total is one line of the weekly digest's model spend.

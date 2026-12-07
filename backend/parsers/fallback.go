@@ -58,6 +58,9 @@ func Fallback(ctx context.Context, pool *pgxpool.Pool, hh int64, llm LLM, now ti
 			ON CONFLICT DO NOTHING`, hh); err != nil {
 			return
 		}
+		if err = EnsureSeeds(ctx, tx); err != nil {
+			return
+		}
 		ts, err = Active(ctx, tx)
 		return
 	}); err != nil {
@@ -113,9 +116,18 @@ func one(ctx context.Context, q db.Q, hh int64, ts []Template, llm LLM, now time
 		if state == "pending" {
 			at = now.Add(retryAfter) // a model error: try again on a later run
 		}
-		_, err := q.Exec(ctx, `UPDATE parse_attempt SET state = $2, attempts = attempts + 1, last_error = NULLIF($3, ''), updated_at = $4
-			WHERE raw_event_id = $1`, a.evID, state, msg, at)
-		return err
+		if _, err := q.Exec(ctx, `UPDATE parse_attempt SET state = $2, attempts = attempts + 1, last_error = NULLIF($3, ''), updated_at = $4
+			WHERE raw_event_id = $1`, a.evID, state, msg, at); err != nil {
+			return err
+		}
+		if state == "parsed" || state == "not_txn" {
+			// A "couldn't read" card from an earlier try is settled now.
+			_, err := q.Exec(ctx, `UPDATE inbox_item SET status = 'resolved', resolved_at = $3
+				WHERE household_id = $1 AND dedupe_key = $2 AND status = 'open'`,
+				hh, fmt.Sprintf("model_ask:sms_parse:raw_event:%d", a.evID), now)
+			return err
+		}
+		return nil
 	}
 	c := capture.Caller{HouseholdID: hh, MemberID: a.member}
 	if a.device != nil {
@@ -130,6 +142,14 @@ func one(ctx context.Context, q db.Q, hh int64, ts []Template, llm LLM, now time
 		}
 		st.Templates++
 		return false, set("parsed", "")
+	}
+	if Notice(a.text) {
+		// Not a payment, but evidence for one (and a refund notice has opened a refund to expect).
+		if _, err := LinkNotice(ctx, q, hh, a.evID, a.text, a.receivedAt); err != nil {
+			return false, err
+		}
+		st.NotTxn++
+		return false, set("not_txn", "")
 	}
 	if llm == nil {
 		// Leave it pending, but look again only after the others.

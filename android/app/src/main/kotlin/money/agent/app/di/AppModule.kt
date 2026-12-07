@@ -14,6 +14,7 @@ import money.agent.app.data.AppDb
 import money.agent.app.data.Settings
 import money.agent.app.security.DbPassphrase
 import money.agent.core.CapturePolicy
+import money.agent.core.sms.RuleEngine
 import money.agent.core.templates.ServedTemplateSet
 import money.agent.core.templates.TemplateRegistry
 import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
@@ -44,7 +45,7 @@ object AppModule {
     fun registry(): TemplateRegistry = TemplateRegistry.DEFAULT
 
     @Provides @Singleton
-    fun capturePolicy(registry: TemplateRegistry, settings: Settings) = CapturePolicy(registry).apply {
+    fun capturePolicy(registry: TemplateRegistry, settings: Settings) = CapturePolicy(registry, lazy { RuleEngine.bundled() }).apply {
         settings.servedTemplates?.let { served = ServedTemplateSet(it.templates) }
     }
 
