@@ -168,27 +168,27 @@ func Process(ctx context.Context, pool *pgxpool.Pool, hh int64, now time.Time, l
 
 // Match tries every open order email of the household against its payments.
 func Match(ctx context.Context, q db.Q, hh int64, now time.Time, st *Stats) error {
-	rows, err := q.Query(ctx, `SELECT raw_event_id, coalesce(merchant, ''), coalesce(order_ref, ''), amount_paise, sent_at
+	rows, err := q.Query(ctx, `SELECT raw_event_id, coalesce(member_id, 0), coalesce(merchant, ''), coalesce(order_ref, ''), amount_paise, sent_at
 		FROM order_email WHERE household_id = $1 AND status IN ('unmatched','ambiguous') AND sent_at > $2
 		ORDER BY sent_at`, hh, now.AddDate(0, 0, -RetryDays))
 	if err != nil {
 		return err
 	}
 	type open struct {
-		id            int64
+		id, member    int64
 		merchant, ref string
 		amount        int64
 		sent          time.Time
 	}
 	list, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (open, error) {
 		var o open
-		return o, r.Scan(&o.id, &o.merchant, &o.ref, &o.amount, &o.sent)
+		return o, r.Scan(&o.id, &o.member, &o.merchant, &o.ref, &o.amount, &o.sent)
 	})
 	if err != nil {
 		return err
 	}
 	for _, o := range list {
-		pid, status, err := pick(ctx, q, hh, o.merchant, o.ref, o.amount, o.sent)
+		pid, status, err := pick(ctx, q, hh, o.member, o.merchant, o.ref, o.amount, o.sent)
 		if err != nil {
 			return err
 		}
@@ -215,8 +215,10 @@ func Match(ctx context.Context, q db.Q, hh int64, now time.Time, st *Stats) erro
 
 // pick finds the one payment an order email is about: another email with the same order reference
 // already matched one; else a debit of the same amount within the window, the merchant's name in
-// its payee deciding between several (and required when the only one is days away).
-func pick(ctx context.Context, q db.Q, hh int64, merchant, ref string, amount int64, sent time.Time) (int64, string, error) {
+// its payee deciding between several. Without the merchant's name, only a lone payment of the
+// mailbox member's own, within two days, is matched: another member's payment is never shared on
+// amount alone.
+func pick(ctx context.Context, q db.Q, hh, member int64, merchant, ref string, amount int64, sent time.Time) (int64, string, error) {
 	if ref != "" {
 		var pid int64
 		err := q.QueryRow(ctx, `SELECT proposal_id FROM order_email WHERE household_id = $1 AND lower(order_ref) = lower($2)
@@ -229,7 +231,7 @@ func pick(ctx context.Context, q db.Q, hh int64, merchant, ref string, amount in
 		}
 	}
 	day := sent.In(ist).Format("2006-01-02")
-	rows, err := q.Query(ctx, `SELECT p.id, lower(coalesce(p.counterparty, '') || ' ' || coalesce(p.merchant_key, '')),
+	rows, err := q.Query(ctx, `SELECT p.id, coalesce(p.member_id, 0), lower(coalesce(p.counterparty, '') || ' ' || coalesce(p.merchant_key, '')),
 			abs(p.occurred_on - $3::date)
 		FROM txn_proposal p
 		WHERE p.household_id = $1 AND p.direction = 'debit' AND p.status <> 'rejected' AND p.amount_paise = $2
@@ -239,13 +241,13 @@ func pick(ctx context.Context, q db.Q, hh int64, merchant, ref string, amount in
 		return 0, "", err
 	}
 	type cand struct {
-		id    int64
-		payee string
-		days  int
+		id, member int64
+		payee      string
+		days       int
 	}
 	cs, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (cand, error) {
 		var c cand
-		return c, r.Scan(&c.id, &c.payee, &c.days)
+		return c, r.Scan(&c.id, &c.member, &c.payee, &c.days)
 	})
 	if err != nil {
 		return 0, "", err
@@ -261,8 +263,10 @@ func pick(ctx context.Context, q db.Q, hh int64, merchant, ref string, amount in
 		return named[0].id, "matched", nil
 	case len(named) > 1:
 		return 0, "ambiguous", nil
-	case len(cs) == 1 && cs[0].days <= 2:
-		// Card alerts often name a gateway ("PAYU*", "RAZORPAY"), not the shop.
+	case len(cs) == 1 && cs[0].days <= 2 && cs[0].member == member:
+		// Card alerts often name a gateway ("PAYU*", "RAZORPAY"), not the shop. On amount alone only
+		// the mailbox member's own payment: matching another member's would share a private payment
+		// (a ₹499 UPI to a friend) with them just because an order of the same amount reached them.
 		return cs[0].id, "matched", nil
 	case len(cs) > 1:
 		return 0, "ambiguous", nil

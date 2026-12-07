@@ -209,6 +209,27 @@ func TestSharedPayments(t *testing.T) {
 	if m := out["members"].([]any)[0].(map[string]any); m["why"] != "order" || m["status"] != "pending" {
 		t.Fatalf("asks: %v", out)
 	}
+	// An order of the same amount as Kairav's private payment to a friend, from a shop the payee
+	// doesn't name: never matched across members on amount alone.
+	friend := spend("Rs4", 49900, "RAHUL SHARMA", at.Add(-50*time.Hour))
+	var ev2 int64
+	if err := d.Sys.QueryRow(ctx, `INSERT INTO raw_event (household_id, member_id, source, source_ref, received_at, sender, body_redacted, content_sha256)
+		VALUES ($1, $2, 'gmail', 'g-2', $3, 'orders@nykaa.com', 'Order No: 99887766\nOrder Total: ₹499.00', 'y') RETURNING id`,
+		hh, dadID, at.Add(-50*time.Hour)).Scan(&ev2); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Sys.Exec(ctx, `INSERT INTO email_message (raw_event_id, household_id, member_id, envelope_from, envelope_to, header_from,
+		subject, sent_at, object_key, size_bytes, kind) VALUES ($1, $2, $3, 'orders@nykaa.com', 'dad@example.com',
+		'Nykaa <orders@nykaa.com>', 'Your Nykaa order', $4, 'mail/raw/y', 100, 'other')`, ev2, hh, dadID, at.Add(-50*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if stats, err := orders.Process(ctx, d.Sys, hh, time.Now(), 50); err != nil || stats.Read != 1 || stats.Matched != 0 {
+		t.Fatalf("amount-only order: %+v %v", stats, err)
+	}
+	if seesAsDad(friend) {
+		t.Fatal("an amount-only match shared kairav's private payment with dad")
+	}
+
 	// Running again changes nothing.
 	if stats, err := orders.Process(ctx, d.Sys, hh, time.Now(), 50); err != nil || stats.Read != 0 || stats.Matched != 0 {
 		t.Fatalf("second run: %+v %v", stats, err)
