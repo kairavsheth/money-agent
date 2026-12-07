@@ -223,6 +223,10 @@ func (a *Agent) Undo(ctx context.Context, hh, member, actionID int64) (Action, e
 			Dismiss *int64 `json:"dismiss_inbox"`
 			Forget  *int64 `json:"forget_note"`
 			Cancel  *int64 `json:"cancel_obligation"`
+			Restore *struct {
+				ObligationID int64         `json:"obligation_id"`
+				Before       oblig.SubInfo `json:"before"`
+			} `json:"restore_subscription"`
 			Untag   *struct {
 				ContextID int64   `json:"context_id"`
 				EntryIDs  []int64 `json:"entry_ids"`
@@ -244,6 +248,10 @@ func (a *Agent) Undo(ctx context.Context, hh, member, actionID int64) (Action, e
 			}
 		case u.Cancel != nil:
 			if err := oblig.Cancel(ctx, tx, hh, *u.Cancel); err != nil {
+				return err
+			}
+		case u.Restore != nil:
+			if err := oblig.RestoreSubscription(ctx, tx, hh, u.Restore.ObligationID, u.Restore.Before); err != nil {
 				return err
 			}
 		case u.Forget != nil:

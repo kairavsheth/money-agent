@@ -150,6 +150,20 @@ func Escalate(ctx context.Context, q db.Q, hh int64, now time.Time) (EscalateRes
 				continue
 			}
 			due := *o.dueBy
+			if t.After(due.AddDate(0, 0, missedAfterDays)) {
+				// The member said they'd cancel it (or the trial they meant to drop) and no charge
+				// came: it is cancelled, not missed.
+				info, err := loadSubInfo(ctx, q, o.id)
+				if err != nil {
+					return res, err
+				}
+				if info.Verdict != nil && *info.Verdict == "cancel" {
+					if err := Cancel(ctx, q, hh, o.id); err != nil {
+						return res, err
+					}
+					continue
+				}
+			}
 			for i := 0; i < 24 && t.After(due.AddDate(0, 0, missedAfterDays)); i++ {
 				if err := item(inbox.Item{MemberID: o.member, Kind: KindSubscriptionAlert,
 					DedupeKey: fmt.Sprintf("sub_missed:%d:%s", o.id, due.Format("2006-01-02")),
