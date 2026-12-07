@@ -356,6 +356,79 @@ Once a week it gives a 2-minute review of what changed, what's due and what need
 
 **Autonomy ladder:** auto-posting starts at confidence 0.97, at least 3 prior confirmations for the merchant, and a ₹5,000 cap. A scope widens after 30 days with under 1% of auto-posts edited. It shuts off automatically if edits exceed 2% in 14 days.
 
+## Feature catalogue
+
+Kairav's full list (2026-12-07). ★ marks his priorities. Each item names the work package that builds it; the phased plan with status per item is the Claude Doc "Money agent: next phases plan" (https://claude.ai/artifact/4Tg7PXfoaGB4yn4htKJJ3S). Every package reads its facts from email, SMS, statements or Splitwise first, gives the agent a read tool for what it stores, asks through cards, and keeps money entries behind the gate.
+
+**The agent itself**
+
+- ★ The agent sees everything the household has: obligations and dues, bills, deadlines, balances (accounts, member dues, cash floats), budgets, holdings and the tax plan, and where each transaction came from (A1).
+- ★ App screens for Ask: cited entries you tap to open, follow-up questions, "think harder"; a weekly 2-minute review page: what changed, what's due, what needs a decision (A2).
+- ★ Tuning on real data: each card scored useful, wrong or noise, then prompts, thresholds and silencing adjusted (A3).
+
+**Money moving within the family**
+
+- ★ Allowances and money requests: recurring pocket money with an optional budget; "request ₹2,000 for books" is approved with a prefilled UPI link, and the UPI debit closes it (F1).
+- ★ Cash tracking: "gave Mom ₹5,000 cash" opens a float that her dictated spends draw down (F2).
+- ★ Domestic staff: salaries for cook, driver and help, plus advances, leave and festival bonuses, mostly cash or UPI with nothing else to match against (F2).
+- Loans to relatives and friends, with gentle reminders (N1).
+- Gift ledger for weddings and festivals: who gave what, so you know what to give back (N1).
+
+**Running the household**
+
+- ★ Who owns each recurring bill (electricity, gas, broadband, society maintenance, rent, school or college fees): payer, due date, alerts when unpaid or when the amount jumps. Bills are found from biller emails and SMS (H1).
+- ★ Family deadline calendar: insurance renewals and premiums, FD maturities, SIP dates, property tax, vehicle insurance and PUC, fee deadlines, each sent to the person responsible and addable to the phone calendar (H1).
+- Shared goals (a family trip, education, a wedding) showing each member's contribution (N2).
+- Delegation: "Dad's travelling till Sunday, send his card questions to Mom" (N4).
+
+**Protection**
+
+- Medical bills and insurance claims, with the expected insurer reimbursement tracked as money owed (L1).
+- Emergency information: which accounts, policies and investments exist, nominees, where the documents are; a chosen member can open it in an emergency (L1).
+
+**Catching problems**
+
+- ★ Failed UPI or card payments where money left but never came back open a refund obligation automatically (C1).
+- ★ Duplicate charges, unknown merchants, and charges above your usual for a merchant, as deterministic cards the model only words (C1).
+- ★ Subscription creep: free trials about to convert, price hikes, services you've stopped using, and a list of every active autopay mandate (C2).
+- Forex markup and international fees after a trip abroad (L2).
+
+**After you buy something**
+
+- ★ Return-window and warranty reminders, read from invoice emails and linked to the transaction (C3).
+- Orders charged but never delivered (C3).
+- The real cost of "no-cost EMI" deals, and EMI schedules (L2).
+- Price drops after purchase, where the seller offers price protection (L2).
+
+**Cards**
+
+- ★ Statement and due-date tracking, with a warning before you pay only the minimum (C4).
+- Reward points about to expire (C4).
+
+**Planning**
+
+- ★ Budgets for trips, events and any other purpose, with burn rate: "70% spent, 3 days left" (phase 0).
+- A 30-day cash-flow forecast from bills, SIPs and subscriptions against your balance (N2).
+- Sinking funds for annual costs like insurance, domains and card fees, plus savings goals (N2).
+
+**Investments and tax**
+
+- ★ LTCG harvesting nudges before 31 March, and loss harvesting, per owner (T1).
+- Missed SIPs, dividends that never arrived, and IPO money still blocked after a non-allotment (N3).
+- Advance-tax dates (T1), and mismatches between your ledger and AIS/26AS (N3).
+- A filing pack at year end with gains, documents and the AIS reconciliation (T1, N3).
+
+**People**
+
+- Money lent or borrowed outside Splitwise: "lent 2k cash to X" (N1).
+- Shared subscriptions split automatically (C2).
+- Gift and occasion budgets (N1).
+
+**Actions it can take, with your approval**
+
+- Drafted refund or dispute emails that open in your mail app, Splitwise reminders and expenses, prefilled UPI links, and phone calendar entries for due dates (N4, H1).
+- A weekly 2-minute review: what changed, what's due, and what needs a decision (A2).
+
 ## Data model and privacy
 
 The ledger, lots and rules tables from `schema.sql` stay. P0 adds them in one migration:
