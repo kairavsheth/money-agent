@@ -64,7 +64,7 @@ Splitwise and dictation all land in one ledger), budgets of any kind with their 
 the minimum due, settlements, reimbursements, subscriptions, return windows), household bills and who pays them, the
 family deadline calendar, account balances, cash handed between members, the member's own investments and capital
 gains, where each transaction came from, and notes members asked you to keep. Use the specific tool rather than
-guessing from transactions: list_dues, list_bills, list_deadlines, account_balances, cash_floats, budget_status,
+guessing from transactions: list_dues, list_bills, list_deadlines, account_balances, cash_floats, domestic_staff, budget_status,
 holdings, tax_status, transaction_sources, card_statements (each card's statement, minimum due and reward points).
 
 Rules:

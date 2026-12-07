@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/kairavsheth/money-agent/backend/money"
+	"github.com/kairavsheth/money-agent/backend/staff"
 )
 
 // IST is the household's calendar.
@@ -29,6 +30,7 @@ const (
 	Reminder = "reminder"
 	Question = "question"
 	Context  = "context"
+	Staff    = "staff"
 	Unknown  = "unknown"
 )
 
@@ -53,6 +55,10 @@ type Intent struct {
 	Person         string `json:"person,omitempty"`
 	PersonMemberID *int64 `json:"person_member_id,omitempty"`
 
+	// Staff: pay or leave for someone who works for the household (Person: a name or a role word).
+	StaffKind string  `json:"staff_kind,omitempty"` // salary | advance | bonus | leave | "" (pay: salary when it fits, else asked)
+	Days      float64 `json:"days,omitempty"`
+
 	// Reminder.
 	ReminderKind string `json:"reminder_kind,omitempty"` // refund | todo
 	Text         string `json:"text,omitempty"`
@@ -71,6 +77,8 @@ type Intent struct {
 
 	Confidence float64  `json:"confidence"`
 	Unsure     []string `json:"unsure,omitempty"` // why the reading is not sure
+
+	staffDone bool // already routed to staff: an expense, not another staff lookup
 }
 
 // Sure is the confidence at or above which a deterministic reading acts without asking.
@@ -120,6 +128,9 @@ func Parse(transcript string, now time.Time) Intent {
 	case amt > 0 && isBudgetContext(t):
 		in.Intent = Context
 		parseBudgetContext(t, amtText, today, &in)
+	case isStaff(t, amt):
+		in.Intent = Staff
+		in.AmountPaise = parseStaff(t, amt, &in)
 	case amt > 0 && isFloat(t):
 		in.Intent = Float
 		parseFloat(t, &in)
@@ -144,7 +155,7 @@ func Parse(transcript string, now time.Time) Intent {
 		in.Confidence = 0.2
 		in.Unsure = append(in.Unsure, "no amount or known phrase")
 	}
-	if (in.Intent == Expense || in.Intent == Split || in.Intent == Float) && in.AmountPaise <= 0 {
+	if (in.Intent == Expense || in.Intent == Split || in.Intent == Float || in.Intent == Staff && in.StaffKind != "leave") && in.AmountPaise <= 0 {
 		in.unsure("no amount", 0.3)
 	}
 	return in
@@ -938,4 +949,90 @@ func CategoryFor(s string) string {
 		}
 	}
 	return ""
+}
+
+// ---------------------------------------------------------------------------
+// Staff: "gave the cook 2000 advance", "driver salary 18000 paid", "maid on leave 2 days",
+// "Sunita ko 1000 advance diye", "Diwali bonus 5000 to the driver".
+
+var (
+	staffLeave = regexp.MustCompile(`\b(leave|chutti|chhutti|absent|didn'?t come|did not come|nahi aayi|nahi aaya|nahin aayi|nahin aaya)\b`)
+	staffPay   = regexp.MustCompile(`\b(advance|udhaar|udhar|bonus|inaam|salary|salaries|pagar|tankha|tankhwah|wages?)\b`)
+	staffDays  = regexp.MustCompile(`\b(\d+(?:\.5)?|one|two|three|four|five|ek|do|teen|char|paanch)\s*(?:days?|din)\b`)
+	staffDayN  = map[string]float64{"one": 1, "ek": 1, "two": 2, "do": 2, "three": 3, "teen": 3, "four": 4, "char": 4, "five": 5, "paanch": 5}
+)
+
+func isStaff(t string, amt int64) bool {
+	role := staff.HasRoleWord(t)
+	if staffLeave.MatchString(t) {
+		// Leave: a role word, or a name before the leave words ("Sunita on leave", "Ramesh didn't come").
+		return role || leaveName(t) != ""
+	}
+	if amt <= 0 {
+		return false
+	}
+	if role {
+		return true // "paid the cook 8000", "gave driver 500 for petrol" (the kind is worked out later)
+	}
+	// A name with pay words: "gave Sunita 2000 advance", "Ramesh ko salary 15000 di".
+	return staffPay.MatchString(t) && !strings.Contains(t, "credited") && (floatGave.MatchString(t) || floatKo.MatchString(t) || floatGaveTo.MatchString(t))
+}
+
+var leaveNameRe = regexp.MustCompile(`^([a-z]+)\s+(?:is\s+|was\s+|on\s+|ne\s+|ki\s+|ka\s+|took\s+|has\s+taken\s+)*(?:on\s+)?(?:leave|chutti|chhutti|absent|didn|did not|nahi|nahin)`)
+
+func leaveName(t string) string {
+	if m := leaveNameRe.FindStringSubmatch(t); m != nil && !notPeople[m[1]] && m[1] != "i" && m[1] != "we" {
+		return m[1]
+	}
+	return ""
+}
+
+// parseStaff fills a staff reading and returns the amount (none for leave: "2 days" isn't money).
+func parseStaff(t string, amt int64, in *Intent) int64 {
+	in.PaidWith = ""
+	if hasAnyWord(t, "cash", "naqad", "nakad") {
+		in.PaidWith = "cash"
+	}
+	person := staff.RoleOf(t)
+	if person == "" {
+		person = leaveName(t)
+	}
+	if person == "" {
+		if m := floatGave.FindStringSubmatch(t); m != nil && !notPeople[m[1]] {
+			person = m[1]
+		} else if m := floatGaveTo.FindStringSubmatch(t); m != nil && !notPeople[m[1]] {
+			person = m[1]
+		} else if m := floatKo.FindStringSubmatch(t); m != nil && !notPeople[m[1]] {
+			person = m[1]
+		}
+	}
+	in.Person = person
+	if person == "" {
+		in.unsure("who?", 0.5)
+	}
+	if staffLeave.MatchString(t) && !staffPay.MatchString(t) {
+		in.StaffKind = "leave"
+		in.Days = 1
+		if m := staffDays.FindStringSubmatch(t); m != nil {
+			if n, ok := staffDayN[m[1]]; ok {
+				in.Days = n
+			} else if f, err := strconv.ParseFloat(m[1], 64); err == nil && f > 0 && f <= 31 {
+				in.Days = f
+			}
+		}
+		in.AmountText = ""
+		return 0
+	}
+	switch {
+	case hasAnyWord(t, "advance", "udhaar", "udhar"):
+		in.StaffKind = "advance"
+	case hasAnyWord(t, "bonus", "inaam") || strings.Contains(t, "diwali"):
+		in.StaffKind = "bonus"
+	case hasAnyWord(t, "salary", "salaries", "pagar", "tankha", "tankhwah", "wage", "wages"):
+		in.StaffKind = "salary"
+	}
+	if m := forWhat.FindStringSubmatch(t); m != nil {
+		in.What = cleanWhat(m[1])
+	}
+	return amt
 }

@@ -710,3 +710,16 @@ Migration 087 (`subscription_info`, `mandate`, `mandate_entry_seen`); 088–089 
 - **Shared**: once the member split a charge, "Split X every time?"; yes marks each later charge's proposal with the same people or Splitwise group, so it isn't asked again. Creating the Splitwise expense is still N4 (after confirmation).
 - Agent: `list_subscriptions` (read), `update_subscription` (context lane, undoable). App 0.7.0: "Subscriptions and autopay" page in the menu.
 - Exit check pending real data: trial and price wording from real mail; mandate narrations from real statements.
+
+## F2 Cash and domestic staff (built, synthetic data only)
+
+Migrations 093 (`staff`, `staff_event`, dictation intent `staff`) and 094 (inbox kinds `staff_found`, `staff_payday`, `staff_payment`, `staff_bonus`); 095–096 left free. Package `backend/staff`, run by the family job every 15 minutes.
+
+- **Cash**: floats already worked ("gave Mom ₹5,000 cash", her dictated spends draw it down). New: an ATM withdrawal (bank SMS/alert/email saying ATM, cash withdrawal, NFS WDL...) is suggested as cash moved to the account owner's wallet (`Assets:Cash:<name>`), so cash spends draw on real cash; the member or the gate still confirms it. Staff paid in cash by someone holding a float draws the float.
+- **Found from payments**: the same UPI payee, about the same amount (±25%), around the same day, in 2+ of the last 4 months, not a business or known merchant, not an autopay and not something the household filed elsewhere, becomes a "Do they work for you?" card (Cook / Driver / Help / Not staff). Confirming links the last 60 days of their payments as salary; "Not staff" never asks again.
+- **Pay**: later payments to them link as the month's salary when within 30% of what is due and it isn't paid yet; anything else gets "₹2,000 to Ramesh: what was it?" (Salary / Advance / Bonus / Other). Cash pay is said ("paid the cook 8000", "Sunita ko 2500 advance diye") or tapped on the pay-day card, and becomes an ordinary proposal (category Expenses:Home:Staff, spent for the family) from the payer's float or wallet, behind the gate.
+- **Pay-day card**: cash salaries on the pay day, UPI ones 3 days after if no payment showed up: salary, less leave beyond the paid days (only when the household turns on "cut for leave"), less the advance held back (all of it, or a set amount a month), plus bonuses owed. "Paid ₹X cash", "Pay by UPI", "Not yet", or words ("paid 7,500", "2 days leave", "advance 1000").
+- **Leave**: "maid on leave 2 days", "Ramesh didn't come today" (dictation), or words on any staff card.
+- **Bonus**: three weeks before Diwali (dates 2026–2030 in code), one card per person: last Diwali's bonus or a month's salary, "Gave ₹X cash" or "Add to next salary".
+- Agent read tool `domestic_staff`. App 0.8.0: "Staff: cook, driver, help" page (confirm people found, this month's pay, recent records, words per person, add someone).
+- Not yet: other festivals' bonuses; spreading a leave cut over a different month length than 30 days.
