@@ -8,16 +8,18 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/kairavsheth/money-agent/backend/cardstmt"
 	"github.com/kairavsheth/money-agent/backend/db"
 )
 
 // RunResult is one pass of the "obligations" tick job.
 type RunResult struct {
-	CardBillsOpened     int            `json:"card_bills_opened"`
-	SubscriptionsOpened int            `json:"subscriptions_opened"`
-	MandateCharges      int            `json:"mandate_charges"`
-	Match               MatchResult    `json:"match"`
-	Escalate            EscalateResult `json:"escalate"`
+	CardNotices         cardstmt.Result `json:"card_notices"`
+	CardBillsOpened     int             `json:"card_bills_opened"`
+	SubscriptionsOpened int             `json:"subscriptions_opened"`
+	MandateCharges      int             `json:"mandate_charges"`
+	Match               MatchResult     `json:"match"`
+	Escalate            EscalateResult  `json:"escalate"`
 }
 
 // Run is the household's obligations pass: detect subscriptions from the ledger, match (so a payment
@@ -26,6 +28,11 @@ type RunResult struct {
 func Run(ctx context.Context, q db.Q, hh int64, now time.Time) (RunResult, error) {
 	var res RunResult
 	var err error
+	// Card statements and reward points the bank's own SMS and emails state (C4): read first, so the
+	// card bills below open from them too.
+	if res.CardNotices, err = cardstmt.Scan(ctx, q, hh, now); err != nil {
+		return res, fmt.Errorf("card notices: %w", err)
+	}
 	if res.SubscriptionsOpened, err = DetectSubscriptions(ctx, q, hh, now); err != nil {
 		return res, fmt.Errorf("subscriptions: %w", err)
 	}

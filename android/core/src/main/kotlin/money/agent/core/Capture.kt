@@ -8,7 +8,13 @@ import java.time.OffsetDateTime
 import java.time.format.DateTimeFormatter
 
 /** What the phone keeps for one captured alert. [rawText] never leaves the device. */
-data class Captured(val event: CaptureEvent, val rawText: String, val receivedAt: OffsetDateTime)
+data class Captured(
+    val event: CaptureEvent,
+    val rawText: String,
+    val receivedAt: OffsetDateTime,
+    /** A card statement, payment due or reward points notice: sent up unparsed, never nudged. */
+    val notice: Boolean = false,
+)
 
 /**
  * Decides which alerts are captured and turns them into events. Every alert that looks financial is
@@ -33,6 +39,27 @@ class CapturePolicy(
         """\b(debited|credited|spent|paid|sent|received|withdrawn|deposited|txn|transaction|purchase|refund(?:ed)?|transferred|charged|auto-?debit|mandate)\b""",
         RegexOption.IGNORE_CASE,
     )
+    /**
+     * A credit card's statement, payment due or reward points notice ("Total Amt Due Rs X, Min Amt Due
+     * Rs Y, pay by ...", "1,250 reward points expire on ..."). Not a payment, but the backend reads the
+     * card's dues and points from it, so it goes up unparsed instead of being dropped.
+     */
+    private val cardWord = Regex("""\bcredit\s*card\b|\bcard\s+(?:ending|no\.?|xx)|\bcard\s*(?:xx|\*{2,})\d{4}""", RegexOption.IGNORE_CASE)
+    private val dueWord = Regex(
+        """\b(?:total\s+(?:amt\.?|amount)?\s*(?:due|dues|outstanding|payable)|min(?:imum|\.)?\s+(?:amt\.?\s+|amount\s+)?due|is\s+due\s+on|due\s+date)\b""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val pointsExpiring = Regex(
+        """\b(?:reward\s+)?points?\b[^.\n]{0,80}?\b(?:expir\w*|lapse\w*)\b""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private val spendWord = Regex("""\b(?:spent|debited|used\s+for|txn\s+of|transaction\s+of|received)\b""", RegexOption.IGNORE_CASE)
+
+    fun isCardNotice(text: String): Boolean =
+        cardWord.containsMatchIn(text) && !spendWord.containsMatchIn(text) &&
+            (dueWord.containsMatchIn(text) || pointsExpiring.containsMatchIn(text))
+
     private val otpOnly = Regex("""\b(otp|one[- ]time password|verification code)\b""", RegexOption.IGNORE_CASE)
 
     fun shouldCapture(source: Source, sender: String, text: String): Boolean {
@@ -44,6 +71,7 @@ class CapturePolicy(
             Source.NOTIFICATION -> registry.knowsSender(source, sender) && looksLikeTxn(text)
             Source.SMS -> when {
                 SenderIds.isPersonal(sender) -> false
+                isCardNotice(text) -> true
                 registry.knowsSender(source, sender) -> true
                 ruleEngine?.knowsSender(sender) == true -> true
                 // An unknown business header (a bank we have no template for yet) that reads like a
@@ -64,6 +92,22 @@ class CapturePolicy(
         contextId: Long? = null,
     ): Captured? {
         if (!shouldCapture(source, sender, text)) return null
+        // A payment the rule engine reads stays a payment, whatever else it mentions.
+        if (source == Source.SMS && isCardNotice(text) &&
+            ruleEngine?.read(sender, text, receivedAt) !is RuleEngine.Reading.Txn
+        ) {
+            val event = CaptureEvent(
+                clientId = clientId,
+                source = source,
+                sender = sender.trim(),
+                textRedacted = Redactor.redact(text),
+                receivedAt = receivedAt.format(DateTimeFormatter.ISO_OFFSET_DATE_TIME),
+                placeId = null,
+                parsed = null,
+                contextId = null,
+            )
+            return Captured(event, text, receivedAt, notice = true)
+        }
         val reading = if (source == Source.SMS) ruleEngine?.read(sender, text, receivedAt) else null
         when (reading) {
             // An OTP, or a balance or statement message: nothing to record.
