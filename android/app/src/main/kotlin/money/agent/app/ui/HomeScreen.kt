@@ -148,7 +148,9 @@ fun HomeScreen(vm: MainViewModel, openPage: (Page) -> Unit, openTxn: (entryId: L
     LaunchedEffect(undo) {
         val u = undo ?: return@LaunchedEffect
         val r = snackbar.showSnackbar(u.message, actionLabel = "Undo", duration = SnackbarDuration.Short)
-        if (r == SnackbarResult.ActionPerformed) vm.undoFile(u.cardId)
+        if (r == SnackbarResult.ActionPerformed) {
+            if (u.restoreAccountId != null) vm.restoreAccount(u.restoreAccountId) else vm.undoFile(u.cardId)
+        }
         vm.undo.value = null
     }
     LaunchedEffect(Unit) { vm.loadCategories() }

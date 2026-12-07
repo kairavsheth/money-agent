@@ -193,8 +193,13 @@ func TestCardActions(t *testing.T) {
 	}
 	if _, out := kairav.json("GET", "/home", nil); func() bool {
 		for _, c := range out["cards"].([]any) {
-			if c.(map[string]any)["kind"] == "registry_prompt" {
-				return true
+			if c.(map[string]any)["kind"] != "registry_prompt" {
+				continue
+			}
+			for _, a := range c.(map[string]any)["actions"].([]any) {
+				if a.(map[string]any)["path"] == regPath {
+					return true
+				}
 			}
 		}
 		return false
@@ -233,7 +238,7 @@ func TestCardActions(t *testing.T) {
 	if st, _ := kairav.json("DELETE", regPath, nil); st != 200 {
 		t.Fatalf("archive again: %d", st)
 	}
-	if _, out := kairav.json("GET", "/accounts", nil); len(out["accounts"].([]any)) != 1 { // the ICICI one Kairav handed to Dad
+	if _, out := kairav.json("GET", "/accounts", nil); len(out["accounts"].([]any)) != 2 { // the two ICICI ones
 		t.Fatalf("archived account listed: %v", out)
 	}
 	// (It is a bank account now, after the kind was fixed.)

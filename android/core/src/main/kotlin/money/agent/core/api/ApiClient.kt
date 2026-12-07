@@ -226,6 +226,10 @@ class ApiClient(
         call<Unit, Unit>("DELETE", "/accounts/$id", null, null, null)
     }
 
+    /** Undo for removeAccount. */
+    fun restoreAccount(id: Long): RegistryAccount =
+        call<Unit, RegistryAccount>("POST", "/accounts/$id/restore", null, null, RegistryAccount.serializer())
+
     fun backfill(): BackfillStatus = call("GET", "/backfill", null, null, BackfillStatus.serializer())
 
     fun startBackfill(since: String): BackfillStatus =

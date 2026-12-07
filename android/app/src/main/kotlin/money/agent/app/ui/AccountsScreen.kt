@@ -1,6 +1,7 @@
 package money.agent.app.ui
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -24,6 +25,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -52,6 +57,16 @@ fun AccountsScreen(vm: MainViewModel) {
     val ui by vm.accounts.collectAsStateWithLifecycle()
     var editing by remember { mutableStateOf<Long?>(null) }
     LaunchedEffect(Unit) { vm.refreshAccounts() }
+    val undo by vm.undo.collectAsStateWithLifecycle()
+    val snackbar = remember { SnackbarHostState() }
+    LaunchedEffect(undo) {
+        val u = undo ?: return@LaunchedEffect
+        val id = u.restoreAccountId ?: return@LaunchedEffect
+        val r = snackbar.showSnackbar(u.message, actionLabel = "Undo", duration = SnackbarDuration.Long)
+        if (r == SnackbarResult.ActionPerformed) vm.restoreAccount(id)
+        vm.undo.value = null
+    }
+    Box(Modifier.fillMaxSize()) {
     LazyColumn(
         Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 32.dp),
@@ -87,6 +102,8 @@ fun AccountsScreen(vm: MainViewModel) {
             item { Text("Accounts", style = MaterialTheme.typography.labelLarge, color = HomeColors.Muted, modifier = Modifier.padding(top = 12.dp)) }
             items(rest, key = { "a${it.id}" }) { a -> AccountRow(vm, a) { editing = a.id } }
         }
+    }
+    SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter))
     }
     editing?.let { id -> AccountEditor(vm, id.takeIf { it > 0 }) { editing = null } }
 }

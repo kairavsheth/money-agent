@@ -107,7 +107,7 @@ All requests are HTTPS to the Cloud Run service. Every phone request is signed w
 | `GET  /timeline` | History and search: one row per transaction (`?q=`, `?context_id=`, `?before=`, `?days=`) |
 | `POST /inbox/{id}/dismiss` | "Got it" on a card |
 | `GET /proposals/{id}/card`, `POST /proposals/{id}/reply`, `POST /proposals/{id}/say` | A payment as an editable card (also after it was filed); a reply in the member's own words (typed or spoken) that is read and filed; `say` only reads it back |
-| `PATCH/DELETE /accounts/{id}`, `POST /accounts/{id}/reply` | Rename an account, fix its kind, bank or digits, hand it to another member, set who uses it, confirm one registered from a message; DELETE is "not ours" (new payments ignored, history kept); reply takes "Dad's", a name or "not ours" in words |
+| `PATCH/DELETE /accounts/{id}`, `POST /accounts/{id}/restore`, `POST /accounts/{id}/reply` | Rename an account, fix its kind, bank or digits, hand it to another member, set who uses it, confirm one registered from a message; DELETE is "not ours" (new payments ignored, history and unanswered payments kept, hidden); restore is its Undo; reply takes "Dad's" or a name, and answers "not ours" with a question (words never archive) |
 | `POST /ask` | Chat with the agent |
 | `POST /contacts/link` | Link a contact to a Splitwise user and UPI IDs (phone hash only) |
 | `POST/GET/DELETE /splitwise/link` | The member links (consent URL), checks or unlinks their own Splitwise through Composio |

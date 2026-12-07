@@ -908,7 +908,7 @@ var categoryWords = []struct {
 	{"Expenses:Transport:Fuel", []string{"petrol", "diesel", "fuel", "cng"}},
 	{"Expenses:Transport:Public", []string{"bus", "metro", "train", "local", "toll", "parking"}},
 	{"Expenses:Food:Delivery", []string{"swiggy", "zomato"}},
-	{"Expenses:Food:Dining", []string{"lunch", "dinner", "breakfast", "restaurant", "cafe", "coffee", "chai", "tea", "snacks", "nashta", "khana"}},
+	{"Expenses:Food:Dining", []string{"lunch", "dinner", "breakfast", "restaurant", "cafe", "coffee", "chai", "tea", "snacks", "nashta", "khana", "ice cream", "icecream", "dessert"}},
 	{"Expenses:Food:Groceries", []string{"groceries", "grocery", "sabzi", "sabji", "vegetables", "veggies", "fruits", "market", "kirana", "milk", "doodh", "ration", "bazaar", "mandi"}},
 	{"Expenses:Health:Medical", []string{"medicine", "medicines", "doctor", "pharmacy", "chemist", "dawai", "dawa", "hospital", "clinic"}},
 	{"Expenses:Home:Staff", []string{"maid", "cook", "bai", "driver", "watchman", "gardener", "staff"}},

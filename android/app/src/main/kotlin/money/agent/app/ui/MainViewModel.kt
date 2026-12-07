@@ -633,7 +633,13 @@ class MainViewModel @Inject constructor(
                     }
                     val cur = _home.value
                     _home.value = cur.copy(running = null, hidden = if (msg == null && a.clears) cur.hidden + card.id else cur.hidden)
-                    toast.value = msg ?: a.done
+                    val removed = ACCOUNT_PATH.matchEntire(path)?.groupValues?.get(1)?.toLongOrNull()
+                    if (msg == null && method == "DELETE" && removed != null) {
+                        // "Not ours" stops tracking an account: offer Undo instead of a plain toast.
+                        undo.value = Undo(card.id, a.done ?: "Stopped tracking it", restoreAccountId = removed)
+                    } else {
+                        toast.value = msg ?: a.done
+                    }
                     if (msg == null) refreshHome()
                 }
             }
@@ -641,7 +647,7 @@ class MainViewModel @Inject constructor(
     }
 
     /** A filed card the member can still take back: the snackbar offers Undo. */
-    data class Undo(val cardId: String, val message: String)
+    data class Undo(val cardId: String, val message: String, val restoreAccountId: Long? = null)
 
     val undo = MutableStateFlow<Undo?>(null)
     private val pendingFiles = mutableMapOf<String, Pair<Job, Answer>>()
@@ -667,6 +673,18 @@ class MainViewModel @Inject constructor(
             if (msg != null) { unhide(card.id); toast.value = msg } else refreshHome()
         }
         pendingFiles[card.id] = job to a
+    }
+
+    /** Undo for "Not ours": the account is tracked again and its unanswered payments come back. */
+    fun restoreAccount(id: Long) {
+        viewModelScope.launch {
+            val err = withContext(Dispatchers.IO) {
+                val api = engine.api() ?: return@withContext "Register this phone first"
+                try { api.restoreAccount(id); null } catch (e: ApiException) { friendly(e) } catch (e: IOException) { "Couldn't reach the server" }
+            }
+            toast.value = err ?: "Tracking it again"
+            refreshAccounts(); refreshHome()
+        }
     }
 
     fun undoFile(cardId: String) {
@@ -874,7 +892,10 @@ class MainViewModel @Inject constructor(
                 try { api.removeAccount(id); null } catch (e: ApiException) { friendly(e) } catch (e: IOException) { "Couldn't reach the server" }
             }
             done(err)
-            if (err == null) { refreshAccounts(); refreshHome(); toast.value = "Removed: its new payments will be ignored" }
+            if (err == null) {
+                refreshAccounts(); refreshHome()
+                undo.value = Undo("account/$id", "Stopped tracking it. New payments on it are ignored", restoreAccountId = id)
+            }
         }
     }
 
@@ -965,6 +986,8 @@ class MainViewModel @Inject constructor(
         }
     }
 }
+
+private val ACCOUNT_PATH = Regex("/accounts/(\\d+)")
 
 /** How long a tapped card can still be taken back. */
 const val UNDO_MS = 4_000L
