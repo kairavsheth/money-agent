@@ -260,7 +260,7 @@ fun HomeScreen(vm: MainViewModel, openPage: (Page) -> Unit, openTxn: (entryId: L
     }
 
     when (sheet) {
-        Sheet.SEARCH, Sheet.HISTORY -> HistorySheet(vm, focusSearch = sheet == Sheet.SEARCH, contextId = historyContext, contexts = plans.contexts) { sheet = null }
+        Sheet.SEARCH, Sheet.HISTORY -> HistorySheet(vm, focusSearch = sheet == Sheet.SEARCH, contextId = historyContext, contexts = plans.contexts, openTxn = openTxn) { sheet = null }
         Sheet.PENDING -> PendingSheet(vm, plans, openPage = { sheet = null; openPage(it) }) { sheet = null }
         null -> {}
     }
@@ -427,7 +427,7 @@ private fun MicDock(modifier: Modifier, onTap: () -> Unit) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun HistorySheet(vm: MainViewModel, focusSearch: Boolean, contextId: Long?, contexts: List<MoneyContext>, onClose: () -> Unit) {
+private fun HistorySheet(vm: MainViewModel, focusSearch: Boolean, contextId: Long?, contexts: List<MoneyContext>, openTxn: (Long?, Long?) -> Unit, onClose: () -> Unit) {
     val h by vm.history.collectAsStateWithLifecycle()
     var text by remember { mutableStateOf("") }
     var ctx by remember { mutableStateOf(contextId) }
@@ -488,7 +488,7 @@ private fun HistorySheet(vm: MainViewModel, focusSearch: Boolean, contextId: Lon
                     lastDate = r.date
                     item(key = "d" + r.date) { Text(dayLabel(r.date), style = MaterialTheme.typography.labelLarge, color = HomeColors.Muted, modifier = Modifier.padding(top = 8.dp)) }
                 }
-                item(key = r.key) { TxnRow(r) { r.proposalId?.let { vm.openTxn(it) } } }
+                item(key = r.key) { TxnRow(r, onSources = { openTxn(r.entryId, null) }) { r.proposalId?.let { vm.openTxn(it) } } }
             }
             if (h.nextBefore != null && h.rows.isNotEmpty()) {
                 item {
@@ -502,13 +502,18 @@ private fun HistorySheet(vm: MainViewModel, focusSearch: Boolean, contextId: Lon
 }
 
 @Composable
-private fun TxnRow(r: TimelineRow, onOpen: () -> Unit) {
-    Surface(shape = RoundedCornerShape(14.dp), color = Color.White, modifier = Modifier.fillMaxWidth(), onClick = onOpen, enabled = r.proposalId != null) {
+private fun TxnRow(r: TimelineRow, onSources: () -> Unit, onOpen: () -> Unit) {
+    // A payment the member can't edit opens where it came from instead.
+    Surface(shape = RoundedCornerShape(14.dp), color = Color.White, modifier = Modifier.fillMaxWidth(), onClick = if (r.proposalId != null) onOpen else onSources) {
         Row(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(r.narration, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 val meta = listOf(r.category.ifEmpty { if (r.kind == "transfer") "Transfer" else "" }, r.account) + r.contexts
-                Text(meta.filter { it.isNotBlank() }.joinToString(" · "), style = MaterialTheme.typography.labelMedium, color = HomeColors.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(meta.filter { it.isNotBlank() }.joinToString(" · "), style = MaterialTheme.typography.labelMedium, color = HomeColors.Muted,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                    SourceIcons(r.sources, r.place, onClick = onSources)
+                }
             }
             val sign = when { r.amountPaise < 0 -> "−"; r.kind == "income" -> "+"; else -> "" }
             Text(sign + rupees(kotlin.math.abs(r.amountPaise)), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold,

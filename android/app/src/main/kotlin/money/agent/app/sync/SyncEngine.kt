@@ -37,6 +37,7 @@ class SyncEngine @Inject constructor(
     private val answers: AnswerDao,
     private val nudger: Nudger,
     private val policy: CapturePolicy,
+    private val locations: money.agent.app.location.LocationTracker,
 ) {
     enum class Outcome { DONE, RETRY, AUTH_FAILED, NOT_REGISTERED }
 
@@ -54,6 +55,8 @@ class SyncEngine @Inject constructor(
             sendEvents(api)
             sendAnswers(api)
             nudgeServerProposals(api)
+            // Location is extra: a failed upload is retried next time and never fails the sync.
+            runCatching { locations.upload(api) }.onFailure { Log.w(TAG, "location upload", it) }
             settings.lastSyncError = null
             Outcome.DONE
         } catch (e: ApiException) {
@@ -82,7 +85,7 @@ class SyncEngine @Inject constructor(
      */
     private suspend fun postBatch(api: ApiClient, batch: List<CaptureRow>) {
         val results = try {
-            api.postEvents(batch.map(::toEvent))
+            api.postEvents(batch.map { row -> toEvent(row).copy(location = locationFor(row)) })
         } catch (e: ApiException) {
             if (e.retryable || e.unauthorized || e.status !in 400..499) {
                 captures.markAttempt(batch.map { it.id }, e.message ?: "HTTP ${e.status}")
@@ -105,6 +108,12 @@ class SyncEngine @Inject constructor(
             // Read back from the inbox: it waits on the pending list, never a notification.
             if (!synced.backfill) nudger.onSynced(synced, r)
         }
+    }
+
+    /** Where the phone was when the alert arrived; a backfilled (old) alert gets none. */
+    private suspend fun locationFor(row: CaptureRow): money.agent.core.LocationFix? {
+        if (row.backfill) return null
+        return runCatching { locations.fixFor(java.time.Instant.ofEpochMilli(row.receivedAtMillis)) }.getOrNull()
     }
 
     private suspend fun sendAnswers(api: ApiClient) {

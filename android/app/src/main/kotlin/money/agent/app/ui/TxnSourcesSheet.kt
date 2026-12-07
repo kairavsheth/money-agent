@@ -1,0 +1,237 @@
+package money.agent.app.ui
+
+import androidx.compose.animation.animateContentSize
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewModelScope
+import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import money.agent.app.sync.SyncEngine
+import money.agent.core.Money
+import money.agent.core.api.SourceKind
+import money.agent.core.api.TxnSource
+import money.agent.core.api.TxnSources
+import java.time.OffsetDateTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+import javax.inject.Inject
+
+@HiltViewModel
+class TxnSourcesViewModel @Inject constructor(private val engine: SyncEngine) : ViewModel() {
+    sealed interface State {
+        data object Loading : State
+        data class Loaded(val txn: TxnSources) : State
+        data class Failed(val message: String) : State
+    }
+
+    private val _state = MutableStateFlow<State>(State.Loading)
+    val state: StateFlow<State> = _state
+    private var key: Pair<Long?, Long?>? = null
+
+    fun load(entryId: Long?, proposalId: Long?) {
+        if (key == entryId to proposalId && _state.value is State.Loaded) return
+        key = entryId to proposalId
+        _state.value = State.Loading
+        viewModelScope.launch {
+            _state.value = try {
+                val api = engine.api() ?: throw IllegalStateException("Register this phone first")
+                val t = withContext(Dispatchers.IO) {
+                    if (entryId != null) api.txnSources(entryId) else api.proposalSources(proposalId ?: error("nothing to show"))
+                }
+                State.Loaded(t)
+            } catch (e: Exception) {
+                State.Failed(e.message ?: "Couldn't load where this came from")
+            }
+        }
+    }
+}
+
+/**
+ * Where a transaction came from: what is known about it (each fact with the small icon of what gave
+ * it), then every source behind it, newest detail last. Opened from the source icons on a History row
+ * or a card; pass the entry id when posted, else the proposal id.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun TxnSourcesSheet(entryId: Long?, proposalId: Long?, onDismiss: () -> Unit, vm: TxnSourcesViewModel = hiltViewModel()) {
+    var shown by remember(entryId, proposalId) { mutableStateOf(entryId to proposalId) }
+    LaunchedEffect(shown) { vm.load(shown.first, shown.second) }
+    val state by vm.state.collectAsStateWithLifecycle()
+    val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = false)
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheet) {
+        when (val s = state) {
+            TxnSourcesViewModel.State.Loading -> Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+            }
+            is TxnSourcesViewModel.State.Failed -> Text(s.message, Modifier.padding(24.dp), style = MaterialTheme.typography.bodyMedium)
+            is TxnSourcesViewModel.State.Loaded -> SourcesContent(s.txn) { other -> shown = other to null }
+        }
+    }
+}
+
+@Composable
+private fun SourcesContent(t: TxnSources, onOpenEntry: (Long) -> Unit) {
+    var ledger by rememberSaveable { mutableStateOf(false) }
+    LazyColumn(
+        Modifier.fillMaxWidth().navigationBarsPadding(),
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 20.dp, end = 20.dp, bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        item {
+            Text(Money.display(t.amountPaise), style = MaterialTheme.typography.headlineSmall)
+            Text(t.title.ifBlank { "Transaction" }, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(
+                listOfNotNull(dayLabelOf(t.date), statusLabel(t.status), t.place?.label).joinToString(" · "),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(12.dp))
+        }
+        if (t.facts.isNotEmpty()) {
+            items(t.facts) { f ->
+                Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(f.label, Modifier.width(84.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(f.value, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (f.from.isNotBlank()) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            SourceIcon(f.from, 12.dp, MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f))
+                            Text(SourceKind.label(f.from), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+            }
+            item { HorizontalDivider(Modifier.padding(vertical = 10.dp)) }
+        }
+        item { Text("Where this came from", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(bottom = 4.dp)) }
+        if (t.sources.isEmpty()) item { Text("Nothing recorded yet.", style = MaterialTheme.typography.bodySmall) }
+        items(t.sources) { SourceRow(it) }
+        if (t.links.isNotEmpty()) {
+            item { Text("Matched with", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 10.dp, bottom = 4.dp)) }
+            items(t.links) { l ->
+                Row(
+                    Modifier.fillMaxWidth().clickable(enabled = l.entryId != null) { l.entryId?.let(onOpenEntry) }.padding(vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(l.title, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            listOfNotNull(l.detail.ifBlank { null }, if (l.by == "you") "by you" else "by the agent").joinToString(" · "),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (l.entryId != null) Text("Open", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                }
+            }
+        }
+        if (t.entries.isNotEmpty()) {
+            item {
+                TextButton(onClick = { ledger = !ledger }, contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)) {
+                    Text(if (ledger) "Hide ledger lines" else "Ledger lines (${t.entries.sumOf { it.postings.size }})", style = MaterialTheme.typography.labelMedium)
+                }
+            }
+            if (ledger) {
+                items(t.entries) { e ->
+                    Column(Modifier.padding(bottom = 6.dp)) {
+                        Text("${e.date} · ${e.narration}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        for (p in e.postings) Row(Modifier.fillMaxWidth()) {
+                            Text(p.account, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(Money.display(p.amountPaise), style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SourceRow(s: TxnSource) {
+    var open by remember { mutableStateOf(false) }
+    Row(
+        Modifier.fillMaxWidth().clickable(enabled = s.text.isNotBlank()) { open = !open }.padding(vertical = 6.dp).animateContentSize(),
+        verticalAlignment = Alignment.Top,
+    ) {
+        Box(
+            Modifier.size(28.dp).background(MaterialTheme.colorScheme.secondaryContainer, CircleShape),
+            contentAlignment = Alignment.Center,
+        ) { SourceIcon(s.kind, 15.dp, MaterialTheme.colorScheme.onSecondaryContainer) }
+        Column(Modifier.padding(start = 12.dp).weight(1f)) {
+            Text(s.title, style = MaterialTheme.typography.bodyMedium, maxLines = if (open) 3 else 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                listOfNotNull(SourceKind.role(s.role, s.gave), timeLabel(s.at), s.member.ifBlank { null }).joinToString(" · "),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (s.gave.isNotEmpty() && s.role != "enriched") {
+                Text("Gave " + s.gave.joinToString(", "), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f))
+            }
+            if (open && s.text.isNotBlank()) {
+                Text(
+                    s.text,
+                    Modifier.padding(top = 6.dp).fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(8.dp)).padding(10.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+        }
+    }
+}
+
+private fun statusLabel(s: String): String? = when (s) {
+    "pending" -> "waiting for you"
+    "auto_posted" -> "filed automatically"
+    "rejected" -> "not a payment"
+    else -> null
+}
+
+private fun dayLabelOf(date: String): String? = runCatching {
+    java.time.LocalDate.parse(date).format(DateTimeFormatter.ofPattern("EEE d MMM", Locale.ENGLISH))
+}.getOrNull()
+
+private fun timeLabel(at: String): String? = runCatching {
+    OffsetDateTime.parse(at).atZoneSameInstant(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("d MMM, h:mm a", Locale.ENGLISH))
+}.getOrNull()

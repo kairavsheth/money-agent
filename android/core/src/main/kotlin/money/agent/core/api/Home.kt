@@ -68,6 +68,9 @@ data class CardTxn(
     @SerialName("for_options") val forOptions: List<CardOption> = emptyList(),
     val contexts: List<CardOption> = emptyList(),
     val editable: Boolean = true,
+    /** Kinds of source behind it ([SourceKind]), drawn as small icons. */
+    val sources: List<String> = emptyList(),
+    val place: String? = null,
 ) {
     val isSpend: Boolean get() = direction == "debit"
     val filed: Boolean get() = status == "confirmed" || status == "edited" || status == "auto_posted"
@@ -168,6 +171,10 @@ data class TimelineRow(
     /** spend | income | transfer */
     val kind: String,
     val contexts: List<String> = emptyList(),
+    /** Kinds of source behind it ([SourceKind]), drawn as small icons. */
+    val sources: List<String> = emptyList(),
+    /** Where it happened, e.g. "Koregaon Park, Pune". */
+    val place: String? = null,
     /** The member's own captured payment behind it, which they can change. */
     @SerialName("proposal_id") val proposalId: Long? = null,
 )

@@ -19,6 +19,10 @@ type Row struct {
 	AmountPaise int64    `json:"amount_paise"` // negative: spent; positive: came in or moved
 	Kind        string   `json:"kind"`         // spend | income | transfer
 	Contexts    []string `json:"contexts"`
+	// Sources: the kinds of source behind it (sms, notification, email, statement, splitwise,
+	// dictation, investments, manual, location), drawn as small icons; Place: where it happened.
+	Sources []string `json:"sources"`
+	Place   string   `json:"place,omitempty"`
 	// ProposalID: the member's own captured payment behind it, which they can change (GET /proposals/{id}/card).
 	ProposalID *int64 `json:"proposal_id,omitempty"`
 }
@@ -83,6 +87,7 @@ func Timeline(ctx context.Context, tx pgx.Tx, from, to time.Time, words string, 
 		if r.Contexts == nil {
 			r.Contexts = []string{}
 		}
+		r.Sources = []string{}
 		out = append(out, r)
 	}
 	return out, rows.Err()

@@ -40,4 +40,22 @@ data class CaptureEvent(
     val parsed: ParsedTxn? = null,
     /** P4: the active context (trip) the member had switched on when this arrived. */
     @SerialName("context_id") val contextId: Long? = null,
+    /** Where the phone was when the alert arrived, when location is allowed. */
+    val location: LocationFix? = null,
+)
+
+/**
+ * A coarse location fix (with the member's permission), sent with a capture or in POST /locations.
+ * The backend clusters it into a place and drops the raw fix after 30 days.
+ */
+@Serializable
+data class LocationFix(
+    val lat: Double,
+    val lon: Double,
+    @SerialName("accuracy_m") val accuracyM: Int? = null,
+    /** RFC 3339. */
+    val at: String,
+    val area: String? = null,
+    val city: String? = null,
+    val country: String? = null,
 )

@@ -121,8 +121,10 @@ private fun App(vm: MainViewModel) {
             UpdateBar(vm)
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 val p = page
+                var sourcesOf by remember { mutableStateOf<Pair<Long?, Long?>?>(null) }
                 if (p == null) {
-                    HomeScreen(vm, openPage = { page = it })
+                    HomeScreen(vm, openPage = { page = it }, openTxn = { entry, proposal -> sourcesOf = entry to proposal })
+                    sourcesOf?.let { (entry, proposal) -> TxnSourcesSheet(entry, proposal, onDismiss = { sourcesOf = null }) }
                 } else {
                     BackHandler { page = null }
                     PageFrame(p.title, onBack = { page = null }) {
@@ -317,6 +319,7 @@ private fun SetupScreen(vm: MainViewModel) {
     val perms = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { tick++ }
     val quiet by vm.settings.quietHours.collectAsStateWithLifecycle()
     val reg by vm.settings.registration.collectAsStateWithLifecycle()
+    val locations = remember { (context.applicationContext as money.agent.app.MoneyApp).locations }
 
     LazyColumn(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item { Text("Capture needs all of these", style = MaterialTheme.typography.titleMedium) }
@@ -334,6 +337,21 @@ private fun SetupScreen(vm: MainViewModel) {
             Check("Read bank and UPI app notifications", tick.let { Health.listenerEnabled(context) }) {
                 context.startActivity(Intent(AndroidSettings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
             }
+        }
+        item {
+            Check("Know where payments happen", tick.let { locations.permitted() }) {
+                perms.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+            }
+            if (tick.let { locations.permitted() }) {
+                Check("…also when the app is closed (Allow all the time)", tick.let { locations.backgroundPermitted() }) {
+                    perms.launch(arrayOf(Manifest.permission.ACCESS_BACKGROUND_LOCATION))
+                }
+            }
+            Text(
+                "Wi-Fi and cell location only, no GPS. Places each payment (area and city) and spots trips.",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            LaunchedEffect(tick) { if (locations.permitted()) locations.startPassive() }
         }
         item {
             Check("Not stopped by battery saving", tick.let { Health.batteryUnrestricted(context) }) {

@@ -125,6 +125,7 @@ object SyncScheduler {
             "heartbeat", ExistingPeriodicWorkPolicy.KEEP,
             PeriodicWorkRequestBuilder<HeartbeatWorker>(6, TimeUnit.HOURS).setConstraints(network).build(),
         )
+        money.agent.app.location.LocationWorker.schedule(context)
         wm.enqueueUniquePeriodicWork(
             "templates", ExistingPeriodicWorkPolicy.KEEP,
             PeriodicWorkRequestBuilder<TemplatesWorker>(1, TimeUnit.DAYS).setConstraints(network).build(),

@@ -44,6 +44,9 @@ type Txn struct {
 	Contexts        []Option `json:"contexts"`
 	// Editable: the member can change it here ("Who made this?" goes to the spender first).
 	Editable bool `json:"editable"`
+	// Sources: the kinds of source behind it, drawn as small icons; Place: where it happened.
+	Sources []string `json:"sources"`
+	Place   string   `json:"place,omitempty"`
 }
 
 // starter categories a spend card offers when the household has little history.

@@ -30,6 +30,7 @@ import (
 	"github.com/kairavsheth/money-agent/backend/gate"
 	"github.com/kairavsheth/money-agent/backend/ingest"
 	"github.com/kairavsheth/money-agent/backend/oblig"
+	"github.com/kairavsheth/money-agent/backend/places"
 )
 
 var IST = time.FixedZone("IST", 5*3600+1800)
@@ -55,6 +56,9 @@ type Event struct {
 	Parsed       *Parsed   `json:"parsed"`
 	ReceivedAt   time.Time `json:"received_at"`
 	PlaceID      *int64    `json:"place_id,omitempty"`
+	// Location is the phone's coarse fix when the alert arrived (with the member's permission); the
+	// server clusters it into a place and keeps the raw fix only places.KeepDays.
+	Location *places.Fix `json:"location,omitempty"`
 	// ContextID is the active context (trip) the phone had on; ignored unless it is an active
 	// context of the member's household.
 	ContextID *int64 `json:"context_id,omitempty"`
@@ -165,6 +169,28 @@ func ingestOne(ctx context.Context, q db.Q, c Caller, ev Event) (Result, error) 
 	if err != nil {
 		return res, err
 	}
+	if ev.Location != nil && ev.PlaceID == nil {
+		if err := ev.Location.Validate(); err == nil {
+			if _, err := places.Record(ctx, q, c.HouseholdID, c.MemberID, c.DeviceID, []places.Fix{*ev.Location}); err != nil {
+				return res, fmt.Errorf("location: %w", err)
+			}
+			pid, err := places.Resolve(ctx, q, c.HouseholdID, *ev.Location)
+			if err != nil {
+				return res, fmt.Errorf("location: %w", err)
+			}
+			if pid != 0 {
+				ev.PlaceID = &pid
+			}
+		}
+	} else if ev.PlaceID != nil {
+		var ok bool
+		if err := q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM place WHERE id = $1 AND household_id = $2)`, *ev.PlaceID, c.HouseholdID).Scan(&ok); err != nil {
+			return res, err
+		}
+		if !ok {
+			ev.PlaceID = nil
+		}
+	}
 	// A failed payment, an initiated refund or a mandate opens an obligation (parsed or not).
 	msg := oblig.Message{HouseholdID: c.HouseholdID, MemberID: c.MemberID, RawEventID: evID, Text: text, ReceivedAt: ev.ReceivedAt}
 	if p := ev.Parsed; p != nil {
@@ -209,7 +235,24 @@ func proposeParsed(ctx context.Context, q db.Q, c Caller, ev Event, evID int64) 
 	}
 	r, err := Propose(ctx, q, c, src, *ev.Parsed, 1, time.Now())
 	r.ClientID = ev.ClientID
+	if err == nil && ev.PlaceID != nil && r.ProposalID != nil {
+		// Where the phone was when the alert arrived beats a fix found near the payment time later.
+		_, err = q.Exec(ctx, `UPDATE txn_proposal SET place_id = $2, place_from = 'capture'
+			WHERE id = $1 AND place_from IS DISTINCT FROM 'capture'`, *r.ProposalID, *ev.PlaceID)
+	}
 	return r, err
+}
+
+// noteSource keeps a further report of a proposal's payment (the SMS after the app's notification,
+// the same alert on another phone, the emailed alert) so the transaction can show every source.
+func noteSource(ctx context.Context, q db.Q, hh, rawEvent, proposal int64) error {
+	if rawEvent == 0 {
+		return nil
+	}
+	_, err := q.Exec(ctx, `INSERT INTO proposal_evidence (proposal_id, raw_event_id, household_id, kind)
+		SELECT $2, $1, $3, 'repeat' WHERE NOT EXISTS (SELECT 1 FROM txn_proposal WHERE id = $2 AND raw_event_id = $1)
+		ON CONFLICT DO NOTHING`, rawEvent, proposal, hh)
+	return err
 }
 
 // Source is where a parsed transaction came from.
@@ -319,7 +362,7 @@ func Propose(ctx context.Context, q db.Q, c Caller, src Source, p Parsed, confid
 	}
 	if dup != nil {
 		res.Status, res.ProposalID = "duplicate", dup
-		return res, nil
+		return res, noteSource(ctx, q, c.HouseholdID, evID, *dup)
 	}
 
 	key := dedupeKey(ref, regID, p, occurred)
@@ -362,6 +405,9 @@ func Propose(ctx context.Context, q db.Q, c Caller, src Source, p Parsed, confid
 	if errors.Is(err, pgx.ErrNoRows) {
 		res.Status = "duplicate"
 		q.QueryRow(ctx, `SELECT id FROM txn_proposal WHERE household_id = $1 AND dedupe_key = $2`, c.HouseholdID, key).Scan(&res.ProposalID)
+		if res.ProposalID != nil {
+			return res, noteSource(ctx, q, c.HouseholdID, evID, *res.ProposalID)
+		}
 		return res, nil
 	}
 	if err != nil {
