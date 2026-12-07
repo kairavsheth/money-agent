@@ -106,6 +106,7 @@ func (s *Server) Handler() http.Handler {
 	s.subscriptionRoutes(mux)
 	s.contextRoutes(mux)
 	s.familyRoutes(mux)
+	s.allowanceRoutes(mux)
 	s.splitwiseRoutes(mux)
 	s.homeRoutes(mux)
 	s.sourceRoutes(mux)

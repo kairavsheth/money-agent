@@ -373,6 +373,14 @@ func inboxCards(it InboxItem, env Env) []Card {
 				Done: "I'll show it again in 3 days", Clears: true})
 		}
 		return []Card{c}
+	case "money_request", "allowance_due":
+		return []Card{requestCard(c, it, p)}
+	case "money_request_answer":
+		if n, _ := p["note"].(string); n != "" {
+			c.Body = "“" + n + "”"
+		}
+		c.Actions = []Action{dismiss(it.ID, "Got it", true)}
+		return []Card{c}
 	case "splitwise_relink":
 		c.Actions = []Action{{Label: "Link Splitwise", Primary: true, Type: LinkSplitwise}, dismiss(it.ID, "Not now", false)}
 		return []Card{c}
@@ -394,6 +402,14 @@ func tagFor(kind string) (string, int) {
 	switch kind {
 	case "settle_up":
 		return "Settle up", 2
+	case "money_request":
+		return "Money request", 1
+	case "allowance_due":
+		return "To pay", 2
+	case "money_request_answer":
+		return "Your request", 3
+	case "allowance_budget":
+		return "Pocket money", 3
 	case "card_bill_due":
 		return "Card bill", 2
 	case "reward_points_expiring":
@@ -492,4 +508,54 @@ func orDash(s string) string {
 func num(v any) float64 {
 	f, _ := v.(float64)
 	return f
+}
+
+// requestCard: a money request for its approver (approve and pay in one tap, or say no), or money
+// to pay (an approved request or this period's pocket money). Paying opens the member's UPI app
+// with the amount filled in; the debit SMS closes it. Words go to /money-requests/{id}/reply.
+func requestCard(c Card, it InboxItem, p map[string]any) Card {
+	id := int64(num(p["request_id"]))
+	amt := int64(num(p["amount_paise"]))
+	vpa, _ := p["vpa"].(string)
+	who, _ := p["requester"].(string)
+	purpose, _ := p["purpose"].(string)
+	kind, _ := p["kind"].(string)
+	if id == 0 || amt <= 0 {
+		c.Actions = []Action{dismiss(it.ID, "Got it", true)}
+		return c
+	}
+	base := fmt.Sprintf("/money-requests/%d", id)
+	pending := it.Kind == "money_request"
+	if vpa != "" {
+		c.Body = "Opens your UPI app with " + Rupees(amt) + " to " + orDash(who) + " filled in. It closes when the payment shows up."
+		pay := Action{Label: "Pay " + Rupees(amt), Primary: true, Type: Pay, VPA: vpa, Payee: who, AmountPaise: amt,
+			Note: purpose, Done: "Closes once the payment lands"}
+		if pending {
+			// The phone approves first (Method, Path), then opens the UPI app.
+			pay.Label, pay.Method, pay.Path = "Approve & pay "+Rupees(amt), "POST", base+"/approve"
+		}
+		c.Actions = append(c.Actions, pay)
+	} else {
+		c.Body = "There's no UPI ID on file for " + orDash(who) + " yet: add one to their bank account to pay from here."
+		if pending {
+			c.Actions = append(c.Actions, Action{Label: "Approve", Primary: true, Type: Call, Method: "POST", Path: base + "/approve",
+				Done: "Approved", Clears: true})
+		}
+	}
+	c.Actions = append(c.Actions, Action{Label: "Paid in cash", Type: Call, Method: "POST", Path: base + "/paid",
+		Body: map[string]any{"how": "cash"}, Done: "Marked paid", Clears: true})
+	switch {
+	case pending:
+		c.Actions = append(c.Actions, Action{Label: "Say no", Type: Call, Method: "POST", Path: base + "/decline",
+			Done: "Told " + orDash(who) + " no", Clears: true})
+	case kind == "allowance":
+		c.Actions = append(c.Actions, Action{Label: "Skip this time", Type: Call, Method: "POST", Path: base + "/cancel",
+			Done: "Skipped", Clears: true})
+	}
+	ph := "Or say it: “ok but ₹1,500” or “no, …”"
+	if !pending {
+		ph = "Or say it: “paid in cash”"
+	}
+	c.Reply = &Reply{Method: "POST", Path: base + "/reply", Placeholder: ph}
+	return c
 }
