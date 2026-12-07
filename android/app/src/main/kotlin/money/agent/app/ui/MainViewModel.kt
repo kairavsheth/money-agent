@@ -38,8 +38,9 @@ import money.agent.core.api.ApiClient
 import money.agent.core.api.ApiException
 import money.agent.core.api.ApiJson
 import money.agent.core.Money
-import money.agent.core.looksLikeQuestion
+import money.agent.core.api.AskAnswer
 import money.agent.core.api.AskRequest
+import money.agent.core.api.WeekReview
 import money.agent.core.api.Proposal
 import money.agent.core.api.RegisterRequest
 import money.agent.core.api.Bill
@@ -908,8 +909,6 @@ class MainViewModel @Inject constructor(
         val nextBefore: String? = null,
         val loading: Boolean = false,
         val error: String? = null,
-        /** The agent's answer when the search was a question. */
-        val answer: String? = null,
     )
 
     private val _history = MutableStateFlow(HistoryUi())
@@ -923,10 +922,9 @@ class MainViewModel @Inject constructor(
             val next = withContext(Dispatchers.IO) {
                 val api = engine.api() ?: return@withContext HistoryUi(error = "Register this phone first")
                 try {
-                    val asked = if (looksLikeQuestion(q)) askInner(q) else null
-                    // A question's words rarely name a payment; search with them only when it isn't one.
-                    val tl = api.timeline(if (asked != null) null else q, contextId, days = if (q.isEmpty()) 60 else 365)
-                    HistoryUi(q, contextId, tl.items, tl.nextBefore, answer = asked)
+                    // Questions go to Ask; History searches words.
+                    val tl = api.timeline(q, contextId, days = if (q.isEmpty()) 60 else 365)
+                    HistoryUi(q, contextId, tl.items, tl.nextBefore)
                 } catch (e: ApiException) {
                     HistoryUi(q, contextId, error = friendly(e))
                 } catch (e: IOException) {
@@ -946,8 +944,7 @@ class MainViewModel @Inject constructor(
             val next = withContext(Dispatchers.IO) {
                 val api = engine.api() ?: return@withContext cur
                 try {
-                    val q = cur.query.takeIf { cur.answer == null }
-                    val tl = api.timeline(q, cur.contextId, before = before, days = if (cur.query.isEmpty()) 60 else 365)
+                    val tl = api.timeline(cur.query, cur.contextId, before = before, days = if (cur.query.isEmpty()) 60 else 365)
                     // An empty window further back: that's the start of the records.
                     cur.copy(rows = cur.rows + tl.items, nextBefore = tl.nextBefore.takeIf { tl.items.isNotEmpty() }, loading = false)
                 } catch (e: Exception) {
@@ -958,10 +955,99 @@ class MainViewModel @Inject constructor(
         }
     }
 
-    /** Sends a typed question to the agent (POST /ask) and returns its answer. */
-    private fun askInner(q: String): String? {
-        val api = engine.api() ?: return null
-        return api.ask(AskRequest(q)).answer.takeIf { it.isNotBlank() }
+    // ---- Ask ----
+
+    /** One question and what the agent said; [deep] is a "think harder" answer. */
+    data class AskTurn(
+        val question: String,
+        val answer: AskAnswer? = null,
+        val loading: Boolean = true,
+        val error: String? = null,
+        val deep: Boolean = false,
+    )
+
+    data class AskUi(val conversationId: Long? = null, val turns: List<AskTurn> = emptyList()) {
+        val busy: Boolean get() = turns.lastOrNull()?.loading == true
+    }
+
+    private val _ask = MutableStateFlow(AskUi())
+    val ask: StateFlow<AskUi> = _ask
+
+    /** Asks the agent; a question after an answer continues the same conversation. */
+    fun ask(question: String) {
+        val q = question.trim()
+        if (q.isEmpty() || _ask.value.busy) return
+        _ask.value = _ask.value.copy(turns = _ask.value.turns + AskTurn(q))
+        runAsk(q, deep = false)
+    }
+
+    /** Asks the last question again with the stronger model, replacing its answer. */
+    fun thinkHarder() {
+        val cur = _ask.value
+        val last = cur.turns.lastOrNull() ?: return
+        if (last.loading) return
+        _ask.value = cur.copy(turns = cur.turns.dropLast(1) + AskTurn(last.question, deep = true))
+        runAsk(last.question, deep = true)
+    }
+
+    /** Tries the last question again after an error. */
+    fun retryAsk() {
+        val cur = _ask.value
+        val last = cur.turns.lastOrNull() ?: return
+        if (last.loading || last.error == null) return
+        _ask.value = cur.copy(turns = cur.turns.dropLast(1) + last.copy(loading = true, error = null))
+        runAsk(last.question, last.deep)
+    }
+
+    fun newConversation() {
+        if (!_ask.value.busy) _ask.value = AskUi()
+    }
+
+    private fun runAsk(q: String, deep: Boolean) {
+        val conv = _ask.value.conversationId
+        viewModelScope.launch {
+            val (ans, err) = withContext<Pair<AskAnswer?, String?>>(Dispatchers.IO) {
+                val api = engine.api() ?: return@withContext null to "Register this phone first"
+                try {
+                    api.ask(AskRequest(q, conv, deep)) to null
+                } catch (e: ApiException) {
+                    null to friendly(e)
+                } catch (e: IOException) {
+                    null to "Couldn't reach the server"
+                }
+            }
+            val cur = _ask.value
+            val last = cur.turns.lastOrNull() ?: return@launch
+            if (last.question != q || !last.loading) return@launch
+            _ask.value = cur.copy(
+                conversationId = ans?.conversationId ?: cur.conversationId,
+                turns = cur.turns.dropLast(1) + last.copy(answer = ans, loading = false, error = err),
+            )
+        }
+    }
+
+    // ---- Weekly review ----
+
+    data class ReviewUi(val review: WeekReview? = null, val loading: Boolean = false, val error: String? = null)
+
+    private val _review = MutableStateFlow(ReviewUi())
+    val review: StateFlow<ReviewUi> = _review
+
+    fun refreshReview() {
+        if (_review.value.loading) return
+        _review.value = _review.value.copy(loading = true, error = null)
+        viewModelScope.launch {
+            _review.value = withContext(Dispatchers.IO) {
+                val api = engine.api() ?: return@withContext ReviewUi(error = "Register this phone first")
+                try {
+                    ReviewUi(review = api.weekReview())
+                } catch (e: ApiException) {
+                    _review.value.copy(loading = false, error = friendly(e))
+                } catch (e: IOException) {
+                    _review.value.copy(loading = false, error = "Couldn't reach the server")
+                }
+            }
+        }
     }
 
     /** Money still open with someone or something: what the Pending button lists. */

@@ -66,6 +66,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -90,6 +91,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.launch
 import money.agent.app.nudge.ChangeActivity
 import money.agent.core.Money
+import money.agent.core.looksLikeQuestion
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
@@ -122,6 +124,9 @@ enum class Page(val title: String) {
 
 private enum class Sheet { SEARCH, HISTORY, PENDING }
 
+/** Full screens drawn over home: Ask and the weekly review. */
+private enum class Overlay { ASK, REVIEW }
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(vm: MainViewModel, openPage: (Page) -> Unit, openTxn: (entryId: Long?, proposalId: Long?) -> Unit = { _, _ -> }) {
@@ -133,6 +138,9 @@ fun HomeScreen(vm: MainViewModel, openPage: (Page) -> Unit, openTxn: (entryId: L
     val drawer = rememberDrawerState(DrawerValue.Closed)
     val snackbar = remember { SnackbarHostState() }
     var sheet by remember { mutableStateOf<Sheet?>(null) }
+    var overlay by rememberSaveable { mutableStateOf<Overlay?>(null) }
+    var askSeed by remember { mutableStateOf<String?>(null) }
+    val review by vm.review.collectAsStateWithLifecycle()
     var historyContext by remember { mutableStateOf<Long?>(null) }
     var dictating by remember { mutableStateOf(false) }
     var paying by remember { mutableStateOf<PayTarget?>(null) }
@@ -142,7 +150,7 @@ fun HomeScreen(vm: MainViewModel, openPage: (Page) -> Unit, openTxn: (entryId: L
     val txnEdit by vm.txnEdit.collectAsStateWithLifecycle()
 
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    LaunchedEffect(Unit) { lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { vm.refreshHome() } }
+    LaunchedEffect(Unit) { lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { vm.refreshHome(); vm.refreshReview() } }
     LaunchedEffect(toast) {
         toast?.let { snackbar.showSnackbar(it); vm.toast.value = null }
     }
@@ -189,6 +197,21 @@ fun HomeScreen(vm: MainViewModel, openPage: (Page) -> Unit, openTxn: (entryId: L
                 }
                 HorizontalDivider(Modifier.padding(vertical = 8.dp, horizontal = 24.dp))
                 NavigationDrawerItem(
+                    label = { Text("Ask") },
+                    icon = { Icon(HomeIcons.Sparkle, contentDescription = null) },
+                    selected = false,
+                    onClick = { scope.launch { drawer.close() }; askSeed = null; overlay = Overlay.ASK },
+                    modifier = Modifier.padding(horizontal = 12.dp),
+                )
+                NavigationDrawerItem(
+                    label = { Text("Your week") },
+                    icon = { Icon(HomeIcons.Week, contentDescription = null) },
+                    selected = false,
+                    onClick = { scope.launch { drawer.close() }; overlay = Overlay.REVIEW },
+                    modifier = Modifier.padding(horizontal = 12.dp),
+                )
+                HorizontalDivider(Modifier.padding(vertical = 8.dp, horizontal = 24.dp))
+                NavigationDrawerItem(
                     label = { Text("Sync now") },
                     selected = false,
                     onClick = { scope.launch { drawer.close() }; vm.syncNow(); vm.refreshHome() },
@@ -202,6 +225,7 @@ fun HomeScreen(vm: MainViewModel, openPage: (Page) -> Unit, openTxn: (entryId: L
                 TopBar(
                     pending = vm.pendingCount,
                     onMenu = { scope.launch { drawer.open() } },
+                    onAsk = { askSeed = null; overlay = Overlay.ASK },
                     onSearch = { historyContext = null; sheet = Sheet.SEARCH },
                     onHistory = { historyContext = null; sheet = Sheet.HISTORY },
                     onPending = { sheet = Sheet.PENDING },
@@ -222,6 +246,7 @@ fun HomeScreen(vm: MainViewModel, openPage: (Page) -> Unit, openTxn: (entryId: L
                             }
                         }
                         val cards = ui.cards
+                        review.review?.let { w -> item { WeekStrip(w) { overlay = Overlay.REVIEW } } }
                         item {
                             Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Text("Needs you", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
@@ -257,11 +282,22 @@ fun HomeScreen(vm: MainViewModel, openPage: (Page) -> Unit, openTxn: (entryId: L
             }
             SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(bottom = 96.dp))
             MicDock(Modifier.align(Alignment.BottomCenter)) { dictating = true }
+            when (overlay) {
+                Overlay.ASK -> AskScreen(vm, askSeed, openTxn) { overlay = null; askSeed = null }
+                Overlay.REVIEW -> ReviewScreen(
+                    vm, openTxn,
+                    onAsk = { q -> askSeed = q; overlay = Overlay.ASK },
+                    onDecisions = { overlay = null },
+                    onClose = { overlay = null },
+                )
+                null -> {}
+            }
         }
     }
 
     when (sheet) {
-        Sheet.SEARCH, Sheet.HISTORY -> HistorySheet(vm, focusSearch = sheet == Sheet.SEARCH, contextId = historyContext, contexts = plans.contexts, openTxn = openTxn) { sheet = null }
+        Sheet.SEARCH, Sheet.HISTORY -> HistorySheet(vm, focusSearch = sheet == Sheet.SEARCH, contextId = historyContext, contexts = plans.contexts, openTxn = openTxn,
+            onAsk = { q -> sheet = null; askSeed = q; overlay = Overlay.ASK }) { sheet = null }
         Sheet.PENDING -> PendingSheet(vm, plans, openPage = { sheet = null; openPage(it) }) { sheet = null }
         null -> {}
     }
@@ -302,10 +338,11 @@ private fun TxnEditSheet(vm: MainViewModel, e: MainViewModel.TxnEdit, openTxn: (
 }
 
 @Composable
-private fun TopBar(pending: Int, onMenu: () -> Unit, onSearch: () -> Unit, onHistory: () -> Unit, onPending: () -> Unit) {
+private fun TopBar(pending: Int, onMenu: () -> Unit, onAsk: () -> Unit, onSearch: () -> Unit, onHistory: () -> Unit, onPending: () -> Unit) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         IconButton(onClick = onMenu) { Icon(Icons.Default.Menu, contentDescription = "Menu") }
         Spacer(Modifier.weight(1f))
+        IconButton(onClick = onAsk) { Icon(HomeIcons.Sparkle, contentDescription = "Ask", tint = HomeColors.Accent) }
         IconButton(onClick = onSearch) { Icon(Icons.Default.Search, contentDescription = "Search or ask") }
         IconButton(onClick = onHistory) { Icon(HomeIcons.History, contentDescription = "History") }
         IconButton(onClick = onPending, modifier = Modifier.semantics { contentDescription = "Pending, $pending" }) {
@@ -429,7 +466,7 @@ private fun MicDock(modifier: Modifier, onTap: () -> Unit) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun HistorySheet(vm: MainViewModel, focusSearch: Boolean, contextId: Long?, contexts: List<MoneyContext>, openTxn: (Long?, Long?) -> Unit, onClose: () -> Unit) {
+private fun HistorySheet(vm: MainViewModel, focusSearch: Boolean, contextId: Long?, contexts: List<MoneyContext>, openTxn: (Long?, Long?) -> Unit, onAsk: (String) -> Unit, onClose: () -> Unit) {
     val h by vm.history.collectAsStateWithLifecycle()
     var text by remember { mutableStateOf("") }
     var ctx by remember { mutableStateOf(contextId) }
@@ -452,7 +489,7 @@ private fun HistorySheet(vm: MainViewModel, focusSearch: Boolean, contextId: Lon
                 leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                 trailingIcon = { if (text.isNotEmpty()) IconButton(onClick = { text = ""; vm.search("", ctx) }) { Icon(Icons.Default.Close, contentDescription = "Clear") } },
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { vm.search(text, ctx) }),
+                keyboardActions = KeyboardActions(onSearch = { if (looksLikeQuestion(text)) onAsk(text.trim()) else vm.search(text, ctx) }),
                 modifier = Modifier.fillMaxWidth().focusRequester(focus),
             )
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(vertical = 8.dp)) {
@@ -469,16 +506,6 @@ private fun HistorySheet(vm: MainViewModel, focusSearch: Boolean, contextId: Lon
             contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 32.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            h.answer?.let { a ->
-                item {
-                    Card(shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = Color.White)) {
-                        Column(Modifier.fillMaxWidth().padding(16.dp)) {
-                            Text("ANSWER", style = MaterialTheme.typography.labelSmall, color = HomeColors.Accent, fontWeight = FontWeight.SemiBold)
-                            Text(a, style = MaterialTheme.typography.bodyLarge)
-                        }
-                    }
-                }
-            }
             h.error?.let { e -> item { Text(e, color = MaterialTheme.colorScheme.error) } }
             if (h.loading && h.rows.isEmpty()) item { CircularProgressIndicator(Modifier.padding(16.dp)) }
             if (!h.loading && rows.isEmpty() && h.error == null) {
@@ -503,14 +530,15 @@ private fun HistorySheet(vm: MainViewModel, focusSearch: Boolean, contextId: Lon
     }
 }
 
+/** One transaction; [compact] sits inside another card (Ask's citations, the weekly review). */
 @Composable
-private fun TxnRow(r: TimelineRow, onSources: () -> Unit, onOpen: () -> Unit) {
+internal fun TxnRow(r: TimelineRow, onSources: () -> Unit, compact: Boolean = false, onOpen: () -> Unit) {
     // A payment the member can't edit opens where it came from instead.
-    Surface(shape = RoundedCornerShape(14.dp), color = Color.White, modifier = Modifier.fillMaxWidth(), onClick = if (r.proposalId != null) onOpen else onSources) {
-        Row(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+    Surface(shape = RoundedCornerShape(14.dp), color = if (compact) Color.Transparent else Color.White, modifier = Modifier.fillMaxWidth(), onClick = if (r.proposalId != null) onOpen else onSources) {
+        Row(Modifier.padding(horizontal = if (compact) 12.dp else 14.dp, vertical = if (compact) 9.dp else 12.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(r.narration, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                val meta = listOf(r.category.ifEmpty { if (r.kind == "transfer") "Transfer" else "" }, r.account) + r.contexts
+                val meta = listOfNotNull(if (compact) dayLabel(r.date) else null, r.category.ifEmpty { if (r.kind == "transfer") "Transfer" else "" }, r.account) + r.contexts
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(meta.filter { it.isNotBlank() }.joinToString(" · "), style = MaterialTheme.typography.labelMedium, color = HomeColors.Muted,
                         maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
@@ -646,6 +674,14 @@ object HomeIcons {
     val History = icon(
         "History",
         "M13,3c-4.97,0 -9,4.03 -9,9L1,12l3.89,3.89 0.07,0.14L9,12L6,12c0,-3.87 3.13,-7 7,-7s7,3.13 7,7 -3.13,7 -7,7c-1.93,0 -3.68,-0.79 -4.94,-2.06l-1.42,1.42C8.27,19.99 10.51,21 13,21c4.97,0 9,-4.03 9,-9s-4.03,-9 -9,-9zM12,8v5l4.28,2.54 0.72,-1.21 -3.5,-2.08L13.5,8L12,8z",
+    )
+    val Sparkle = icon(
+        "Sparkle",
+        "M19,9l1.25,-2.75L23,5l-2.75,-1.25L19,1l-1.25,2.75L15,5l2.75,1.25L19,9zM11.5,9.5L9,4L6.5,9.5L1,12l5.5,2.5L9,20l2.5,-5.5L17,12L11.5,9.5zM19,15l-1.25,2.75L15,19l2.75,1.25L19,23l1.25,-2.75L23,19l-2.75,-1.25L19,15z",
+    )
+    val Week = icon(
+        "Week",
+        "M9,11H7v2h2v-2zM13,11h-2v2h2v-2zM17,11h-2v2h2v-2zM19,4h-1V2h-2v2H8V2H6v2H5c-1.11,0 -1.99,0.9 -1.99,2L3,20c0,1.1 0.89,2 2,2h14c1.1,0 2,-0.9 2,-2V6c0,-1.1 -0.9,-2 -2,-2zM19,20H5V9h14v11z",
     )
     val Hourglass = icon(
         "Hourglass",

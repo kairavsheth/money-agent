@@ -109,6 +109,7 @@ func (s *Server) Handler() http.Handler {
 	s.txnRoutes(mux)
 	s.accountRoutes(mux)
 	s.agentRoutes(mux)
+	s.reviewRoutes(mux)
 	s.backfillRoutes(mux)
 	s.appRoutes(mux)
 	publicRoutes(mux)

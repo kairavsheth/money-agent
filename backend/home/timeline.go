@@ -2,6 +2,7 @@ package home
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -65,12 +66,78 @@ ORDER BY entry_date DESC, id DESC LIMIT $5`
 // MaxRows caps one page of History.
 const MaxRows = 400
 
+// entriesHead replaces the window in timelineSQL: every entry folded with one of the ids in $6.
+const entriesHead = `WITH sel AS (SELECT COALESCE('r' || raw_event_id, 'e' || id) AS grp FROM journal_entry WHERE id = ANY($6::bigint[])),
+e AS (
+	SELECT e.id, e.entry_date, e.narration, COALESCE('r' || e.raw_event_id, 'e' || e.id) AS grp
+	FROM journal_entry e WHERE COALESCE('r' || e.raw_event_id, 'e' || e.id) IN (SELECT grp FROM sel)
+	  AND $1::text IS NOT NULL AND $2::text IS NOT NULL),`
+
 // Timeline lists the member's transactions in [from, to), newest first. tx must run as the member.
 func Timeline(ctx context.Context, tx pgx.Tx, from, to time.Time, words string, contextID int64) ([]Row, error) {
 	rows, err := tx.Query(ctx, timelineSQL, from.Format("2006-01-02"), to.Format("2006-01-02"), words, contextID, MaxRows)
 	if err != nil {
 		return nil, err
 	}
+	return scanRows(rows)
+}
+
+// Entries are the History rows of the given entries (an answer's citations), in the order of ids;
+// ones the member may not see are left out. tx must run as the member.
+func Entries(ctx context.Context, tx pgx.Tx, ids []int64) ([]Row, error) {
+	if len(ids) == 0 {
+		return []Row{}, nil
+	}
+	head := strings.Index(timelineSQL, "\np AS (") + 1
+	q := entriesHead + "\n" + timelineSQL[head:]
+	rows, err := tx.Query(ctx, q, "", "", "", int64(0), MaxRows, ids)
+	if err != nil {
+		return nil, err
+	}
+	list, err := scanRows(rows)
+	if err != nil {
+		return nil, err
+	}
+	// Order as cited; a cited non-first entry of a folded row finds its row by key.
+	byKey := map[string]Row{}
+	for _, r := range list {
+		byKey[r.Key] = r
+	}
+	keys, err := entryKeys(ctx, tx, ids)
+	if err != nil {
+		return nil, err
+	}
+	out := []Row{}
+	seen := map[string]bool{}
+	for _, id := range ids {
+		k := keys[id]
+		if r, ok := byKey[k]; ok && !seen[k] {
+			seen[k] = true
+			out = append(out, r)
+		}
+	}
+	return out, nil
+}
+
+func entryKeys(ctx context.Context, tx pgx.Tx, ids []int64) (map[int64]string, error) {
+	rows, err := tx.Query(ctx, `SELECT id, COALESCE('r' || raw_event_id, 'e' || id) FROM journal_entry WHERE id = ANY($1::bigint[])`, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[int64]string{}
+	for rows.Next() {
+		var id int64
+		var k string
+		if err := rows.Scan(&id, &k); err != nil {
+			return nil, err
+		}
+		out[id] = k
+	}
+	return out, rows.Err()
+}
+
+func scanRows(rows pgx.Rows) ([]Row, error) {
 	defer rows.Close()
 	out := []Row{}
 	for rows.Next() {

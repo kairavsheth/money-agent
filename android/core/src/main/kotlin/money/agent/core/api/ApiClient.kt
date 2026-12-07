@@ -164,6 +164,9 @@ class ApiClient(
     /** Asks the agent; it answers from the household's records with its tools. */
     fun ask(req: AskRequest): AskAnswer = call("POST", "/ask", req, AskRequest.serializer(), AskAnswer.serializer())
 
+    /** The weekly two-minute review. */
+    fun weekReview(): WeekReview = call("GET", "/review/week", null, null, WeekReview.serializer())
+
     /** Audio dictation (the server transcribes it); [transcript] is the phone's own reading, if any. */
     fun dictateAudio(clientId: String, recordedAt: String, audio: ByteArray, mime: String, transcript: String? = null): DictationCard {
         val m = Multipart().field("client_id", clientId).field("recorded_at", recordedAt)
