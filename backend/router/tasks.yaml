@@ -87,41 +87,41 @@ tasks:
     candidates: [claude-haiku-5-5, claude-sonnet-5-5]
 
   - id: agent_daily               # daily agent pass and evening digest
-    needs: [json_schema]
+    needs: [json_schema, tools]
     risk: text
     latency_ms: 30000
     timeout_ms: 90000
-    max_tokens: 2000
+    max_tokens: 6000
     quality_floor: 0.80
     shadow_rate: 0
-    candidates: [claude-haiku-5-5]
+    candidates: [claude-haiku-5-5, claude-sonnet-5-5]
 
   - id: chat
-    needs: [json_schema]
+    needs: [json_schema, tools]
     risk: text
     latency_ms: 15000
     timeout_ms: 60000
-    max_tokens: 1500
+    max_tokens: 4000
     quality_floor: 0.80
     shadow_rate: 0
     candidates: [claude-haiku-5-5, claude-sonnet-5-5]
 
   - id: chat_deep                 # "think harder" or multi-step questions
-    needs: [json_schema, reasoning]
+    needs: [json_schema, tools, reasoning]
     risk: text
     latency_ms: 60000
     timeout_ms: 120000
-    max_tokens: 4000
+    max_tokens: 8000
     quality_floor: 0.80
     shadow_rate: 0
     candidates: [claude-sonnet-5-5]
 
   - id: weekly_review
-    needs: [json_schema, long_context]
+    needs: [json_schema, tools, long_context]
     risk: text
     latency_ms: 120000
     timeout_ms: 180000
-    max_tokens: 4000
+    max_tokens: 8000
     quality_floor: 0.80
     shadow_rate: 0
     candidates: [claude-sonnet-5-5]

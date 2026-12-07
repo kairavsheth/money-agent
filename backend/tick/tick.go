@@ -66,7 +66,10 @@ const (
 	KindContexts = "contexts"
 	// KindFamily: cash floats running low, household bills (due / missed / dearer) and the family
 	// deadline calendar.
-	KindFamily    = "family_reminders"
+	KindFamily = "family_reminders"
+	// KindAgent runs the agent's passes that are due for the household's members: after new
+	// transactions, every evening and every Sunday (agent.RunDue).
+	KindAgent     = "agent"
 	bookingBatch  = 50
 	digestAtIST   = "21:00"
 	ladderAtIST   = "02:00"
@@ -103,6 +106,9 @@ type Runner struct {
 	// AMFIURL is where fund NAVs are fetched from each night (invest.AMFIURL); empty: no price job.
 	AMFIURL    string
 	HTTPClient *http.Client
+	// AgentPasses runs the agent passes due for a household until the deadline (agent.RunDue);
+	// nil: no agent job.
+	AgentPasses func(ctx context.Context, hh int64, until time.Time) (any, error)
 }
 
 // runEndKey carries the end of this /tick's budget to jobs that work until a deadline.
@@ -167,6 +173,12 @@ func (r *Runner) ensureJobs(ctx context.Context) error {
 		if _, err := tx.Exec(ctx, `INSERT INTO job (kind, household_id, scope)
 			SELECT $1, h.id, '' FROM household h ON CONFLICT DO NOTHING`, KindFamily); err != nil {
 			return err
+		}
+		if r.AgentPasses != nil {
+			if _, err := tx.Exec(ctx, `INSERT INTO job (kind, household_id, scope)
+				SELECT $1, h.id, '' FROM household h ON CONFLICT DO NOTHING`, KindAgent); err != nil {
+				return err
+			}
 		}
 		for _, k := range []string{KindDigest, KindLadder, KindTax, KindSettle} {
 			if _, err := tx.Exec(ctx, `INSERT INTO job (kind, household_id, scope, next_run_at)
@@ -411,6 +423,21 @@ func (r *Runner) runOne(ctx context.Context, c *claimed) (any, error) {
 			return
 		})
 		return map[string]any{"quiet_phones": n}, err
+
+	case KindAgent:
+		if r.AgentPasses == nil {
+			return "not configured", nil
+		}
+		// Half the budget: model loops take a while, and other jobs wait behind them.
+		budget := r.Budget
+		if budget == 0 {
+			budget = defaultBudget
+		}
+		until := time.Now().Add(budget / 2)
+		if end, ok := ctx.Value(runEndKey{}).(time.Time); ok && end.Before(until) {
+			until = end
+		}
+		return r.AgentPasses(ctx, *c.hh, until)
 
 	case KindDigest:
 		var n int

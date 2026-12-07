@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/kairavsheth/money-agent/backend/agent"
 	"github.com/kairavsheth/money-agent/backend/auth"
 	"github.com/kairavsheth/money-agent/backend/db"
 	"github.com/kairavsheth/money-agent/backend/dictation"
@@ -52,6 +53,9 @@ type Server struct {
 	// SplitwiseLink links members' Splitwise through Composio (POST/GET/DELETE /splitwise/link); nil
 	// answers 503.
 	SplitwiseLink *splitwise.Linker
+	// Agent answers Ask and card replies (POST /ask, /agent/...); nil: no model, Ask falls back to
+	// dictation's fixed questions.
+	Agent *agent.Agent
 	// AppFiles holds the Android app's releases (/app/...); nil answers 404.
 	AppFiles AppFiles
 	Now      func() time.Time
@@ -103,6 +107,7 @@ func (s *Server) Handler() http.Handler {
 	s.homeRoutes(mux)
 	s.sourceRoutes(mux)
 	s.accountRoutes(mux)
+	s.agentRoutes(mux)
 	s.backfillRoutes(mux)
 	s.appRoutes(mux)
 	publicRoutes(mux)

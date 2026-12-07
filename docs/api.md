@@ -646,3 +646,27 @@ States: mailbox `reading | done | waiting | expired`; Splitwise `waiting | done 
 phone `waiting | reading | done`. `done` covers mail and Splitwise; phones report on their own.
 
 `POST /backfill/{id}/device` `{"scanned", "captured", "oldest"?, "note"?, "done"}` is the phone's report.
+
+## Agent
+
+All phone-signed. Amounts in answers are text the tools produced (`₹1,240`); the agent never invents one.
+
+`POST /ask` `{question, conversation_id?, deep?}` → `{conversation_id, answer, entry_ids, follow_ups, model}`.
+The agent answers from what the member may see, with tools over transactions, budgets, obligations and
+notes. Send the returned `conversation_id` to ask a follow-up. `deep: true` is "think harder" (Sonnet).
+Without a configured model it answers dictation's fixed questions (`{answer, entry_ids: []}`); an empty
+question is 400.
+
+`POST /agent/cards/{id}/reply` `{option}` or `{text}`: the member's answer to an `agent_question` or
+`agent_insight` card (their own card only; 404 otherwise). → `{answer, entry_ids, done?, question?}`:
+`done` means the card closed; `question` means it stays open with that follow-up question.
+
+`GET /agent/actions?limit=` → `{actions: [{id, at, tool, summary, undone, undoable}]}`: what the agent did
+for the member (cards posted, payments put into a budget, notes kept), newest first.
+
+`POST /agent/actions/{id}/undo` → the action with `undone: true`. Dismisses the card, takes the payments
+back out of the budget (restoring any earlier tag) or forgets the note. Undoing twice is a no-op.
+
+Agent cards on `GET /home`: kind `agent_question` (tag "Question") with one `call` action per option
+(`POST /agent/cards/{id}/reply` `{"option": ...}`) and "Not now"; kind `agent_insight` (tag "Noticed")
+with "Got it".
