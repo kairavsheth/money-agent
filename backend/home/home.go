@@ -352,6 +352,27 @@ func inboxCards(it InboxItem, env Env) []Card {
 		}
 		c.Actions = append(c.Actions, dismiss(it.ID, "Got it", len(c.Actions) == 0))
 		return []Card{c}
+	case "card_bill_due":
+		// The warning before paying only the minimum, or after it (oblig.MinimumWarning).
+		c.Body, _ = p["warning"].(string)
+		c.Actions = []Action{dismiss(it.ID, "Got it", true)}
+		if st, _ := p["stage"].(string); st != "overdue" && st != "minimum_only" {
+			c.Actions = append(c.Actions, Action{Label: "Remind me tomorrow", Type: Snooze, Hours: 24,
+				Done: "I'll show it again tomorrow", Clears: true})
+		}
+		return []Card{c}
+	case "reward_points_expiring":
+		days := int(num(p["days_left"]))
+		c.Body = "Redeem them in the bank's app or rewards site before they lapse."
+		if days <= 1 {
+			c.Body = "They lapse tomorrow. Redeem them in the bank's app or rewards site today."
+		}
+		c.Actions = []Action{dismiss(it.ID, "Got it", true)}
+		if days > 3 {
+			c.Actions = append(c.Actions, Action{Label: "Remind me in 3 days", Type: Snooze, Hours: 72,
+				Done: "I'll show it again in 3 days", Clears: true})
+		}
+		return []Card{c}
 	case "splitwise_relink":
 		c.Actions = []Action{{Label: "Link Splitwise", Primary: true, Type: LinkSplitwise}, dismiss(it.ID, "Not now", false)}
 		return []Card{c}
@@ -375,6 +396,8 @@ func tagFor(kind string) (string, int) {
 		return "Settle up", 2
 	case "card_bill_due":
 		return "Card bill", 2
+	case "reward_points_expiring":
+		return "Reward points", 3
 	case "bill_due", "bill_missed":
 		return "Bill", 2
 	case "bill_jump":

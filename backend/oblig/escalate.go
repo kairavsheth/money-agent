@@ -134,11 +134,14 @@ func Escalate(ctx context.Context, q db.Q, hh int64, now time.Time) (EscalateRes
 			if paid > 0 {
 				title += fmt.Sprintf(", %s paid so far", splitwise.Rupees(paid))
 			}
+			payload := map[string]any{"obligation_id": o.id, "stage": stage, "due_by": o.dueBy.Format("2006-01-02"),
+				"total_due_paise": o.expected, "minimum_due_paise": o.matcher.MinimumPaise, "paid_paise": paid,
+				"registry_id": o.matcher.RegistryID}
+			if w, interest := MinimumWarning(o.expected, o.matcher.MinimumPaise, paid); w != "" {
+				payload["warning"], payload["interest_month_paise"] = w, interest
+			}
 			if err := item(inbox.Item{MemberID: o.member, Kind: KindCardBillDue,
-				DedupeKey: fmt.Sprintf("card_bill_due:%d:%s", o.id, stage), Title: title,
-				Payload: map[string]any{"obligation_id": o.id, "stage": stage, "due_by": o.dueBy.Format("2006-01-02"),
-					"total_due_paise": o.expected, "minimum_due_paise": o.matcher.MinimumPaise, "paid_paise": paid,
-					"registry_id": o.matcher.RegistryID}}); err != nil {
+				DedupeKey: fmt.Sprintf("card_bill_due:%d:%s", o.id, stage), Title: title, Payload: payload}); err != nil {
 				return res, err
 			}
 			if err := note(ctx, q, o.id, "nudged_"+stage, t.Format("2006-01-02")); err != nil {
@@ -187,6 +190,29 @@ func (o row) facts(ctx context.Context, q db.Q) (Facts, error) {
 		}
 	}
 	return f, nil
+}
+
+// CardInterestPerMille is the monthly finance charge an Indian card typically levies on a balance
+// carried over (3.5% a month, about 42% a year). Only for the warning's rough figure, never the books.
+const CardInterestPerMille = 35
+
+// MinimumWarning is the warning shown before a card bill is paid: when the minimum due is less than
+// what is left, paying only the minimum leaves the rest to interest (about 3.5% a month) and new spends
+// lose their interest-free days. It returns the text and the month's interest estimate in paise; ""
+// when there is nothing to warn about.
+func MinimumWarning(total, minimum *int64, paid int64) (string, int64) {
+	if total == nil || minimum == nil || *minimum >= *total || paid >= *total {
+		return "", 0
+	}
+	left := *total - paid
+	interest := left * CardInterestPerMille / 1000
+	minLeft := *minimum - paid
+	pay := "Pay the full " + splitwise.Rupees(left)
+	if minLeft > 0 {
+		pay += ", not just the minimum " + splitwise.Rupees(minLeft)
+	}
+	return fmt.Sprintf("%s. Paying only the minimum costs about %s a month in interest (cards charge about 3.5%% a month) "+
+		"and new spends lose their interest-free days until it is cleared.", pay, splitwise.Rupees(interest)), interest
 }
 
 func amountText(p *int64) string {

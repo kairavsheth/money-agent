@@ -26,12 +26,19 @@ func CardBills(ctx context.Context, q db.Q, hh int64, now time.Time) (int, error
 		last4           *string
 		rawEvent        int64
 	}
+	// Imported statements, and the statements the bank's SMS and emails state (card_statement, read by
+	// cardstmt.Scan) for a card on file with a due date and an amount.
 	rows, err := q.Query(ctx, `SELECT i.id, i.registry_id, i.period_to, i.due_date, i.minimum_due_paise, i.total_due_paise,
 		  r.institution, r.last4, i.raw_event_id
 		FROM statement_import i JOIN account_registry r ON r.id = i.registry_id
 		WHERE i.household_id = $1 AND r.kind = 'card' AND i.imported_at >= $2
 		  AND (i.due_date IS NOT NULL OR i.total_due_paise > 0)
-		ORDER BY i.period_to NULLS FIRST, i.id`, hh, now.Add(-lookback))
+		UNION ALL
+		SELECT -c.id, c.registry_id, c.statement_date, c.due_date, c.minimum_due_paise,
+		  c.total_due_paise, r.institution, r.last4, c.raw_event_id
+		FROM card_statement c JOIN account_registry r ON r.id = c.registry_id
+		WHERE c.household_id = $1 AND r.kind = 'card' AND c.created_at >= $2 AND c.due_date IS NOT NULL
+		ORDER BY 3 NULLS FIRST, 1`, hh, now.Add(-lookback))
 	if err != nil {
 		return 0, err
 	}
@@ -81,6 +88,15 @@ func CardBills(ctx context.Context, q db.Q, hh int64, now time.Time) (int, error
 			return opened, err
 		}
 		if !isNew {
+			// The same bill told again (the SMS, then the emailed statement): keep what the first
+			// one lacked, such as the minimum due.
+			if s.minimum != nil {
+				if _, err := q.Exec(ctx, `UPDATE obligation SET matcher = matcher || jsonb_build_object('minimum_paise', $2::bigint)
+					WHERE id = $1 AND status IN ('open','escalated') AND COALESCE(matcher->>'minimum_paise', '') = ''`,
+					id, *s.minimum); err != nil {
+					return opened, err
+				}
+			}
 			continue
 		}
 		opened++
@@ -166,7 +182,9 @@ func matchCardBills(ctx context.Context, q db.Q, hh int64, now time.Time) (cardR
 					splitwise.Rupees(paid), splitwise.Rupees(*b.expected)),
 				Payload: map[string]any{"obligation_id": b.id, "stage": "minimum_only", "paid_paise": paid,
 					"total_due_paise": *b.expected, "minimum_due_paise": *min,
-					"left_paise": *b.expected - paid}}); err != nil {
+					"left_paise": *b.expected - paid, "interest_month_paise": (*b.expected - paid) * CardInterestPerMille / 1000,
+					"warning": fmt.Sprintf("Pay the remaining %s before the next statement: interest of about %s a month runs on it until then.",
+						splitwise.Rupees(*b.expected-paid), splitwise.Rupees((*b.expected-paid)*CardInterestPerMille/1000))}}); err != nil {
 				return res, err
 			}
 		}

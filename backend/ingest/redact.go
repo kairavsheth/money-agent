@@ -9,6 +9,8 @@ import (
 var (
 	// 8 or more digits, optionally grouped by spaces or dashes: account and card numbers.
 	longNumber = regexp.MustCompile(`\d(?:[ -]?\d){7,}`)
+	// A day-month-year date written with dashes, which longNumber would otherwise take for a number.
+	dashedDate = regexp.MustCompile(`^(?:0?[1-9]|[12]\d|3[01])-(?:0?[1-9]|1[0-2])-(?:19|20)\d\d$`)
 	// Already-masked numbers such as XXXX1234 or ****1234 keep their last 4 only.
 	maskedNumber = regexp.MustCompile(`(?i)[x*]{2,}[ -]?(\d{4})\b`)
 	otp          = regexp.MustCompile(`(?i)\b(otp|one[- ]time password|verification code)\b([^0-9]{0,30})\d{4,8}`)
@@ -24,6 +26,9 @@ func Redact(s string) string {
 	s = otp.ReplaceAllString(s, "$1$2[OTP]")
 	s = balance.ReplaceAllString(s, "[BALANCE]")
 	s = longNumber.ReplaceAllStringFunc(s, func(m string) string {
+		if dashedDate.MatchString(m) {
+			return m // 20-12-2026 is a date (a due date), not an account number
+		}
 		d := strings.NewReplacer(" ", "", "-", "").Replace(m)
 		return "XX" + d[len(d)-4:]
 	})
