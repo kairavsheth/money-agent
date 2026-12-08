@@ -144,6 +144,9 @@ fun AskCardView(
             }
 
             Text(step?.question ?: ask.question, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            ask.note?.takeIf { step == null && it.isNotBlank() }?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall, color = HomeColors.Ink)
+            }
 
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 when {

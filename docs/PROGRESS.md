@@ -781,3 +781,19 @@ Migrations 093 (`staff`, `staff_event`, dictation intent `staff`) and 094 (inbox
 
 Not yet: notices inside PDF attachments (only the email text is read); a bill's cadence is assumed monthly
 until changed.
+
+## N1: people ledger, loans and gifts (built, synthetic data only)
+
+Migration 161 (`loan_account`, `person_money`, `loan_nudge`, inbox kinds `loan_reminder`, `loan_owed`, `loan_found`, `loan_confirm`, dictation intents `loan`, `gift`); 162–169 left free. Package `backend/people`, run by the family job.
+
+- **Found from payments first.** A UPI or bank payment to or from a person (not a business, a household member or staff) gets "Lent to Ravi" / "Gift to Ravi" (debit) or "Ravi paid back" / "Borrowed from Ravi" / "Gift from Ravi" (credit) on its card. It is one sure chip only when it is almost certain: the amount fits a loan open with them (and they have no Splitwise balance), or the payment's own text says loan or gift words (udhaar, shagun...). Otherwise the options sit in "What was it?" after the payee's usual categories. A shop paid on a person's UPI ID keeps its usual chips.
+- **Booked like any payment.** Filing to `Assets:Loans:<member>:<person>` (lent) or `Liabilities:Loans:<member>:<person>` (borrowed) moves the money there instead of spending or income; repayments file to the same account. Gifts file to `Expenses:Gifts` / `Income:Gifts` with the person recorded. `people.Sync` keeps `person_money` in step with whatever the payment is filed as (refiled or left out: the row goes). Loan accounts are never learned by merchant memory, so a loan is never auto-posted.
+- **Found pairs.** ₹X to a person and the same ₹X back from them within 120 days (not a split, not a Splitwise item) asks "Was that a loan they paid back?"; Yes files both.
+- **Gentle reminders.** 30 days after lending (or 30 days before a due date said), the lender gets a card: Send a reminder (share sheet with a friendly message and their UPI ID), Paid in cash, Let it go (moves what's left to Expenses:Gifts), Next month, or words ("paid 2000 in cash", "ask in March"). Then 30, 30, 60, 60, 90 days apart, at most 6. A borrower gets "You still owe Ravi" with Pay (their UPI ID from contacts or a past payment).
+- **Cash, earlier loans, gifts with no payment.** Said ("lent Sunil 2500 cash", "Ravi owes me 10000 from March", "the Mehtas gave 5100 shagun at the wedding") or added on the People screen. Cash moves between the wallet and the loan account; earlier loans open against opening balances; gifts with no payment are notes (amount or a thing, occasion, optionally for the whole household).
+- **Splitwise stays separate.** Splitwise debts stay in Splitwise's person accounts and are shown beside a person's loans, never copied; a repayment chip is not sure while they also have a Splitwise balance (it may be a settle-up, which PR #59 files).
+- **Privacy.** Loans are the member's own (RLS); household gifts are visible to every member.
+- **Agent tools.** `people_ledger` (read), `record_gift` (context lane, undoable), `note_loan` (money lane: a `loan_confirm` card the member taps; nothing booked by the agent). No model is needed for any of it: chips, reminders, replies and dictation are read in code.
+- **Gift and occasion budgets** reuse budgets of any kind: a gift paid during a running plan ("Diwali gifts") is offered for that plan like any payment.
+- App 0.17.0: People screen "Loans and gifts" (per person: owed, since, gifts each way, Splitwise beside; history, Paid in cash, Let it go, Pay; Add a gift, a cash loan or one from before), share action on cards, the person line under a payment card's question.
+- Not yet: asking who a gift bought at a shop was for; interest on loans; reminders by push (no FCM yet).

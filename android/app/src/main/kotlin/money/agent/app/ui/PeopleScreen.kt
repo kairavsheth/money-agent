@@ -16,7 +16,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -42,6 +44,9 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import money.agent.core.Money
 import money.agent.core.api.Contact
+import money.agent.core.api.LedgerPerson
+import money.agent.core.api.NewGift
+import money.agent.core.api.NewLoan
 import money.agent.core.api.SplitwiseLink
 import money.agent.core.people.Upi
 
@@ -57,6 +62,8 @@ fun PeopleScreen(vm: MainViewModel) {
     var picked by remember { mutableStateOf<Pair<String, String>?>(null) }
     var paying by remember { mutableStateOf<PayTarget?>(null) }
     var unlinking by remember { mutableStateOf(false) }
+    var adding by remember { mutableStateOf(false) }
+    var opened by remember { mutableStateOf<LedgerPerson?>(null) }
     // A phone-number pick grants access to that one row; no contacts permission is needed.
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
         res.data?.data?.let { uri -> readPicked(context, uri)?.let { picked = it } }
@@ -84,6 +91,17 @@ fun PeopleScreen(vm: MainViewModel) {
         people.splitwise?.let { sw ->
             item { HorizontalDivider(); SplitwiseRow(sw, busy, onLink = { vm.linkSplitwise { url -> openLink(context, url) } }, onUnlink = { unlinking = true }) }
         }
+
+        item {
+            HorizontalDivider()
+            Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("Loans and gifts", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                TextButton(onClick = { adding = true }, enabled = !busy) { Text("Add") }
+            }
+            Text("Found from your payments: file one as \"Lent to…\" or \"Gift to…\" and it shows here.", style = MaterialTheme.typography.bodySmall)
+        }
+        if (people.ledger.isEmpty()) item { Text("No loans or gifts yet.", style = MaterialTheme.typography.bodyMedium) }
+        items(people.ledger, key = { "ledger:" + it.key.ifEmpty { it.name } }) { p -> LedgerRow(p) { opened = p } }
 
         item { HorizontalDivider(); Text("Inbox", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 8.dp)) }
         if (people.inbox.isEmpty()) item { Text("Nothing waiting.", style = MaterialTheme.typography.bodyMedium) }
@@ -126,6 +144,14 @@ fun PeopleScreen(vm: MainViewModel) {
         AddContactDialog(name, onDismiss = { picked = null }) { vpa -> vm.addContact(name, number, vpa); picked = null }
     }
     paying?.let { t -> PayDialog(t, onDismiss = { paying = null }) }
+    if (adding) AddLedgerDialog(onDismiss = { adding = false }, onLoan = { vm.recordLoan(it); adding = false }, onGift = { vm.addGift(it); adding = false })
+    opened?.let { p ->
+        PersonDialog(p, onDismiss = { opened = null },
+            onPaidCash = { kind, amount -> vm.recordLoan(NewLoan(p.name, kind, amount, "cash")); opened = null },
+            onForgive = { vm.forgiveLoan(p.name); opened = null },
+            onPay = { vpa -> paying = PayTarget(vpa, p.name, p.owePaise, "Paying back"); opened = null },
+            onDelete = { id -> vm.deleteGift(id); opened = null })
+    }
     if (unlinking) {
         AlertDialog(
             onDismissRequest = { unlinking = false },
@@ -244,4 +270,124 @@ private fun readPicked(context: Context, uri: Uri): Pair<String, String>? {
     return context.contentResolver.query(uri, cols, null, null, null)?.use { c ->
         if (!c.moveToFirst()) null else (c.getString(0) ?: "") to (c.getString(1) ?: "")
     }?.takeIf { it.second.isNotBlank() }
+}
+
+/** One person in the people ledger: what is open with them, and gifts each way. */
+@Composable
+private fun LedgerRow(p: LedgerPerson, onOpen: () -> Unit) {
+    val parts = buildList {
+        if (p.lentPaise > 0) add("owes you ${Money.display(p.lentPaise)}" + (p.lentSince?.let { " since $it" } ?: ""))
+        if (p.owePaise > 0) add("you owe ${Money.display(p.owePaise)}" + (p.oweSince?.let { " since $it" } ?: ""))
+        if (p.theyGavePaise > 0) add("gave you ${Money.display(p.theyGavePaise)}")
+        if (p.gaveThemPaise > 0) add("you gave ${Money.display(p.gaveThemPaise)}")
+        if (p.splitwisePaise != 0L) add("Splitwise ${Money.display(p.splitwisePaise)}")
+        if (isEmpty()) add("all square")
+    }
+    TextButton(onClick = onOpen, modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.fillMaxWidth()) {
+            Text(p.name, style = MaterialTheme.typography.titleSmall)
+            Text(parts.joinToString(" · "), style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}
+
+/** A person's history, with what can be done about an open loan. */
+@Composable
+private fun PersonDialog(
+    p: LedgerPerson,
+    onDismiss: () -> Unit,
+    onPaidCash: (String, Long) -> Unit,
+    onForgive: () -> Unit,
+    onPay: (String) -> Unit,
+    onDelete: (Long) -> Unit,
+) {
+    var amount by remember { mutableStateOf("") }
+    val paise = Money.parseRupees(amount)
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(p.name) },
+        text = {
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                items(p.events, key = { it.id }) { e ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        val what = listOfNotNull(e.amountPaise?.let { Money.display(it) }, e.item, e.occasion?.let { "($it)" }).joinToString(" ")
+                        Text("${e.on}  ${e.label} $what" + if (e.how == "cash") " · cash" else "", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                        if (e.deletable) TextButton(onClick = { onDelete(e.id) }) { Text("Delete") }
+                    }
+                }
+                if (p.lentPaise > 0 || p.owePaise > 0) item {
+                    OutlinedTextField(amount, { amount = it }, label = { Text("Paid back in cash (₹, empty: all)") }, singleLine = true)
+                }
+            }
+        },
+        confirmButton = {
+            Row {
+                if (p.lentPaise > 0) {
+                    TextButton(onClick = { onPaidCash("repaid_to_me", paise ?: p.lentPaise) }) { Text("Paid in cash") }
+                    TextButton(onClick = onForgive) { Text("Let it go") }
+                }
+                if (p.owePaise > 0) {
+                    if (!p.vpa.isNullOrBlank()) TextButton(onClick = { onPay(p.vpa!!) }) { Text("Pay") }
+                    TextButton(onClick = { onPaidCash("repaid_by_me", paise ?: p.owePaise) }) { Text("Paid in cash") }
+                }
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Close") } },
+    )
+}
+
+/** Note a gift (an envelope, a present) or a loan in cash or from before the app. */
+@Composable
+private fun AddLedgerDialog(onDismiss: () -> Unit, onLoan: (NewLoan) -> Unit, onGift: (NewGift) -> Unit) {
+    val kinds = listOf(
+        "gift_received" to "Gift received", "gift_given" to "Gift given",
+        "lent" to "Lent (cash)", "borrowed" to "Borrowed (cash)",
+        "lent_earlier" to "They owe me (from before)", "borrowed_earlier" to "I owe them (from before)",
+    )
+    var kind by remember { mutableStateOf(kinds[0].first) }
+    var person by remember { mutableStateOf("") }
+    var amount by remember { mutableStateOf("") }
+    var item by remember { mutableStateOf("") }
+    var occasion by remember { mutableStateOf("") }
+    var household by remember { mutableStateOf(false) }
+    val paise = Money.parseRupees(amount) ?: 0
+    val gift = kind.startsWith("gift")
+    val ok = person.isNotBlank() && (paise > 0 || (gift && item.isNotBlank()))
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Add") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                kinds.chunked(2).forEach { row ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        row.forEach { (k, label) ->
+                            if (k == kind) Button(onClick = {}) { Text(label, style = MaterialTheme.typography.labelSmall) }
+                            else OutlinedButton(onClick = { kind = k }) { Text(label, style = MaterialTheme.typography.labelSmall) }
+                        }
+                    }
+                }
+                OutlinedTextField(person, { person = it }, label = { Text("Who") }, singleLine = true)
+                OutlinedTextField(amount, { amount = it }, label = { Text("Amount (₹)") }, singleLine = true)
+                if (gift) {
+                    OutlinedTextField(item, { item = it }, label = { Text("Or what it was") }, singleLine = true)
+                    OutlinedTextField(occasion, { occasion = it }, label = { Text("Occasion") }, singleLine = true)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(household, { household = it })
+                        Text("For the whole household", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = ok, onClick = {
+                when {
+                    gift -> onGift(NewGift(person.trim(), if (kind == "gift_given") "given" else "received", paise,
+                        item.trim().ifBlank { null }, occasion.trim().ifBlank { null }, household = household))
+                    kind.endsWith("_earlier") -> onLoan(NewLoan(person.trim(), kind.removeSuffix("_earlier"), paise, "earlier"))
+                    else -> onLoan(NewLoan(person.trim(), kind, paise, "cash"))
+                }
+            }) { Text("Save") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
 }
