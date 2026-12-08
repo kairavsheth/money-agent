@@ -27,6 +27,8 @@ type Input struct {
 	PhoneSHA256     string   `json:"phone_sha256"`
 	VPAs            []string `json:"vpas"`
 	SplitwiseUserID *int64   `json:"splitwise_user_id,omitempty"`
+	// Nicknames from the phone's contact ("Ronnie"), for finding the person by what they're called.
+	Nicknames []string `json:"nicknames,omitempty"`
 }
 
 type VPA struct {
@@ -36,11 +38,12 @@ type VPA struct {
 }
 
 type Contact struct {
-	ID              int64  `json:"id"`
-	Name            string `json:"name"`
-	PhoneSHA256     string `json:"phone_sha256,omitempty"`
-	SplitwiseUserID *int64 `json:"splitwise_user_id,omitempty"`
-	VPAs            []VPA  `json:"vpas"`
+	ID              int64    `json:"id"`
+	Name            string   `json:"name"`
+	PhoneSHA256     string   `json:"phone_sha256,omitempty"`
+	SplitwiseUserID *int64   `json:"splitwise_user_id,omitempty"`
+	Nicknames       []string `json:"nicknames,omitempty"`
+	VPAs            []VPA    `json:"vpas"`
 }
 
 var sha256Hex = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -64,6 +67,14 @@ func validate(in *Input) error {
 		}
 		in.VPAs[i] = v
 	}
+	var nicks []string
+	for _, n := range in.Nicknames {
+		n = strings.TrimSpace(n)
+		if n != "" && len(n) <= 100 && !strings.EqualFold(n, in.Name) && len(nicks) < 10 {
+			nicks = append(nicks, n)
+		}
+	}
+	in.Nicknames = nicks
 	if in.SplitwiseUserID != nil && *in.SplitwiseUserID <= 0 {
 		return fmt.Errorf("%w: splitwise_user_id must be positive", ErrInvalid)
 	}
@@ -86,11 +97,16 @@ func Upsert(ctx context.Context, q db.Q, householdID, memberID int64, in []Input
 	ids := make([]int64, 0, len(in))
 	for _, c := range in {
 		var id int64
-		if err := q.QueryRow(ctx, `INSERT INTO contact (household_id, member_id, name, phone_sha256, splitwise_user_id)
-			VALUES ($1, $2, $3, $4, $5)
+		nicks := c.Nicknames
+		if nicks == nil {
+			nicks = []string{}
+		}
+		if err := q.QueryRow(ctx, `INSERT INTO contact (household_id, member_id, name, phone_sha256, splitwise_user_id, nicknames)
+			VALUES ($1, $2, $3, $4, $5, $6)
 			ON CONFLICT (member_id, phone_sha256) DO UPDATE SET name = EXCLUDED.name,
-			  splitwise_user_id = COALESCE(EXCLUDED.splitwise_user_id, contact.splitwise_user_id)
-			RETURNING id`, householdID, memberID, c.Name, c.PhoneSHA256, c.SplitwiseUserID).Scan(&id); err != nil {
+			  splitwise_user_id = COALESCE(EXCLUDED.splitwise_user_id, contact.splitwise_user_id),
+			  nicknames = CASE WHEN cardinality(EXCLUDED.nicknames) > 0 THEN EXCLUDED.nicknames ELSE contact.nicknames END
+			RETURNING id`, householdID, memberID, c.Name, c.PhoneSHA256, c.SplitwiseUserID, nicks).Scan(&id); err != nil {
 			return nil, err
 		}
 		for _, v := range c.VPAs {
@@ -126,7 +142,7 @@ func List(ctx context.Context, q db.Q, householdID, memberID int64) ([]Contact, 
 }
 
 func load(ctx context.Context, q db.Q, householdID, memberID int64, only []int64) ([]Contact, error) {
-	rows, err := q.Query(ctx, `SELECT c.id, c.name, COALESCE(c.phone_sha256, ''), c.splitwise_user_id, v.vpa, v.learned_from, v.confirmed
+	rows, err := q.Query(ctx, `SELECT c.id, c.name, COALESCE(c.phone_sha256, ''), c.splitwise_user_id, c.nicknames, v.vpa, v.learned_from, v.confirmed
 		FROM contact c LEFT JOIN contact_vpa v ON v.contact_id = c.id
 		WHERE c.household_id = $1 AND c.member_id = $2 AND ($3::bigint[] IS NULL OR c.id = ANY($3))
 		ORDER BY lower(c.name), c.id, v.confirmed DESC, v.id`, householdID, memberID, only)
@@ -136,14 +152,16 @@ func load(ctx context.Context, q db.Q, householdID, memberID int64, only []int64
 	var out []Contact
 	var (
 		c      Contact
+		nicks  []string
 		vpa    *string
 		from   *string
 		conf   *bool
 		lastID int64 = -1
 	)
-	_, err = pgx.ForEachRow(rows, []any{&c.ID, &c.Name, &c.PhoneSHA256, &c.SplitwiseUserID, &vpa, &from, &conf}, func() error {
+	_, err = pgx.ForEachRow(rows, []any{&c.ID, &c.Name, &c.PhoneSHA256, &c.SplitwiseUserID, &nicks, &vpa, &from, &conf}, func() error {
 		if c.ID != lastID {
-			out = append(out, Contact{ID: c.ID, Name: c.Name, PhoneSHA256: c.PhoneSHA256, SplitwiseUserID: c.SplitwiseUserID, VPAs: []VPA{}})
+			out = append(out, Contact{ID: c.ID, Name: c.Name, PhoneSHA256: c.PhoneSHA256, SplitwiseUserID: c.SplitwiseUserID,
+				Nicknames: append([]string(nil), nicks...), VPAs: []VPA{}})
 			lastID = c.ID
 		}
 		if vpa != nil {
@@ -239,4 +257,60 @@ func Learn(ctx context.Context, q db.Q, proposalID int64) (bool, error) {
 	tag, err := q.Exec(ctx, `INSERT INTO contact_vpa (contact_id, vpa, learned_from, raw_event_id, confirmed)
 		VALUES ($1, $2, $3, $4, false) ON CONFLICT (contact_id, vpa) DO NOTHING`, match[0], vpa, source, rawEvent)
 	return tag.RowsAffected() == 1, err
+}
+
+// Person is someone a member can name: a household member, a Splitwise friend or a contact.
+type Person struct {
+	Name      string
+	Nicknames []string
+	Member    bool
+}
+
+// Match finds who a said name means ("rohan", "Ronnie"): an exact name or nickname wins (a household
+// member first); otherwise every person with a word of their name, or a nickname, starting with it.
+// Several results mean the member must pick one.
+func Match(said string, people []Person) []string {
+	q := strings.ToLower(strings.TrimSpace(said))
+	if q == "" {
+		return nil
+	}
+	var exact, member, partial []string
+	seen := map[string]bool{}
+	add := func(list *[]string, name string) {
+		k := strings.ToLower(name)
+		if !seen[k] {
+			seen[k] = true
+			*list = append(*list, name)
+		}
+	}
+	for _, p := range people {
+		hit := strings.EqualFold(p.Name, q)
+		for _, n := range p.Nicknames {
+			hit = hit || strings.EqualFold(n, q)
+		}
+		if hit && p.Member {
+			add(&member, p.Name)
+		} else if hit {
+			add(&exact, p.Name)
+		}
+	}
+	if len(member) > 0 {
+		return member
+	}
+	if len(exact) > 0 {
+		return exact
+	}
+	for _, p := range people {
+		words := strings.Fields(strings.ToLower(p.Name))
+		for _, n := range p.Nicknames {
+			words = append(words, strings.ToLower(n))
+		}
+		for _, w := range words {
+			if strings.HasPrefix(w, q) || strings.HasPrefix(q, w+" ") || strings.HasPrefix(strings.ToLower(p.Name), q) {
+				add(&partial, p.Name)
+				break
+			}
+		}
+	}
+	return partial
 }

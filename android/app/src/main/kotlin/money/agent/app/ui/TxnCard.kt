@@ -73,7 +73,14 @@ fun TxnCardView(
     onReply: (String) -> Unit,
     onReject: (() -> Unit)?,
     onOpenTxn: (() -> Unit)?,
+    /** Words on top of what was tapped, answered with the next question (cards the server describes). */
+    onReplyFills: ((String, Map<String, String>?, (money.agent.core.api.CardReply) -> Unit) -> Unit)? = null,
 ) {
+    val ask = txn.ask
+    if (ask != null && onReplyFills != null) {
+        AskCardView(tag, at, txn, ask, busy, allCategories, onFile, onReplyFills, onReject, onOpenTxn)
+        return
+    }
     var category by remember(txn) { mutableStateOf(txn.category) }
     var categoryLabel by remember(txn) { mutableStateOf(txn.categoryLabel) }
     var picking by remember(txn) { mutableStateOf(txn.category == null) }

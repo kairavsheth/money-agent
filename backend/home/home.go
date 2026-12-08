@@ -77,6 +77,8 @@ type Card struct {
 	// sends {"text": "..."} to Method Path and shows the response's done, answer or question.
 	Reply *Reply `json:"reply,omitempty"`
 	rank  int
+	// urgency orders payment cards among themselves: unsure and large first.
+	urgency float64
 }
 
 // Reply is where a card's free-text answer goes.
@@ -114,6 +116,14 @@ type Env struct {
 	Categories []string
 	// Splitwise: the member's groups and friends, for "Split with who?".
 	Splitwise []splitwise.Contact
+	// History: each pending payment's earlier filed answers for the same payee, newest first.
+	History map[int64][]Past
+	// SplitPrior: who the member split each category with before (any payee), newest first.
+	SplitPrior map[string][]Past
+	// ForPrior: how the household answered "who was it for?" per category.
+	ForPrior map[string][]ForCount
+	// Plans: the running plans with their dates (Contexts lists the same plans for older apps).
+	Plans []Plan
 }
 
 // InboxItem is an open inbox row the member can see.
@@ -138,6 +148,9 @@ func CardsFor(props []capture.Proposal, items []InboxItem, env Env) []Card {
 		if c, ok := proposalCard(p, env.Members, env.Me); ok {
 			t := TxnFor(p, env)
 			c.Txn = &t
+			if t.Ask != nil {
+				c.urgency = (1 - t.Ask.P1) * float64(p.AmountPaise)
+			}
 			if t.Editable {
 				c.Reply = &Reply{Method: "POST", Path: fmt.Sprintf("/proposals/%d/reply", p.ID),
 					Placeholder: "Or say it: “groceries, split with Rohan”"}
@@ -154,7 +167,29 @@ func CardsFor(props []capture.Proposal, items []InboxItem, env Env) []Card {
 		}
 		return out[i].At.After(out[j].At)
 	})
+	orderPayments(out)
 	return out
+}
+
+// orderPayments reorders the payment cards within each rank by urgency (how unsure the guess is
+// times the amount), keeping every other card where it is: an unsure ₹40,000 comes before a sure ₹20.
+func orderPayments(cards []Card) {
+	byRank := map[int][]int{}
+	for i, c := range cards {
+		if c.Txn != nil && c.Txn.Ask != nil {
+			byRank[c.rank] = append(byRank[c.rank], i)
+		}
+	}
+	for _, idx := range byRank {
+		sub := make([]Card, len(idx))
+		for k, i := range idx {
+			sub[k] = cards[i]
+		}
+		sort.SliceStable(sub, func(a, b int) bool { return sub[a].urgency > sub[b].urgency })
+		for k, i := range idx {
+			cards[i] = sub[k]
+		}
+	}
 }
 
 func answer(body map[string]any) (string, string, any) { return "POST", "/answers", body }

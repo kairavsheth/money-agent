@@ -142,6 +142,16 @@ fun HomeScreen(vm: MainViewModel, openPage: (Page) -> Unit, openTxn: (entryId: L
     var askSeed by remember { mutableStateOf<String?>(null) }
     val review by vm.review.collectAsStateWithLifecycle()
     var historyContext by remember { mutableStateOf<Long?>(null) }
+    // Contacts: asked for once, then every contact is imported so people can be picked on splits.
+    val contactsAsk = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission(),
+    ) { ok -> if (ok) vm.importContacts(force = true) }
+    LaunchedEffect(Unit) {
+        if (!money.agent.app.people.ContactBook.permitted(context) && !vm.settings.contactsAsked) {
+            vm.settings.contactsAsked = true
+            contactsAsk.launch(android.Manifest.permission.READ_CONTACTS)
+        }
+    }
     var dictating by remember { mutableStateOf(false) }
     var paying by remember { mutableStateOf<PayTarget?>(null) }
     var editingAccount by remember { mutableStateOf<Long?>(null) }
@@ -281,6 +291,7 @@ fun HomeScreen(vm: MainViewModel, openPage: (Page) -> Unit, openTxn: (entryId: L
                                     onReply = { text -> vm.replyToCard(c, t.proposalId, text) },
                                     onReject = { vm.fileCard(c, Answer(t.proposalId, Answer.REJECT, note = "not a payment"), "Left out: not a payment") },
                                     onOpenTxn = { openTxn(null, t.proposalId) },
+                                    onReplyFills = { text, fills, onNext -> vm.replyToCard(c, t.proposalId, text, fills, onNext) },
                                 )
                             } else {
                                 HomeCardView(c, ui.running, questions[c.id], onReply = { text -> vm.replyTo(c, text) }) { a -> act(c, a) }
@@ -340,6 +351,7 @@ private fun TxnEditSheet(vm: MainViewModel, e: MainViewModel.TxnEdit, openTxn: (
                     onReply = { vm.replyToTxn(it) },
                     onReject = null,
                     onOpenTxn = { openTxn(null, t.proposalId) },
+                    onReplyFills = { text, fills, onNext -> vm.replyToTxn(text, fills, onNext) },
                 )
                 TextButton(onClick = { openTxn(null, t.proposalId) }) { Text("Comments and where it came from") }
             }

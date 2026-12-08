@@ -67,6 +67,16 @@ class Settings @Inject constructor(@ApplicationContext context: Context) {
         get() = prefs.getBoolean("auth_failed", false)
         set(v) { prefs.edit().putBoolean("auth_failed", v).apply() }
 
+    /** When every contact was last sent to the server (ms); 0 never. */
+    var contactsImportedAt: Long
+        get() = prefs.getLong("contacts_imported_at", 0)
+        set(v) { prefs.edit().putLong("contacts_imported_at", v).apply() }
+
+    /** The phone already asked for contacts access once (asking again is the Settings page's job). */
+    var contactsAsked: Boolean
+        get() = prefs.getBoolean("contacts_asked", false)
+        set(v) { prefs.edit().putBoolean("contacts_asked", v).apply() }
+
     var categories: Categories?
         get() = prefs.getString("categories", null)?.let { runCatching { ApiJson.decodeFromString(Categories.serializer(), it) }.getOrNull() }
         set(v) { prefs.edit().putString("categories", v?.let { ApiJson.encodeToString(Categories.serializer(), it) }).apply() }
