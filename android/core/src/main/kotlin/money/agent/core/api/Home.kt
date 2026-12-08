@@ -146,6 +146,8 @@ data class CardAction(
     val text: String? = null,
     val hours: Int? = null,
     @SerialName("account_id") val accountId: Long? = null,
+    /** [CALENDAR]: the all-day event's date, YYYY-MM-DD. */
+    val date: String? = null,
     /** For [OPEN]: which screen ("invest"). */
     val page: String? = null,
     /** What to show once it worked. */
@@ -164,6 +166,8 @@ data class CardAction(
         const val SNOOZE = "snooze"
         /** Opens the account editor for [accountId] (none: a new account). */
         const val EDIT_ACCOUNT = "edit_account"
+        /** Opens the phone's calendar app on an all-day event: [text] on [date], [note] as its description. */
+        const val CALENDAR = "calendar"
         /** Opens one of the phone's screens: [page]. */
         const val OPEN = "open"
     }

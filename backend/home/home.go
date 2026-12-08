@@ -33,6 +33,9 @@ const (
 	Snooze = "snooze"
 	// EditAccount opens the phone's account editor for AccountID (0: a new account).
 	EditAccount = "edit_account"
+	// Calendar opens the phone's calendar app with an all-day event on Date (YYYY-MM-DD) titled
+	// Text, Note as its description. Nothing is written until the member saves it there.
+	Calendar = "calendar"
 	// Open opens one of the phone's screens: Page ("invest").
 	Open = "open"
 )
@@ -52,6 +55,7 @@ type Action struct {
 	Text        string `json:"text,omitempty"`
 	Hours       int    `json:"hours,omitempty"`
 	AccountID   int64  `json:"account_id,omitempty"`
+	Date        string `json:"date,omitempty"`
 	Page        string `json:"page,omitempty"`
 	// Done is the short line the phone shows once the action worked.
 	Done string `json:"done,omitempty"`
@@ -393,6 +397,15 @@ func inboxCards(it InboxItem, env Env) []Card {
 		return []Card{accountCard(c, it, p, env)}
 	case "agent_insight", "agent_question":
 		return []Card{agentCard(it, c)}
+	case "bill_found", "deadline_found":
+		if id := int64(num(p["found_id"])); id > 0 {
+			return []Card{foundCard(c, id, env)}
+		}
+	case "bill_due", "deadline_due":
+		if due, _ := p["due_on"].(string); due != "" {
+			c.Actions = []Action{dismiss(it.ID, "Got it", true), calendarAction(it.Title, due)}
+			return []Card{c}
+		}
 	case "gmail_relink":
 		c.Actions = []Action{{Label: "Sign in again", Primary: true, Type: LinkGmail, Body: map[string]any{"connection_id": p["connection_id"]}},
 			dismiss(it.ID, "Not now", false)}
@@ -400,6 +413,28 @@ func inboxCards(it InboxItem, env Env) []Card {
 	}
 	c.Actions = []Action{dismiss(it.ID, "Got it", true)}
 	return []Card{c}
+}
+
+// foundCard asks who pays a bill (or takes care of a deadline) found in mail, SMS or payments: one
+// tap per member, "Not ours", and a reply in words.
+func foundCard(c Card, id int64, env Env) Card {
+	path := fmt.Sprintf("/found/%d", id)
+	for _, m := range env.Members {
+		label := m.Name
+		if m.ID == env.Me {
+			label = "Me"
+		}
+		c.Actions = append(c.Actions, Action{Label: label, Primary: m.ID == env.Me, Type: Call, Method: "POST", Path: path + "/accept",
+			Body: map[string]any{"member_id": m.ID}, Done: "Tracking it", Clears: true})
+	}
+	c.Actions = append(c.Actions, Action{Label: "Not ours", Type: Call, Method: "POST", Path: path + "/ignore", Done: "Won't ask again", Clears: true})
+	c.Reply = &Reply{Method: "POST", Path: path + "/reply", Placeholder: "Who pays it? Or \"not ours\""}
+	return c
+}
+
+// calendarAction puts a due date on the member's phone calendar (no Google access needed).
+func calendarAction(title, due string) Action {
+	return Action{Label: "Add to calendar", Type: Calendar, Text: title, Date: due, Note: "From Money agent", Done: "Opened your calendar"}
 }
 
 // tagFor is the short label above a card, and how soon it should be seen (lower first).
@@ -427,6 +462,10 @@ func tagFor(kind string) (string, int) {
 		return "Tax", 2
 	case "deadline_due":
 		return "Deadline", 2
+	case "bill_found":
+		return "New bill?", 2
+	case "deadline_found":
+		return "Deadline?", 2
 	case "refund_overdue":
 		return "Refund", 3
 	case "reimbursement_followup":

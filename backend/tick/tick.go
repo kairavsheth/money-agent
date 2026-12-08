@@ -26,6 +26,7 @@ import (
 	"github.com/kairavsheth/money-agent/backend/db"
 	"github.com/kairavsheth/money-agent/backend/deadlines"
 	"github.com/kairavsheth/money-agent/backend/floats"
+	"github.com/kairavsheth/money-agent/backend/found"
 	"github.com/kairavsheth/money-agent/backend/gate"
 	"github.com/kairavsheth/money-agent/backend/ingest/email"
 	"github.com/kairavsheth/money-agent/backend/ingest/gmail"
@@ -505,6 +506,7 @@ func (r *Runner) runOne(ctx context.Context, c *claimed) (any, error) {
 		var low int
 		var b bills.Result
 		var d deadlines.Result
+		var f found.Result
 		var al allow.Result
 		var st staff.Result
 		err := db.InTx(ctx, r.Sys, func(tx pgx.Tx) (err error) {
@@ -513,6 +515,10 @@ func (r *Runner) runOne(ctx context.Context, c *claimed) (any, error) {
 				return
 			}
 			if low, err = floats.CheckLow(ctx, tx, *c.hh, r.now()); err != nil {
+				return
+			}
+			// Bills and deadlines found in new mail, SMS and payments first: they move due dates.
+			if f, err = found.Run(ctx, tx, *c.hh, r.now()); err != nil {
 				return
 			}
 			if b, err = bills.Run(ctx, tx, *c.hh, r.now()); err != nil {
@@ -525,7 +531,7 @@ func (r *Runner) runOne(ctx context.Context, c *claimed) (any, error) {
 			st, err = staff.Run(ctx, tx, *c.hh, r.now())
 			return
 		})
-		return map[string]any{"floats_low": low, "bills": b, "deadlines": d, "allowances": al, "staff": st}, err
+		return map[string]any{"floats_low": low, "found": f, "bills": b, "deadlines": d, "allowances": al, "staff": st}, err
 
 	case KindParse:
 		return parsers.Fallback(ctx, r.Sys, *c.hh, r.LLM, r.now(), parseBatch)

@@ -75,13 +75,32 @@ class CapturePolicy(
                 registry.knowsSender(source, sender) -> true
                 ruleEngine?.knowsSender(sender) == true -> true
                 // An unknown business header (a bank we have no template for yet) that reads like a
-                // transaction: captured unparsed so the backend's fallback can read it.
-                else -> looksLikeTxn(text)
+                // transaction: captured unparsed so the backend's fallback can read it. A biller's
+                // or insurer's due notice goes up unparsed too (H1).
+                else -> looksLikeTxn(text) || looksLikeNotice(text)
             }
         }
     }
 
     private fun looksLikeTxn(text: String) = money.containsMatchIn(text) && txnWord.containsMatchIn(text)
+
+    // H1: a bill or deadline notice (electricity bill due, premium due, policy renewal, FD maturity,
+    // property tax, PUC, fee last date, upcoming SIP). Sent up unparsed; the backend's package found
+    // reads it. Card dues are left to the card-notice rule.
+    private val noticeWhat = Regex(
+        """\b(bill|premium|renewal|renew|polic(?:y|ies)|matur\w*|fixed deposit|property tax|puc|pollution under control|fees?|sip|maintenance|rent)\b""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val noticeWhen = Regex(
+        """\b(due|payable|pay by|pay before|last date|renew\w*|expir\w*|matur\w*|valid (?:till|upto|up to)|lapse|will be (?:debited|presented))\b""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val creditCard = Regex("""\bcredit ?card\b|\bcard (?:ending|no|xx)""", RegexOption.IGNORE_CASE)
+
+    /** A bill or deadline notice worth sending up even though it is no transaction. */
+    fun looksLikeNotice(text: String): Boolean =
+        noticeWhat.containsMatchIn(text) && noticeWhen.containsMatchIn(text) && !creditCard.containsMatchIn(text) &&
+            (money.containsMatchIn(text) || Regex("""\d{1,2}[-/. ]\w{2,9}[-/. ]\d{2,4}""").containsMatchIn(text))
 
     fun capture(
         source: Source,
@@ -111,7 +130,9 @@ class CapturePolicy(
         val reading = if (source == Source.SMS) ruleEngine?.read(sender, text, receivedAt) else null
         when (reading) {
             // An OTP, or a balance or statement message: nothing to record.
-            RuleEngine.Reading.Ignore, RuleEngine.Reading.NotTxn -> return null
+            // Not a transaction: still sent up when it is a bill or deadline notice (H1). OTPs never
+            // get here (shouldCapture).
+            RuleEngine.Reading.Ignore, RuleEngine.Reading.NotTxn -> if (!looksLikeNotice(text)) return null
             else -> Unit
         }
         val redacted = Redactor.redact(text)

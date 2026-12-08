@@ -28,6 +28,7 @@ import (
 	"github.com/kairavsheth/money-agent/backend/cardstmt"
 	"github.com/kairavsheth/money-agent/backend/contexts"
 	"github.com/kairavsheth/money-agent/backend/db"
+	"github.com/kairavsheth/money-agent/backend/found"
 	"github.com/kairavsheth/money-agent/backend/gate"
 	"github.com/kairavsheth/money-agent/backend/ingest"
 	"github.com/kairavsheth/money-agent/backend/oblig"
@@ -208,6 +209,13 @@ func ingestOne(ctx context.Context, q db.Q, c Caller, ev Event) (Result, error) 
 		// cardstmt.Scan reads it into the card's statement and points.
 		res.Status = "ignored"
 		return res, nil
+	}
+	if ev.Parsed == nil {
+		if _, ok := found.Read(ev.Sender, text, ev.ReceivedAt); ok {
+			// A bill or deadline notice (H1): package found reads it from raw_event; no transaction to parse.
+			res.Status = "ignored"
+			return res, nil
+		}
 	}
 	if ev.Parsed == nil {
 		// Kept for the server's templates and then the LLM fallback (parsers.Fallback).

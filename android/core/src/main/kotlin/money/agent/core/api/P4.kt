@@ -177,6 +177,11 @@ data class Bill(
     @SerialName("last_paid_paise") val lastPaidPaise: Long? = null,
     @SerialName("last_paid_on") val lastPaidOn: String? = null,
     val active: Boolean = true,
+    /** manual | found (read from the biller's email or SMS, or from payments). */
+    val source: String = "manual",
+    /** The latest bill the biller sent. */
+    @SerialName("billed_paise") val billedPaise: Long? = null,
+    @SerialName("billed_due_on") val billedDueOn: String? = null,
 )
 
 @Serializable
@@ -203,6 +208,8 @@ data class Deadline(
     @SerialName("amount_paise") val amountPaise: Long? = null,
     val notes: String = "",
     val status: String = "active",
+    /** manual | found (read from an email or SMS). */
+    val source: String = "manual",
 )
 
 @Serializable

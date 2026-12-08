@@ -272,30 +272,49 @@ private fun ObligationCard(vm: MainViewModel, o: Obligation) {
 
 @Composable
 private fun BillLine(vm: MainViewModel, b: Bill) {
+    val context = LocalContext.current
     Column(Modifier.fillMaxWidth()) {
-        Row {
+        Row(verticalAlignment = Alignment.CenterVertically) {
             Text(b.name, Modifier.weight(1f))
-            b.expectedPaise?.let { Text(Money.display(it)) }
+            (b.billedPaise?.takeIf { b.billedDueOn == b.nextDueOn } ?: b.expectedPaise)?.let { Text(Money.display(it)) }
         }
         Text(
-            listOfNotNull(b.nextDueOn?.let { "next due $it" }, b.lastPaidOn?.let { "paid $it" + (b.lastPaidPaise?.let { p -> " (${Money.display(p)})" } ?: "") }, "by ${vm.memberName(b.payerMemberId)}")
-                .joinToString(" · "),
+            listOfNotNull(
+                b.nextDueOn?.let { "next due $it" },
+                b.lastPaidOn?.let { "paid $it" + (b.lastPaidPaise?.let { p -> " (${Money.display(p)})" } ?: "") },
+                "by ${vm.memberName(b.payerMemberId)}",
+                "found in your messages".takeIf { b.source == "found" },
+            ).joinToString(" · "),
             style = MaterialTheme.typography.bodySmall,
         )
+        b.nextDueOn?.let { due ->
+            TextButton(onClick = {
+                addToCalendar(context, "${b.name} due", due, "Paid by ${vm.memberName(b.payerMemberId)}", repeatRule(b.cadence))
+            }) { Text("Add to calendar") }
+        }
     }
 }
 
 @Composable
 private fun DeadlineLine(vm: MainViewModel, d: Deadline) {
+    val context = LocalContext.current
     Column(Modifier.fillMaxWidth()) {
-        Row {
+        Row(verticalAlignment = Alignment.CenterVertically) {
             Text(d.title, Modifier.weight(1f))
             d.amountPaise?.let { Text(Money.display(it)) }
         }
         Text(
-            listOfNotNull(d.dueOn, d.recurrence.takeIf { it != "none" }?.replace('_', '-'), vm.memberName(d.responsibleMemberId)).joinToString(" · "),
+            listOfNotNull(
+                d.dueOn, d.recurrence.takeIf { it != "none" }?.replace('_', '-'), vm.memberName(d.responsibleMemberId),
+                "found in your messages".takeIf { d.source == "found" },
+            ).joinToString(" · "),
             style = MaterialTheme.typography.bodySmall,
         )
+        if (d.status == "active") {
+            TextButton(onClick = {
+                addToCalendar(context, d.title, d.dueOn, "Handled by ${vm.memberName(d.responsibleMemberId)}", repeatRule(d.recurrence))
+            }) { Text("Add to calendar") }
+        }
     }
 }
 
@@ -600,11 +619,11 @@ internal val KINDS_OBLIGATION = linkedMapOf(
 )
 private val KINDS_BILL = linkedMapOf(
     "electricity" to "Electricity", "gas" to "Gas", "broadband" to "Broadband", "maintenance" to "Maintenance",
-    "rent" to "Rent", "school_fees" to "School fees", "other" to "Other",
+    "rent" to "Rent", "school_fees" to "School fees", "water" to "Water", "mobile" to "Postpaid mobile", "other" to "Other",
 )
 private val KINDS_DEADLINE = linkedMapOf(
     "insurance_renewal" to "Insurance renewal", "insurance_premium" to "Insurance premium", "fd_maturity" to "FD maturity",
-    "sip" to "SIP", "property_tax" to "Property tax", "vehicle_insurance" to "Vehicle insurance", "puc" to "PUC", "other" to "Other",
+    "sip" to "SIP", "property_tax" to "Property tax", "vehicle_insurance" to "Vehicle insurance", "puc" to "PUC", "fee" to "Fees", "other" to "Other",
 )
 private val RECURRENCE = linkedMapOf(
     "none" to "Once", "monthly" to "Monthly", "quarterly" to "Quarterly", "half_yearly" to "Half-yearly", "yearly" to "Yearly",

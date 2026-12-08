@@ -178,6 +178,9 @@ fun HomeScreen(vm: MainViewModel, openPage: (Page) -> Unit, openTxn: (entryId: L
                 vm.toast.value = a.done ?: "Copied"
             }
             CardAction.EDIT_ACCOUNT -> { vm.refreshAccounts(); editingAccount = a.accountId ?: 0L }
+            CardAction.CALENDAR -> a.date?.let { d ->
+                if (!addToCalendar(context, a.text ?: card.title, d, a.note)) vm.toast.value = "No calendar app on this phone"
+            }
             CardAction.OPEN -> when (a.page) {
                 "invest" -> openPage(Page.INVEST)
             }
@@ -668,6 +671,34 @@ internal fun dayLabel(date: String): String {
 
 internal fun openUrl(context: Context, url: String): Boolean =
     runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }.isSuccess
+
+/**
+ * Opens the phone's calendar app on a new all-day event for [date] (YYYY-MM-DD). Nothing is written
+ * until the member saves it there; no calendar permission or Google access is needed. [rrule] repeats it.
+ */
+internal fun addToCalendar(context: Context, title: String, date: String, note: String? = null, rrule: String? = null): Boolean {
+    val day = runCatching { java.time.LocalDate.parse(date) }.getOrNull() ?: return false
+    // All-day events are stored at UTC midnight.
+    val start = day.atStartOfDay(java.time.ZoneOffset.UTC).toInstant().toEpochMilli()
+    val intent = Intent(Intent.ACTION_INSERT, android.provider.CalendarContract.Events.CONTENT_URI)
+        .putExtra(android.provider.CalendarContract.EXTRA_EVENT_BEGIN_TIME, start)
+        .putExtra(android.provider.CalendarContract.EXTRA_EVENT_END_TIME, start + 86_400_000L)
+        .putExtra(android.provider.CalendarContract.EXTRA_EVENT_ALL_DAY, true)
+        .putExtra(android.provider.CalendarContract.Events.TITLE, title)
+    if (!note.isNullOrBlank()) intent.putExtra(android.provider.CalendarContract.Events.DESCRIPTION, note)
+    if (!rrule.isNullOrBlank()) intent.putExtra(android.provider.CalendarContract.Events.RRULE, rrule)
+    return runCatching { context.startActivity(intent) }.isSuccess
+}
+
+/** The calendar repeat rule for a deadline's recurrence or a bill's cadence. */
+internal fun repeatRule(every: String?): String? = when (every) {
+    "monthly" -> "FREQ=MONTHLY"
+    "bimonthly" -> "FREQ=MONTHLY;INTERVAL=2"
+    "quarterly" -> "FREQ=MONTHLY;INTERVAL=3"
+    "half_yearly" -> "FREQ=MONTHLY;INTERVAL=6"
+    "yearly" -> "FREQ=YEARLY"
+    else -> null
+}
 
 /** Icons the core icon set doesn't have (Material Icons paths, Apache 2.0). */
 object HomeIcons {

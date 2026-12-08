@@ -39,7 +39,8 @@ const (
 	JumpPct   = 20 // bill_jump when the amount is more than this percent above the last one
 )
 
-var kinds = map[string]bool{"electricity": true, "gas": true, "broadband": true, "maintenance": true, "rent": true, "school_fees": true, "other": true}
+var kinds = map[string]bool{"electricity": true, "gas": true, "broadband": true, "maintenance": true, "rent": true, "school_fees": true,
+	"water": true, "mobile": true, "other": true}
 
 var cadenceMonths = map[string]int{"monthly": 1, "bimonthly": 2, "quarterly": 3, "yearly": 12}
 
@@ -58,6 +59,12 @@ type Bill struct {
 	LastPaidOn    *string  `json:"last_paid_on,omitempty"`
 	Active        bool     `json:"active"`
 	CreatedBy     int64    `json:"created_by_member_id"`
+	// Found from sources (H1): the biller that sends it, the latest bill it sent.
+	BillerKey   *string `json:"biller_key,omitempty"`
+	AccountRef  string  `json:"account_ref,omitempty"`
+	Source      string  `json:"source"`
+	BilledPaise *int64  `json:"billed_paise,omitempty"`
+	BilledDueOn *string `json:"billed_due_on,omitempty"`
 }
 
 // Input creates or changes a bill. FirstDueOn (YYYY-MM-DD) sets the next due date; without it the
@@ -116,7 +123,7 @@ func cleanWords(ws []string) []string {
 func check(b *Bill) error {
 	switch {
 	case !kinds[b.Kind]:
-		return fmt.Errorf("%w: kind must be electricity, gas, broadband, maintenance, rent, school_fees or other", ErrInvalid)
+		return fmt.Errorf("%w: kind must be electricity, gas, broadband, maintenance, rent, school_fees, water, mobile or other", ErrInvalid)
 	case strings.TrimSpace(b.Name) == "" || len(b.Name) > 100:
 		return fmt.Errorf("%w: name is required (at most 100 characters)", ErrInvalid)
 	case cadenceMonths[b.Cadence] == 0:
@@ -140,12 +147,14 @@ func rlsErr(err error) error {
 }
 
 const cols = `id, kind, name, payer_member_id, expected_paise, cadence, due_day, match_words, to_char(next_due_on, 'YYYY-MM-DD'),
-	last_paid_paise, to_char(last_paid_on, 'YYYY-MM-DD'), active, created_by_member_id`
+	last_paid_paise, to_char(last_paid_on, 'YYYY-MM-DD'), active, created_by_member_id, biller_key, account_ref, source,
+	billed_paise, to_char(billed_due_on, 'YYYY-MM-DD')`
 
 func scan(r pgx.Row) (Bill, error) {
 	var b Bill
 	err := r.Scan(&b.ID, &b.Kind, &b.Name, &b.PayerMemberID, &b.ExpectedPaise, &b.Cadence, &b.DueDay, &b.MatchWords,
-		&b.NextDueOn, &b.LastPaidPaise, &b.LastPaidOn, &b.Active, &b.CreatedBy)
+		&b.NextDueOn, &b.LastPaidPaise, &b.LastPaidOn, &b.Active, &b.CreatedBy, &b.BillerKey, &b.AccountRef, &b.Source,
+		&b.BilledPaise, &b.BilledDueOn)
 	return b, err
 }
 
@@ -394,7 +403,10 @@ func cycle(ctx context.Context, q db.Q, hh int64, b *Bill, due, today time.Time,
 	key := func(stage string) string { return fmt.Sprintf("bill_%s:%d:%s", stage, b.ID, due.Format("2006-01-02")) }
 	payer := b.PayerMemberID
 	ref := int64(0)
-	if b.LastPaidPaise != nil {
+	if b.BilledPaise != nil && b.BilledDueOn != nil && *b.BilledDueOn == due.Format("2006-01-02") {
+		// The biller's own notice for this due date says what it is.
+		ref = *b.BilledPaise
+	} else if b.LastPaidPaise != nil {
 		ref = *b.LastPaidPaise
 	} else if b.ExpectedPaise != nil {
 		ref = *b.ExpectedPaise

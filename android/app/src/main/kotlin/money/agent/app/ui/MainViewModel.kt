@@ -1245,7 +1245,7 @@ val OPEN_OBLIGATION = setOf("open", "escalated")
 val PLANS_KINDS = setOf(
     "context_proposed", "context_question", "context_budget",
     "refund_overdue", "reimbursement_followup", "card_bill_due", "subscription_alert",
-    "bill_due", "bill_missed", "bill_jump", "deadline_due", "float_low", "dictation_reminder",
+    "bill_due", "bill_missed", "bill_jump", "deadline_due", "float_low", "dictation_reminder", "bill_found", "deadline_found",
 )
 
 /** The server's {"error": "..."} text, else the status. */
