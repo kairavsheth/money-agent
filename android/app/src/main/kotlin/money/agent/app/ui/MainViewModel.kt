@@ -42,6 +42,9 @@ import money.agent.core.api.AskAnswer
 import money.agent.core.api.AskRequest
 import money.agent.core.api.WeekReview
 import money.agent.core.api.SubscriptionList
+import money.agent.core.api.StaffInput
+import money.agent.core.api.CardReplyTarget
+import money.agent.core.api.StaffList
 import money.agent.core.api.SubscriptionUpdate
 import money.agent.core.api.Proposal
 import money.agent.core.api.RegisterRequest
@@ -254,6 +257,94 @@ class MainViewModel @Inject constructor(
         api.updateSubscription(id, SubscriptionUpdate(splitWith = emptyList()))
         _subs.value = api.subscriptions()
         null
+    }
+
+    // ---- Investments and tax, and the admin's tax-rule approvals ----
+
+    private val _invest = MutableStateFlow<money.agent.core.api.InvestOverview?>(null)
+    val invest: StateFlow<money.agent.core.api.InvestOverview?> = _invest
+    private val _taxRules = MutableStateFlow<money.agent.core.api.TaxRules?>(null)
+    val taxRules: StateFlow<money.agent.core.api.TaxRules?> = _taxRules
+
+    fun refreshInvest(fy: String? = null) = work {
+        val api = engine.api() ?: return@work "Register this phone first"
+        val o = api.investOverview(fy)
+        _invest.value = o
+        if (o.rules.canApprove && o.rules.drafts > 0) _taxRules.value = api.taxRules() else _taxRules.value = null
+        null
+    }
+
+    fun confirmInstrument(isin: String) = work {
+        val api = engine.api() ?: return@work "Register this phone first"
+        api.confirmInstrument(isin)
+        _invest.value = api.investOverview(_invest.value?.fy)
+        "Noted. Its sales can be worked out now."
+    }
+
+    /** The admin's own tap: approve one draft rule (with the law it comes from when it has none). */
+    fun approveRule(id: Long, citation: money.agent.core.api.RuleCitation?) = work {
+        val api = engine.api() ?: return@work "Register this phone first"
+        api.approveRule(id, citation)
+        _invest.value = api.investOverview(_invest.value?.fy)
+        _taxRules.value = api.taxRules()
+        "Approved"
+    }
+
+    fun rejectRule(id: Long) = work {
+        val api = engine.api() ?: return@work "Register this phone first"
+        api.rejectRule(id)
+        _invest.value = api.investOverview(_invest.value?.fy)
+        _taxRules.value = api.taxRules()
+        "Set aside"
+    }
+
+    /** The capital-gains schedule for [fy] as CSV text, handed to [onReady] on the main thread. */
+    fun filingPack(fy: String, onReady: (String) -> Unit) = work {
+        val api = engine.api() ?: return@work "Register this phone first"
+        val csv = api.filingPackCsv(fy)
+        withContext(Dispatchers.Main) { onReady(csv) }
+        null
+    }
+
+    // ---- Domestic staff: pay, advances, leave, bonuses ----
+
+    private val _staff = MutableStateFlow<StaffList?>(null)
+    val staff: StateFlow<StaffList?> = _staff
+
+    fun refreshStaff() = work {
+        val api = engine.api() ?: return@work "Register this phone first"
+        _staff.value = api.staff()
+        null
+    }
+
+    fun addStaff(input: StaffInput) = work {
+        val api = engine.api() ?: return@work "Register this phone first"
+        val s = api.addStaff(input)
+        _staff.value = api.staff()
+        "Added ${s.name}"
+    }
+
+    fun updateStaff(id: Long, input: StaffInput) = work {
+        val api = engine.api() ?: return@work "Register this phone first"
+        api.updateStaff(id, input)
+        _staff.value = api.staff()
+        null
+    }
+
+    /** A person found from payments: what they do ("cook"), or null for "not staff". */
+    fun answerFoundStaff(id: Long, role: String?) = work {
+        val api = engine.api() ?: return@work "Register this phone first"
+        if (role == null) api.dismissStaff(id) else api.confirmStaff(id, role)
+        _staff.value = api.staff()
+        null
+    }
+
+    /** Words about one person: "paid 7,500", "advance 2000", "2 days leave", "bonus 5000". */
+    fun sayStaff(id: Long, text: String) = work {
+        val api = engine.api() ?: return@work "Register this phone first"
+        val r = api.replyTo(CardReplyTarget(path = "/staff/$id/reply"), text)
+        _staff.value = api.staff()
+        r.question ?: r.done ?: r.answer
     }
 
     // ---- Email: the household's Gmail mailboxes and sender rules ----

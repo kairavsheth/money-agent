@@ -164,11 +164,42 @@ class ApiClient(
     /** Asks the agent; it answers from the household's records with its tools. */
     fun ask(req: AskRequest): AskAnswer = call("POST", "/ask", req, AskRequest.serializer(), AskAnswer.serializer())
 
+    /** The member's investments and tax for [fy] (null: this year). */
+    fun investOverview(fy: String? = null): InvestOverview =
+        call("GET", "/invest/overview" + (fy?.let { "?fy=$it" } ?: ""), null, null, InvestOverview.serializer())
+
+    /** "These facts are right" on an instrument whose tax facts were guessed. */
+    fun confirmInstrument(isin: String): String = send("POST", "/invest/instruments/$isin/confirm", null)
+
+    /** Draft tax rules waiting for the admin. */
+    fun taxRules(): TaxRules = call("GET", "/tax/rules", null, null, TaxRules.serializer())
+
+    /** The admin approves one draft rule, citing the law it comes from when it has no citation yet. */
+    fun approveRule(id: Long, citation: RuleCitation?): String =
+        send("POST", "/tax/rules/$id/approve", ApiJson.encodeToJsonElement(RuleApproval.serializer(), RuleApproval(citation)))
+
+    fun rejectRule(id: Long): String = send("POST", "/tax/rules/$id/reject", null)
+
+    /** The capital-gains schedule for [fy] as CSV, for filing. */
+    fun filingPackCsv(fy: String): String = send("POST", "/tax/filing-pack?fy=$fy&format=csv", null)
+
     /** Subscriptions and autopay mandates. */
     fun subscriptions(): SubscriptionList = call("GET", "/subscriptions", null, null, SubscriptionList.serializer())
 
     fun updateSubscription(id: Long, u: SubscriptionUpdate): SubscriptionUpdated =
         call("PUT", "/subscriptions/$id", u, SubscriptionUpdate.serializer(), SubscriptionUpdated.serializer())
+
+    /** Domestic staff: who works for the household, pay, advances, leave. */
+    fun staff(): StaffList = call("GET", "/staff?all=1", null, null, StaffList.serializer())
+
+    fun addStaff(s: StaffInput): StaffMember = call("POST", "/staff", s, StaffInput.serializer(), StaffMember.serializer())
+
+    fun updateStaff(id: Long, s: StaffInput): StaffMember = call("PATCH", "/staff/$id", s, StaffInput.serializer(), StaffMember.serializer())
+
+    fun confirmStaff(id: Long, role: String): StaffMember =
+        call("POST", "/staff/$id/confirm", StaffConfirm(role), StaffConfirm.serializer(), StaffMember.serializer())
+
+    fun dismissStaff(id: Long): StaffMember = call("POST", "/staff/$id/dismiss", null, null, StaffMember.serializer())
 
     /** The weekly two-minute review. */
     fun weekReview(): WeekReview = call("GET", "/review/week", null, null, WeekReview.serializer())

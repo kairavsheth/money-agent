@@ -735,6 +735,38 @@ Migration 087 (`subscription_info`, `mandate`, `mandate_entry_seen`); 088–089 
 Not yet: the parent's debit for pocket money is filed like any other payment (no automatic "Allowance"
 category); push notifications for request cards wait on FCM.
 
+## T1 Investments and tax screen, rule approval in the app (built, synthetic data only)
+
+- `backend/taxview`, no migration (100–101 stay free). `GET /invest/overview` is the member's own
+  holdings (FIFO cost, latest price, value and gain; unpriced ones counted apart), cash with each broker,
+  the year's capital gains and advance-tax position worked out live on the approved rules (nothing
+  stored), and instruments whose tax facts are only guessed ("That's right" confirms them).
+- Rule approval: `GET /tax/rules` lists each draft with its source and quote, the approved version it
+  would replace, other drafts for the same dates, the golden tests with it laid over the approved rules
+  (a test that needs another unapproved rule counts as "not run", not failed), and the caller's own tax
+  for this and last year with and without it. `POST /tax/rules/{id}/approve` is admin only, needs a
+  citation (title, section, the passage; stored as the source text and quoted in full) and no failing
+  golden test, then calls `activate_rule_version()` with the admin's name. `reject` sets a draft aside.
+  The agent has no tool that approves anything.
+- The admin's home gets a `tax_rules` card (new `open` action) while some rule has drafts but no
+  approved version today. Tax-harvesting nudges are off (`taxplan.HarvestNudges`), per the owner.
+- App 0.9.0: "Investments and tax" page in the menu (summary, tax for this or last year, advance tax,
+  filing pack shared as CSV, facts to confirm, rules to approve with a cite dialog, holdings, broker cash).
+- Exit check pending: Kairav cites and approves the real rules from the Act on his phone.
+
+## F2 Cash and domestic staff (built, synthetic data only)
+
+Migrations 093 (`staff`, `staff_event`, dictation intent `staff`) and 094 (inbox kinds `staff_found`, `staff_payday`, `staff_payment`, `staff_bonus`); 095–096 left free. Package `backend/staff`, run by the family job every 15 minutes.
+
+- **Cash**: floats already worked ("gave Mom ₹5,000 cash", her dictated spends draw it down). New: an ATM withdrawal (bank SMS/alert/email saying ATM, cash withdrawal, NFS WDL...) is suggested as cash moved to the account owner's wallet (`Assets:Cash:<name>`), so cash spends draw on real cash; the member or the gate still confirms it. Staff paid in cash by someone holding a float draws the float.
+- **Found from payments**: the same UPI payee, about the same amount (±25%), around the same day, in 2+ of the last 4 months, not a business or known merchant, not an autopay and not something the household filed elsewhere, becomes a "Do they work for you?" card (Cook / Driver / Help / Not staff). Confirming links the last 60 days of their payments as salary; "Not staff" never asks again.
+- **Pay**: later payments to them link as the month's salary when within 30% of what is due and it isn't paid yet; anything else gets "₹2,000 to Ramesh: what was it?" (Salary / Advance / Bonus / Other). Cash pay is said ("paid the cook 8000", "Sunita ko 2500 advance diye") or tapped on the pay-day card, and becomes an ordinary proposal (category Expenses:Home:Staff, spent for the family) from the payer's float or wallet, behind the gate.
+- **Pay-day card**: cash salaries on the pay day, UPI ones 3 days after if no payment showed up: salary, less leave beyond the paid days (only when the household turns on "cut for leave"), less the advance held back (all of it, or a set amount a month), plus bonuses owed. "Paid ₹X cash", "Pay by UPI", "Not yet", or words ("paid 7,500", "2 days leave", "advance 1000").
+- **Leave**: "maid on leave 2 days", "Ramesh didn't come today" (dictation), or words on any staff card.
+- **Bonus**: three weeks before Diwali (dates 2026–2030 in code), one card per person: last Diwali's bonus or a month's salary, "Gave ₹X cash" or "Add to next salary".
+- Agent read tool `domestic_staff`. App 0.11.0: "Staff: cook, driver, help" page (confirm people found, this month's pay, recent records, words per person, add someone).
+- Not yet: other festivals' bonuses; spreading a leave cut over a different month length than 30 days.
+
 ## H1: bills and deadlines found from sources (PR #45)
 
 - `backend/found` reads every new SMS, notification and email once, in code: biller bills (electricity, gas,
@@ -745,7 +777,7 @@ category); push notifications for request cards wait on FCM.
   paid; a tracked deadline moves to the date named. Anything new asks the member who got it "Who pays it?"
   (`bill_found` / `deadline_found`: one tap per member, "Not ours", or words).
 - Due cards and the Plans lists have "Add to calendar" (the phone's calendar app; no Google scope).
-- Migrations 084–086. App 0.10.0.
+- Migrations 084–086. App 0.12.0.
 
 Not yet: notices inside PDF attachments (only the email text is read); a bill's cadence is assumed monthly
 until changed.

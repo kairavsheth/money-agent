@@ -20,6 +20,7 @@ import (
 	"github.com/kairavsheth/money-agent/backend/invest"
 	"github.com/kairavsheth/money-agent/backend/router"
 	"github.com/kairavsheth/money-agent/backend/sources"
+	"github.com/kairavsheth/money-agent/backend/staff"
 	"github.com/kairavsheth/money-agent/backend/tax"
 )
 
@@ -56,6 +57,10 @@ var recordTools = []router.Tool{
 	{Name: "cash_floats", Description: "Cash handed from one member to another (\"gave Mom ₹5,000\") that the member " +
 		"gave or holds: given so far, spent from it, spends waiting for an answer, what is left, and whether it is low.",
 		Schema: noArgs()},
+	{Name: "domestic_staff", Description: "People who work for the household (cook, driver, help...): role, who pays " +
+		"them, monthly salary, pay day, cash or UPI, this month's pay (leave days, leave cut, advance held back, bonus " +
+		"owed, net, paid or not), advance still to recover, and their recent salary, advance, bonus and leave records. " +
+		"Also people found from payments who may be staff (status suggested).", Schema: noArgs()},
 	{Name: "budget_status", Description: "Budgets of any kind (trips, events, projects, renovations): spent, budget, " +
 		"left, percent spent, days gone and days left, spending per day so far and the total on course by the end " +
 		"date. Active and proposed by default.",
@@ -104,6 +109,8 @@ func (s *session) runRecord(ctx context.Context, c router.ToolCall) (out any, ok
 		out, err = s.balances(ctx)
 	case "cash_floats":
 		out, err = s.floats(ctx)
+	case "domestic_staff":
+		out, err = s.staff(ctx)
 	case "budget_status":
 		var in struct{ Name, Status string }
 		if err = json.Unmarshal(c.Input, &in); err == nil {
@@ -782,4 +789,63 @@ func (s *session) sources(ctx context.Context, ids []int64) (any, error) {
 		res["not_visible"] = len(ids) - len(seen)
 	}
 	return res, nil
+}
+
+func (s *session) staff(ctx context.Context) (any, error) {
+	list := []map[string]any{}
+	err := s.asMember(ctx, func(tx pgx.Tx) error {
+		names, err := memberNames(ctx, tx, s.hh)
+		if err != nil {
+			return err
+		}
+		people, err := staff.List(ctx, tx, s.hh, true, s.now)
+		if err != nil {
+			return err
+		}
+		for _, p := range people {
+			if p.Status == "dismissed" {
+				continue
+			}
+			d := map[string]any{"id": p.ID, "name": p.Name, "role": p.Role, "status": p.Status, "paid_by": "cash",
+				"advance_to_recover": Rupees(p.AdvanceOutstandingPaise), "paid_leave_days_a_month": p.PaidLeaveDays,
+				"cuts_pay_for_extra_leave": p.DeductLeave}
+			d["paid_by"] = p.PayMode
+			if p.EmployerMemberID != nil {
+				d["pays_them"] = names[*p.EmployerMemberID]
+			}
+			if p.SalaryPaise != nil {
+				d["salary"] = Rupees(*p.SalaryPaise)
+			}
+			if p.PayDay != nil {
+				d["pay_day"] = *p.PayDay
+			}
+			if p.Due != nil {
+				d["this_month"] = map[string]any{"month": p.Due.Period, "leave_days": p.Due.LeaveDays, "leave_cut": Rupees(p.Due.LeaveCutPaise),
+					"advance_held_back": Rupees(p.Due.RecoverPaise), "bonus_owed": Rupees(p.Due.BonusOwedPaise), "net_pay": Rupees(p.Due.NetPaise),
+					"paid": p.Due.Paid, "paid_so_far": Rupees(p.Due.PaidPaise), "pay_on": p.Due.PayOn}
+			}
+			evs, err := staff.Events(ctx, tx, s.hh, p.ID, 12)
+			if err != nil {
+				return err
+			}
+			var recent []map[string]any
+			for _, e := range evs {
+				r := map[string]any{"kind": e.Kind, "on": e.OnDate, "status": e.Status}
+				if e.AmountPaise != nil {
+					r["amount"] = Rupees(*e.AmountPaise)
+				}
+				if e.Days != nil {
+					r["days"] = *e.Days
+				}
+				if e.Period != nil {
+					r["for_month"] = *e.Period
+				}
+				recent = append(recent, r)
+			}
+			d["recent"] = recent
+			list = append(list, d)
+		}
+		return nil
+	})
+	return map[string]any{"staff": list}, err
 }

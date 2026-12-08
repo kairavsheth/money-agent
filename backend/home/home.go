@@ -36,6 +36,8 @@ const (
 	// Calendar opens the phone's calendar app with an all-day event on Date (YYYY-MM-DD) titled
 	// Text, Note as its description. Nothing is written until the member saves it there.
 	Calendar = "calendar"
+	// Open opens one of the phone's screens: Page ("invest").
+	Open = "open"
 )
 
 type Action struct {
@@ -54,6 +56,7 @@ type Action struct {
 	Hours       int    `json:"hours,omitempty"`
 	AccountID   int64  `json:"account_id,omitempty"`
 	Date        string `json:"date,omitempty"`
+	Page        string `json:"page,omitempty"`
 	// Done is the short line the phone shows once the action worked.
 	Done string `json:"done,omitempty"`
 	// Clears: the card goes away once the action worked.
@@ -385,6 +388,8 @@ func inboxCards(it InboxItem, env Env) []Card {
 		}
 		c.Actions = []Action{dismiss(it.ID, "Got it", true)}
 		return []Card{c}
+	case "staff_found", "staff_payday", "staff_payment", "staff_bonus":
+		return []Card{staffCard(c, it, p)}
 	case "splitwise_relink":
 		c.Actions = []Action{{Label: "Link Splitwise", Primary: true, Type: LinkSplitwise}, dismiss(it.ID, "Not now", false)}
 		return []Card{c}
@@ -473,6 +478,10 @@ func tagFor(kind string) (string, int) {
 		return "Subscription", 3
 	case "float_low":
 		return "Cash", 3
+	case "staff_payday":
+		return "Staff pay", 2
+	case "staff_found", "staff_payment", "staff_bonus":
+		return "Staff", 3
 	case "dictation_reminder":
 		return "Reminder", 2
 	case "details_overdue":
@@ -597,4 +606,14 @@ func requestCard(c Card, it InboxItem, p map[string]any) Card {
 	}
 	c.Reply = &Reply{Method: "POST", Path: base + "/reply", Placeholder: ph}
 	return c
+}
+
+// TaxRulesCard asks the admin to approve the tax rules that tax figures are waiting on. Nothing is
+// approved from the card itself: it opens the investments and tax screen, where each rule is read
+// with its source and approved one by one.
+func TaxRulesCard(drafts int, at time.Time) Card {
+	body := "Capital-gains and advance-tax figures stay blocked until you approve them, each with the law it comes from."
+	return Card{ID: "tax_rules", Kind: "tax_rules", Tag: "To approve", At: at,
+		Title: fmt.Sprintf("%d tax rule%s wait for your approval", drafts, map[bool]string{true: "", false: "s"}[drafts == 1]),
+		Body:  body, Actions: []Action{{Label: "Review rules", Primary: true, Type: Open, Page: "invest"}}}
 }

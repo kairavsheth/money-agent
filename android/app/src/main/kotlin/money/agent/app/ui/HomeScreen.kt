@@ -119,7 +119,7 @@ object HomeColors {
 
 /** Pages the menu opens over the home screen; null is home. */
 enum class Page(val title: String) {
-    ACCOUNTS("Accounts and cards"), PLANS("Plans, budgets and bills"), SUBSCRIPTIONS("Subscriptions and autopay"), PEOPLE("People and Splitwise"), EMAIL("Email"), CAPTURED("Captured messages"), BACKFILL("Read past history"), SETUP("Settings")
+    ACCOUNTS("Accounts and cards"), PLANS("Plans, budgets and bills"), SUBSCRIPTIONS("Subscriptions and autopay"), INVEST("Investments and tax"), STAFF("Staff: cook, driver, help"), PEOPLE("People and Splitwise"), EMAIL("Email"), CAPTURED("Captured messages"), BACKFILL("Read past history"), SETUP("Settings")
 }
 
 private enum class Sheet { SEARCH, HISTORY, PENDING }
@@ -180,6 +180,9 @@ fun HomeScreen(vm: MainViewModel, openPage: (Page) -> Unit, openTxn: (entryId: L
             CardAction.EDIT_ACCOUNT -> { vm.refreshAccounts(); editingAccount = a.accountId ?: 0L }
             CardAction.CALENDAR -> a.date?.let { d ->
                 if (!addToCalendar(context, a.text ?: card.title, d, a.note)) vm.toast.value = "No calendar app on this phone"
+            }
+            CardAction.OPEN -> when (a.page) {
+                "invest" -> openPage(Page.INVEST)
             }
             CardAction.LINK_SPLITWISE -> vm.linkSplitwise { url -> openUrl(context, url) }
             CardAction.LINK_GMAIL -> {
