@@ -213,14 +213,29 @@ func (s *Server) txnView(ctx context.Context, tx pgx.Tx, c auth.Caller, r *http.
 	default:
 		return 0, nil, err
 	}
+	if v.Category != "" && !categorize.Pickable(v.Category) {
+		v.CategoryLabel = "" // a holding account: not categorised yet
+	}
 	if v.CanCategorise {
 		used, err := usedCategories(ctx, tx, c.HouseholdID)
 		if err != nil {
 			return 0, nil, err
 		}
+		// Most likely first: what the same Splitwise expense name was filed as before, then the
+		// household's usual categories. The phone shows the first few and searches the rest.
+		rows, err := s.Sys.Query(ctx, `SELECT a.name FROM journal_entry e JOIN posting p ON p.entry_id = e.id JOIN account a ON a.id = p.account_id
+			WHERE e.household_id = $1 AND e.narration = $2 AND e.id <> $3 AND a.kind = 'expense'
+			GROUP BY a.name ORDER BY count(*) DESC, max(e.entry_date) DESC LIMIT 5`, c.HouseholdID, v.Narration, id)
+		if err != nil {
+			return 0, nil, err
+		}
+		before, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return 0, nil, err
+		}
 		seen := map[string]bool{"Expenses:Splitwise": true, "Expenses:Uncategorized": true}
-		for _, name := range append([]string{v.Category}, append(used, home.StarterSpend...)...) {
-			if name == "" || seen[name] || !strings.HasPrefix(name, "Expenses:") || len(v.CategoryOptions) >= 10 {
+		for _, name := range append(append([]string{v.Category}, before...), append(used, home.StarterSpend...)...) {
+			if name == "" || seen[name] || !strings.HasPrefix(name, "Expenses:") || !categorize.Pickable(name) || len(v.CategoryOptions) >= 10 {
 				continue
 			}
 			seen[name] = true

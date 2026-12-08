@@ -43,5 +43,8 @@ class CardAskTest {
         val b = t.answerFor(f3 + (CardAsk.SPLIT to "person:Rohan|person:Priya"))
         assertEquals(Answer.CHANGE, b.action)
         assertEquals(listOf("Rohan", "Priya"), b.splitWith)
+        // Uneven, by amount: the shares go with the answer.
+        val c = t.answerFor(f3 + mapOf(CardAsk.SPLIT to "person:Rohan", CardAsk.SHARES to "me:11200|Rohan:30000"))
+        assertEquals(mapOf("me" to 11200L, "Rohan" to 30000L), c.splitShares)
     }
 }

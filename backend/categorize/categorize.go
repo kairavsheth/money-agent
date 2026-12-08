@@ -6,6 +6,15 @@ package categorize
 import "strings"
 
 // Label is a category for people: "Expenses:Food:Delivery" → "Food · Delivery".
+// Pickable: a category a member may file a payment under. The ledger's holding accounts are not:
+// Uncategorized, and Splitwise's (shares other people paid wait there until they are categorised).
+func Pickable(name string) bool {
+	if strings.HasSuffix(name, ":Uncategorized") || name == "Expenses:Uncategorized" {
+		return false
+	}
+	return name != "Expenses:Splitwise" && !strings.HasPrefix(name, "Expenses:Splitwise:")
+}
+
 func Label(name string) string {
 	parts := strings.Split(name, ":")
 	if len(parts) > 1 && (parts[0] == "Expenses" || parts[0] == "Income") {

@@ -75,6 +75,10 @@ fun AskCardView(
     var asked by remember(txn) { mutableStateOf<CardStep?>(null) }
     var picked by remember(txn) { mutableStateOf(setOf<String>()) }
     var more by remember(txn) { mutableStateOf(false) }
+    // A group's people left out of the split, and an uneven split's amounts (rupees as typed).
+    var leftOut by remember(txn) { mutableStateOf(setOf<String>()) }
+    var uneven by remember(txn) { mutableStateOf(false) }
+    var amounts by remember(txn) { mutableStateOf(mapOf<String, String>()) }
 
     fun label(slot: String, v: String): String? = when (slot) {
         CardAsk.CATEGORY -> shortCategory(v)
@@ -106,6 +110,7 @@ fun AskCardView(
         asked = null
         picked = emptySet()
         more = false
+        leftOut = emptySet(); uneven = false; amounts = emptyMap()
         stepping = true
         if (step == null) file(next)
     }
@@ -180,11 +185,55 @@ fun AskCardView(
                 CategoryFinder(allCategories, txn.isSpend) { name -> take(mapOf(CardAsk.CATEGORY to name)) }
             }
             if (step != null && step.slot == CardAsk.SPLIT) {
+                // A picked group: its people, all in unless tapped out.
+                val group = picked.firstOrNull { it.startsWith("group:") }
+                val groupPeople = group?.let { g -> (step.chips + step.more).firstOrNull { c -> c.fills[step.slot].orEmpty().split("|").contains(g) }?.people }.orEmpty()
+                if (groupPeople.isNotEmpty()) {
+                    Text("Who's in it", style = MaterialTheme.typography.labelLarge, color = HomeColors.Muted)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        groupPeople.forEach { n ->
+                            val inIt = n !in leftOut
+                            FilterChip(selected = inIt, enabled = !busy, onClick = { leftOut = if (inIt) leftOut + n else leftOut - n }, label = { Text(n) })
+                        }
+                    }
+                }
                 PeopleFinder(enabled = !busy) { name -> picked = picked + "person:$name" }
                 if (step.multi) {
+                    val names = (groupPeople.filter { it !in leftOut } + picked.filter { it.startsWith("person:") }.map { it.removePrefix("person:") }).distinct()
+                    if (names.isNotEmpty()) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChip(selected = !uneven, enabled = !busy, onClick = { uneven = false }, label = { Text("Evenly") })
+                            FilterChip(selected = uneven, enabled = !busy, onClick = { uneven = true }, label = { Text("By amount") })
+                        }
+                    }
+                    fun paise(s: String?): Long? = s?.trim()?.replace(",", "")?.takeIf { it.isNotEmpty() }?.toBigDecimalOrNull()?.movePointRight(2)?.toLong()
+                    val others = names.sumOf { paise(amounts[it]) ?: 0L }
+                    val mine = txn.amountPaise - others
+                    if (uneven && names.isNotEmpty()) {
+                        names.forEach { n ->
+                            OutlinedTextField(
+                                value = amounts[n].orEmpty(), onValueChange = { v -> amounts = amounts + (n to v.filter { it.isDigit() || it == '.' }) },
+                                singleLine = true, enabled = !busy, label = { Text("$n’s share, ₹") }, modifier = Modifier.fillMaxWidth(),
+                                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Decimal),
+                            )
+                        }
+                        Text(
+                            if (mine >= 0) "Your share: ${rupees(mine)}" else "That's ${rupees(-mine)} more than the payment",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (mine >= 0) HomeColors.Ink else MaterialTheme.colorScheme.error,
+                        )
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        ChipButton(if (picked.isNotEmpty()) "Split" else "Split, I'll say who later", true, !busy) {
-                            take(mapOf(CardAsk.SPLIT to if (picked.isEmpty()) "none" else picked.sorted().joinToString("|")))
+                        val ok = !uneven || (mine >= 0 && names.all { paise(amounts[it]) != null })
+                        ChipButton(if (picked.isNotEmpty()) "Split" else "Split, I'll say who later", true, !busy && ok) {
+                            // Part of a group: the group plus the people in it, so the rest are left out.
+                            val keys = picked.toMutableSet()
+                            if (group != null && leftOut.isNotEmpty()) groupPeople.filter { it !in leftOut }.forEach { keys += "person:$it" }
+                            val add = mutableMapOf(CardAsk.SPLIT to if (keys.isEmpty()) "none" else keys.sorted().joinToString("|"))
+                            if (uneven && names.isNotEmpty()) {
+                                add[CardAsk.SHARES] = (listOf("me:$mine") + names.map { "$it:${paise(amounts[it]) ?: 0}" }).joinToString("|")
+                            }
+                            take(add)
                         }
                     }
                 }
@@ -226,12 +275,13 @@ private fun ChipButton(label: String, primary: Boolean, enabled: Boolean, onClic
 
 /** Search every category, for when none offered fits. */
 @Composable
-private fun CategoryFinder(all: List<String>, spend: Boolean, onPick: (String) -> Unit) {
+fun CategoryFinder(all: List<String>, spend: Boolean, onPick: (String) -> Unit) {
     var q by remember { mutableStateOf("") }
     OutlinedTextField(value = q, onValueChange = { q = it }, singleLine = true, placeholder = { Text("Search all categories") }, modifier = Modifier.fillMaxWidth())
     if (q.isNotBlank()) {
         val root = if (spend) "Expenses:" else "Income:"
-        all.filter { it.startsWith(root) && it.contains(q.trim(), ignoreCase = true) }.take(6).forEach { c ->
+        // Never the ledger's holding accounts (Uncategorized, Splitwise's).
+        all.filter { it.startsWith(root) && !it.endsWith(":Uncategorized") && !it.startsWith("Expenses:Splitwise") && it.contains(q.trim(), ignoreCase = true) }.take(6).forEach { c ->
             Text(shortCategory(c), Modifier.fillMaxWidth().clickable { onPick(c) }.padding(vertical = 10.dp), style = MaterialTheme.typography.bodyLarge)
         }
     }

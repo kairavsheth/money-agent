@@ -83,6 +83,8 @@ data class Answer(
     @SerialName("split_with") val splitWith: List<String>? = null,
     /** The member's Splitwise group it goes in; 0 clears it. */
     @SerialName("split_group_id") val splitGroupId: Long? = null,
+    /** An uneven split: name → paise, the member's own share under "me"; adds up to the amount. */
+    @SerialName("split_shares") val splitShares: Map<String, Long>? = null,
 ) {
     companion object {
         const val WHO = "who"

@@ -168,7 +168,8 @@ func candidates(ctx context.Context, q db.Q, hh int64, l pending) ([]candidate, 
 		  COALESCE((SELECT string_agg(tp.counterparty, ' ') FROM txn_proposal tp WHERE tp.entry_id = e.id), ''),
 		  EXISTS (SELECT 1 FROM txn_proposal tp WHERE tp.entry_id = e.id AND (tp.spent_for = 'shared' OR cardinality(tp.split_with) > 0
 		          OR tp.split_group_id IS NOT NULL)),
-		  EXISTS (SELECT 1 FROM txn_proposal tp WHERE tp.entry_id = e.id AND tp.split_group_id = $8)
+		  EXISTS (SELECT 1 FROM txn_proposal tp WHERE tp.entry_id = e.id AND (tp.split_group_id = $8
+		          OR (tp.split_shares->>'me')::bigint = $9))
 		FROM posting p
 		JOIN account_registry r ON r.account_id = p.account_id
 		JOIN journal_entry e ON e.id = p.entry_id
@@ -187,7 +188,7 @@ func candidates(ctx context.Context, q db.Q, hh int64, l pending) ([]candidate, 
 		  AND (SELECT count(*) FROM posting p3 JOIN account_registry r3 ON r3.account_id = p3.account_id
 		       WHERE p3.entry_id = e.id) = 1
 		ORDER BY e.entry_date, e.id`,
-		hh, l.member, from, to, l.direction(), want-tol, want+tol, l.group)
+		hh, l.member, from, to, l.direction(), want-tol, want+tol, l.group, l.share)
 	if err != nil {
 		return nil, err
 	}
@@ -204,7 +205,7 @@ func candidates(ctx context.Context, q db.Q, hh int64, l pending) ([]candidate, 
 		if saidSplit && c.Score > 0 {
 			c.Score = min(1, c.Score+splitBonus)
 		}
-		// ... and named this item's Splitwise group.
+		// ... and named this item's Splitwise group, or gave their own share as this item's.
 		if sameGroup && c.Score > 0 {
 			c.Score = min(1, c.Score+splitBonus)
 		}

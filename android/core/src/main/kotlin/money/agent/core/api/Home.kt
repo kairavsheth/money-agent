@@ -66,6 +66,8 @@ data class CardTxn(
     @SerialName("split_with") val splitWith: List<String> = emptyList(),
     @SerialName("split_group_id") val splitGroupId: Long? = null,
     @SerialName("split_group") val splitGroup: String? = null,
+    /** An uneven split: name → paise ("me": the member's own share). */
+    @SerialName("split_shares") val splitShares: Map<String, Long> = emptyMap(),
     /** Answers to "Split with who?": "group:<id>" (the member's Splitwise groups) and "person:<name>". */
     @SerialName("split_options") val splitOptions: List<CardOption> = emptyList(),
     val question: String = "",
@@ -95,8 +97,13 @@ data class CardTxn(
         val base = answer(fills[CardAsk.CATEGORY], forKey, ctx, note,
             splitWith = people.takeIf { forKey == "shared" },
             splitGroupId = if (forKey == "shared") group ?: if (splitGroupId != null) 0L else null else null)
+        // "shares": an uneven split, "me:12000|Rohan:30000" (paise).
+        val shares = fills[CardAsk.SHARES]?.split("|")?.mapNotNull { part ->
+            val i = part.lastIndexOf(':')
+            if (i <= 0) null else part.substring(i + 1).toLongOrNull()?.let { part.substring(0, i) to it }
+        }?.toMap()?.takeIf { it.isNotEmpty() && forKey == "shared" }
         // Leaving the plan untouched when the card never asked about it.
-        return if (fills[CardAsk.CONTEXT] == null) base.copy(contextId = null) else base
+        return (if (fills[CardAsk.CONTEXT] == null) base.copy(contextId = null) else base).copy(splitShares = shares)
     }
     val filed: Boolean get() = status == "confirmed" || status == "edited" || status == "auto_posted"
 
@@ -139,6 +146,8 @@ data class CardChip(
     val fills: Map<String, String> = emptyMap(),
     val p: Double = 0.0,
     val primary: Boolean = false,
+    /** A Splitwise group's other members, so some can be left out of the split. */
+    val people: List<String> = emptyList(),
 )
 
 /** One question of a card, for one slot. */
@@ -194,6 +203,8 @@ data class CardAsk(
         const val FOR = "for"
         const val SPLIT = "split"
         const val CONTEXT = "context"
+        /** Not a slot: an uneven split's shares, set with the split. */
+        const val SHARES = "shares"
     }
 }
 

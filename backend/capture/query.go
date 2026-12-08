@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/kairavsheth/money-agent/backend/categorize"
 	"github.com/kairavsheth/money-agent/backend/db"
 	"github.com/kairavsheth/money-agent/backend/ledger"
 )
@@ -41,6 +42,8 @@ type Proposal struct {
 	// SplitGroupID / SplitGroupName: the Splitwise group it goes in, when the member picked one.
 	SplitGroupID   *int64  `json:"split_group_id"`
 	SplitGroupName *string `json:"split_group_name"`
+	// SplitShares: an uneven split (name → paise, the payer's own under "me"); empty when even.
+	SplitShares map[string]int64 `json:"split_shares"`
 	// PayerID: whose payment it is (the member whose phone or mailbox reported it).
 	PayerID *int64 `json:"payer_member_id"`
 	// AskedBy / AskText: on a payment another member shared with this one ("Ask Dad"), who asked and
@@ -59,7 +62,7 @@ const proposalCols = `p.id, COALESCE(p.occurred_at, p.occurred_on::timestamptz),
 		n.id, n.kind, p.spent_by_member_id, p.spent_for,
 		p.spent_for_member_id, cat.name, p.note, p.context_id, r.kind, r.institution, COALESCE(r.last4, p.account_last4),
 		r.nickname, e.source, e.sender, p.entry_id, COALESCE(p.split_with, '{}'),
-		p.split_group_id, p.split_group_name, p.member_id, r.legal_owner_member_id,
+		p.split_group_id, p.split_group_name, COALESCE(p.split_shares, '{}'::jsonb), p.member_id, r.legal_owner_member_id,
 		(n.payload->>'asked_by')::bigint, n.payload->>'text', n.payload->>'why'`
 
 const proposalFrom = `FROM txn_proposal p
@@ -147,7 +150,9 @@ func Categories(ctx context.Context, q db.Q, hh int64) (map[string][]string, err
 		if err := rows.Scan(&k, &n); err != nil {
 			return nil, err
 		}
-		out[k] = append(out[k], n)
+		if categorize.Pickable(n) {
+			out[k] = append(out[k], n)
+		}
 	}
 	return out, rows.Err()
 }
