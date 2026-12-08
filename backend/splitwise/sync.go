@@ -266,15 +266,15 @@ func applyExpense(ctx context.Context, tx pgx.Tx, c Connection, e Expense, now t
 	if found {
 		_, err = tx.Exec(ctx, `UPDATE splitwise_link SET entry_id = $2, group_id = $3, total_paise = $4, my_share_paise = $5,
 			remote_updated_at = $6, remote_deleted = $7, last_synced_at = now(), raw_event_id = $8, currency = $9,
-			paid_share_paise = $10, is_payment = $11, description = $12, expense_date = $13 WHERE id = $1`,
-			linkID, newEntry, e.GroupID, total, share, e.UpdatedAt, deleted, evID, cur, paid, e.Payment, desc, day)
+			paid_share_paise = $10, is_payment = $11, description = $12, expense_date = $13, people = $14 WHERE id = $1`,
+			linkID, newEntry, e.GroupID, total, share, e.UpdatedAt, deleted, evID, cur, paid, e.Payment, desc, day, peopleOf(e))
 	} else {
 		_, err = tx.Exec(ctx, `INSERT INTO splitwise_link (household_id, member_id, entry_id, splitwise_expense_id, group_id,
 			total_paise, my_share_paise, remote_updated_at, remote_deleted, raw_event_id, currency,
-			paid_share_paise, is_payment, description, expense_date)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`,
+			paid_share_paise, is_payment, description, expense_date, people)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)`,
 			c.HouseholdID, c.MemberID, newEntry, e.ID, e.GroupID, total, share, e.UpdatedAt, deleted, evID, cur,
-			paid, e.Payment, desc, day)
+			paid, e.Payment, desc, day, peopleOf(e))
 	}
 	if err != nil || !found || newEntry == nil {
 		return true, err
@@ -287,6 +287,29 @@ func applyExpense(ctx context.Context, tx pgx.Tx, c Connection, e Expense, now t
 		}
 	}
 	return true, refile(ctx, tx, c.HouseholdID, linkID, desc)
+}
+
+// Person is one user on a Splitwise expense, as splitwise_link.people keeps them.
+type Person struct {
+	ID   int64  `json:"id"`
+	Name string `json:"name"`
+	Paid int64  `json:"paid_paise"`
+	Owed int64  `json:"owed_paise"`
+}
+
+// peopleOf lists who was on an expense with what they paid and owed (unreadable shares count 0).
+func peopleOf(e Expense) []Person {
+	out := []Person{}
+	for _, u := range e.Users {
+		id := u.UserID
+		if id == 0 {
+			id = u.User.ID
+		}
+		paid, _ := money.ParsePaise(orZero(u.PaidShare))
+		owed, _ := money.ParsePaise(orZero(u.OwedShare))
+		out = append(out, Person{ID: id, Name: strings.TrimSpace(u.User.Name()), Paid: paid, Owed: owed})
+	}
+	return out
 }
 
 var ist = time.FixedZone("IST", 5*3600+1800)

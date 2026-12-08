@@ -94,14 +94,16 @@ func scanPending(row pgx.Row) (pending, error) {
 
 // candidate is a bank entry that may have paid for a Splitwise item.
 type candidate struct {
-	EntryID   int64   `json:"entry_id"`
-	Date      string  `json:"date"`
-	Paise     int64   `json:"amount_paise"`
-	Narration string  `json:"narration"`
-	Score     float64 `json:"score"`
-	account   int64
-	date      time.Time
-	text      string
+	EntryID int64 `json:"entry_id,omitempty"`
+	// ProposalID: a payment card not answered yet (nothing posted): a settle-up files it.
+	ProposalID int64   `json:"proposal_id,omitempty"`
+	Date       string  `json:"date"`
+	Paise      int64   `json:"amount_paise"`
+	Narration  string  `json:"narration"`
+	Score      float64 `json:"score"`
+	account    int64
+	date       time.Time
+	text       string
 }
 
 // Match links every unmatched Splitwise item of the household it can, and opens an inbox item for
@@ -124,24 +126,56 @@ func Match(ctx context.Context, q db.Q, householdID int64, now time.Time) (Match
 	if err != nil {
 		return res, err
 	}
+	// Expenses added from a split ("Add to Splitwise") go to the payment they were made for.
+	created, err := linkCreated(ctx, q, householdID)
+	if err != nil {
+		return res, err
+	}
 	for _, l := range links {
+		if created[l.id] {
+			res.Checked++
+			res.Linked++
+			continue
+		}
 		res.Checked++
 		cands, err := candidates(ctx, q, householdID, l)
 		if err != nil {
 			return res, fmt.Errorf("splitwise item %d: %w", l.expenseID, err)
 		}
+		props, err := proposalCandidates(ctx, q, householdID, l)
+		if err != nil {
+			return res, fmt.Errorf("splitwise item %d: %w", l.expenseID, err)
+		}
+		cands = append(cands, props...)
+		sortCandidates(cands)
 		scores := make([]float64, len(cands))
 		for i, c := range cands {
 			scores[i] = c.Score
 		}
 		if i, ok := match.Pick(scores); ok {
-			if err := link(ctx, q, householdID, l, cands[i], "auto"); err != nil {
+			c := cands[i]
+			if c.ProposalID != 0 {
+				// An unanswered payment card. A settle-up files it (money to or from the person);
+				// an expense waits for the member to say what their share was.
+				if !l.payment || FileProposal == nil {
+					res.Waiting++
+					continue
+				}
+				clearing, err := ledger.SystemAccount(ctx, q, householdID, ledger.KeySplitwiseClearing)
+				if err != nil {
+					return res, err
+				}
+				if c.EntryID, err = FileProposal(ctx, q, householdID, c.ProposalID, clearing, now); err != nil {
+					return res, fmt.Errorf("splitwise item %d: file card %d: %w", l.expenseID, c.ProposalID, err)
+				}
+			}
+			if err := link(ctx, q, householdID, l, c, "auto"); err != nil {
 				return res, fmt.Errorf("splitwise item %d: %w", l.expenseID, err)
 			}
 			res.Linked++
 			continue
 		}
-		if match.DayDistance(today, l.date) <= match.WindowDays || today.Before(l.date) {
+		if match.DayDistance(today, l.date) <= match.WindowDays || today.Before(l.date) || (!l.payment && hasProposal(cands)) {
 			res.Waiting++
 			continue
 		}
@@ -214,12 +248,69 @@ func candidates(ctx context.Context, q db.Q, hh int64, l pending) ([]candidate, 
 		}
 		return nil
 	})
-	// Best first, stable on date and id.
+	sortCandidates(out)
+	return out, err
+}
+
+// sortCandidates orders best first, stable on date and id.
+func sortCandidates(out []candidate) {
 	for i := 1; i < len(out); i++ {
 		for j := i; j > 0 && out[j].Score > out[j-1].Score; j-- {
 			out[j], out[j-1] = out[j-1], out[j]
 		}
 	}
+}
+
+func hasProposal(cs []candidate) bool {
+	for _, c := range cs {
+		if c.ProposalID != 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// FileProposal posts an unanswered payment card into an account as the system and returns the
+// entry (capture.FileForSplitwise, set by package capture). Nil: cards are never filed.
+var FileProposal func(ctx context.Context, q db.Q, hh, proposalID, accountID int64, now time.Time) (int64, error)
+
+// proposalCandidates are the member's payment cards still waiting for an answer (nothing posted
+// yet) that could be this item: same direction and amount, inside the date window, on an account
+// the member owns or uses.
+func proposalCandidates(ctx context.Context, q db.Q, hh int64, l pending) ([]candidate, error) {
+	want := l.amount()
+	tol := match.Tolerance(want)
+	dir := "credit"
+	if l.direction() < 0 {
+		dir = "debit"
+	}
+	rows, err := q.Query(ctx, `SELECT tp.id, tp.occurred_on, COALESCE(tp.counterparty, ''), tp.amount_paise
+		FROM txn_proposal tp
+		LEFT JOIN account_registry r ON r.id = tp.registry_id
+		WHERE tp.household_id = $1 AND tp.status = 'pending' AND tp.entry_id IS NULL AND tp.direction = $5
+		  AND tp.occurred_on BETWEEN $3 AND $4 AND tp.amount_paise BETWEEN $6 AND $7
+		  AND (tp.member_id = $2 OR r.legal_owner_member_id = $2 OR EXISTS (SELECT 1 FROM account_access a
+		       WHERE a.registry_id = r.id AND a.member_id = $2 AND a.role IN ('manager','user')))
+		ORDER BY tp.occurred_on, tp.id`,
+		hh, l.member, l.date.AddDate(0, 0, -match.WindowDays), l.date.AddDate(0, 0, match.WindowDays), dir, want-tol, want+tol)
+	if err != nil {
+		return nil, err
+	}
+	var out []candidate
+	var c candidate
+	var amt int64
+	_, err = pgx.ForEachRow(rows, []any{&c.ProposalID, &c.date, &c.Narration, &amt}, func() error {
+		c.EntryID = 0
+		c.Paise = amt * l.direction()
+		c.text = c.Narration
+		c.Date = c.date.Format("2006-01-02")
+		c.Score = match.Score(match.Candidate{WantPaise: want, GotPaise: amt, WantDate: l.date, GotDate: c.date,
+			WantText: l.desc, GotText: c.text})
+		if c.Score > 0 {
+			out = append(out, c)
+		}
+		return nil
+	})
 	return out, err
 }
 

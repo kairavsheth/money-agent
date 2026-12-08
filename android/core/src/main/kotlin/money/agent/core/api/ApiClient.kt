@@ -352,6 +352,24 @@ class ApiClient(
     fun setTxnCategory(entryId: Long, category: String): CategorySet =
         call("POST", "/txn/$entryId/category", CategoryChoice(category), CategoryChoice.serializer(), CategorySet.serializer())
 
+    /** Whether a Splitwise expense matches this payment, the draft to add, and Splitwise items near it. */
+    fun splitState(entryId: Long): SplitState = call("GET", "/txn/$entryId/splitwise", null, null, SplitState.serializer())
+
+    /** Adds the payment's split to Splitwise as the draft shows it (the member's tap is the confirmation). */
+    fun splitAdd(entryId: Long) {
+        send("POST", "/txn/$entryId/splitwise/add", null)
+    }
+
+    /** Matches the payment to a Splitwise item near it. */
+    fun splitMatch(entryId: Long, linkId: Long) {
+        send("POST", "/txn/$entryId/splitwise/match", ApiJson.encodeToJsonElement(SplitMatch.serializer(), SplitMatch(linkId)))
+    }
+
+    /** The payment isn't split after all. */
+    fun splitNotSplit(entryId: Long) {
+        send("POST", "/txn/$entryId/splitwise/not-split", null)
+    }
+
     /** The phone's location fixes; the backend keeps places, and raw fixes only 30 days. */
     fun postLocations(fixes: List<money.agent.core.LocationFix>): LocationsStored =
         call("POST", "/locations", LocationBatch(fixes), LocationBatch.serializer(), LocationsStored.serializer())

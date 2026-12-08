@@ -560,7 +560,12 @@ internal fun TxnRow(r: TimelineRow, onSources: () -> Unit, compact: Boolean = fa
         Row(Modifier.padding(horizontal = if (compact) 12.dp else 14.dp, vertical = if (compact) 9.dp else 12.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(r.narration, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                val meta = listOfNotNull(if (compact) dayLabel(r.date) else null, r.category.ifEmpty { if (r.kind == "transfer") "Transfer" else "" }, r.account) + r.contexts
+                val split = when {
+                    r.splitwisePaise > 0 -> rupees(r.splitwisePaise) + " on Splitwise"
+                    r.splitwisePaise < 0 -> "Splitwise settle-up"
+                    else -> null
+                }
+                val meta = listOfNotNull(if (compact) dayLabel(r.date) else null, r.category.ifEmpty { if (r.kind == "transfer") "Transfer" else "" }, r.account, split) + r.contexts
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(meta.filter { it.isNotBlank() }.joinToString(" · "), style = MaterialTheme.typography.labelMedium, color = HomeColors.Muted,
                         maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))

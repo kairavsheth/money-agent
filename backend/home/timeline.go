@@ -28,25 +28,42 @@ type Row struct {
 	ProposalID *int64 `json:"proposal_id,omitempty"`
 	// Comments: how many comments the household left on it.
 	Comments int `json:"comments"`
+	// SplitwisePaise: what moved to people on Splitwise in this row (others' shares of a payment
+	// the member made: positive; a settle-up they received: negative).
+	SplitwisePaise int64 `json:"splitwise_paise,omitempty"`
 }
+
+// groupOf is the History row an entry belongs to: its raw event's, except that a Splitwise
+// expense or settle-up matched to a bank or card payment joins that payment's row. The member then
+// sees one transaction: what left the bank, their own share in its category, and what moved to the
+// people on Splitwise (a settle-up is money between the bank and the person, never income).
+const groupOf = `COALESCE((SELECT COALESCE('r' || be.raw_event_id, 'e' || be.id) FROM splitwise_link sl
+		JOIN splitwise_match sm ON sm.link_id = sl.id JOIN journal_entry be ON be.id = sm.bank_entry_id
+		WHERE e.raw_event_id IS NOT NULL AND sl.raw_event_id = e.raw_event_id LIMIT 1),
+	COALESCE('r' || e.raw_event_id, 'e' || e.id))`
+
+// swPart: the entry came from Splitwise (so a folded row is headed by the bank payment).
+const swPart = `EXISTS (SELECT 1 FROM splitwise_link sl WHERE e.raw_event_id IS NOT NULL AND sl.raw_event_id = e.raw_event_id)`
 
 // timelineSQL runs as the member: row-level security leaves only entries they may see.
 // $1, $2: the date window [from, to); $3: words to look for (empty for all); $4: a context id (0 for all).
 const timelineSQL = `WITH e AS (
-	SELECT e.id, e.entry_date, e.narration, COALESCE('r' || e.raw_event_id, 'e' || e.id) AS grp
+	SELECT e.id, e.entry_date, e.narration, ` + groupOf + ` AS grp, ` + swPart + ` AS sw
 	FROM journal_entry e WHERE e.entry_date >= $1::date AND e.entry_date < $2::date),
 p AS (
 	SELECT e.grp, a.name, a.kind, sum(p.amount_paise)::bigint AS amt
 	FROM e JOIN posting p ON p.entry_id = e.id JOIN account a ON a.id = p.account_id
 	GROUP BY e.grp, a.name, a.kind HAVING sum(p.amount_paise) <> 0),
-head AS (SELECT DISTINCT ON (grp) grp, id, entry_date, narration FROM e ORDER BY grp, id),
+head AS (SELECT DISTINCT ON (grp) grp, id, entry_date, narration FROM e ORDER BY grp, sw, id),
 rows AS (
 	SELECT h.grp, h.id, h.entry_date, h.narration,
 		COALESCE((SELECT name FROM p WHERE p.grp = h.grp AND kind IN ('expense','income') ORDER BY abs(amt) DESC, name LIMIT 1), '') AS cat,
 		COALESCE((SELECT sum(amt) FROM p WHERE p.grp = h.grp AND kind = 'expense'), 0)::bigint AS spend,
 		COALESCE((SELECT -sum(amt) FROM p WHERE p.grp = h.grp AND kind = 'income'), 0)::bigint AS income,
 		COALESCE((SELECT sum(amt) FROM p WHERE p.grp = h.grp AND amt > 0), 0)::bigint AS moved,
-		COALESCE((SELECT name FROM p WHERE p.grp = h.grp AND kind IN ('asset','liability') ORDER BY abs(amt) DESC, name LIMIT 1), '') AS acct,
+		COALESCE((SELECT name FROM p WHERE p.grp = h.grp AND kind IN ('asset','liability') AND name NOT LIKE 'Assets:Splitwise:%'
+		          ORDER BY abs(amt) DESC, name LIMIT 1), '') AS acct,
+		COALESCE((SELECT sum(amt) FROM p WHERE p.grp = h.grp AND name LIKE 'Assets:Splitwise:%'), 0)::bigint AS swamt,
 		ARRAY(SELECT DISTINCT c.name FROM e e2 JOIN txn_context t ON t.entry_id = e2.id JOIN context c ON c.id = t.context_id
 		      WHERE e2.grp = h.grp ORDER BY c.name) AS ctxs,
 		EXISTS (SELECT 1 FROM e e2 JOIN txn_context t ON t.entry_id = e2.id WHERE e2.grp = h.grp AND t.context_id = $4) AS in_ctx,
@@ -56,7 +73,7 @@ rows AS (
 			k.entry_id IN (SELECT e2.id FROM e e2 WHERE e2.grp = h.grp)
 			OR k.proposal_id IN (SELECT tp.id FROM e e2 JOIN txn_proposal tp ON tp.entry_id = e2.id WHERE e2.grp = h.grp)))::int AS ncom
 	FROM head h)
-SELECT grp, id, entry_date::text, narration, cat, spend, income, moved, acct, ctxs, pid, ncom FROM rows
+SELECT grp, id, entry_date::text, narration, cat, spend, income, moved, acct, ctxs, pid, ncom, swamt FROM rows
 WHERE moved <> 0
   AND EXISTS (SELECT 1 FROM p WHERE p.grp = rows.grp AND p.name NOT LIKE 'Assets:Splitwise:%')
   AND ($4 = 0 OR in_ctx)
@@ -68,10 +85,10 @@ ORDER BY entry_date DESC, id DESC LIMIT $5`
 const MaxRows = 400
 
 // entriesHead replaces the window in timelineSQL: every entry folded with one of the ids in $6.
-const entriesHead = `WITH sel AS (SELECT COALESCE('r' || raw_event_id, 'e' || id) AS grp FROM journal_entry WHERE id = ANY($6::bigint[])),
+const entriesHead = `WITH sel AS (SELECT ` + groupOf + ` AS grp FROM journal_entry e WHERE e.id = ANY($6::bigint[])),
 e AS (
-	SELECT e.id, e.entry_date, e.narration, COALESCE('r' || e.raw_event_id, 'e' || e.id) AS grp
-	FROM journal_entry e WHERE COALESCE('r' || e.raw_event_id, 'e' || e.id) IN (SELECT grp FROM sel)
+	SELECT e.id, e.entry_date, e.narration, ` + groupOf + ` AS grp, ` + swPart + ` AS sw
+	FROM journal_entry e WHERE ` + groupOf + ` IN (SELECT grp FROM sel)
 	  AND $1::text IS NOT NULL AND $2::text IS NOT NULL),`
 
 // Timeline lists the member's transactions in [from, to), newest first. tx must run as the member.
@@ -121,7 +138,7 @@ func Entries(ctx context.Context, tx pgx.Tx, ids []int64) ([]Row, error) {
 }
 
 func entryKeys(ctx context.Context, tx pgx.Tx, ids []int64) (map[int64]string, error) {
-	rows, err := tx.Query(ctx, `SELECT id, COALESCE('r' || raw_event_id, 'e' || id) FROM journal_entry WHERE id = ANY($1::bigint[])`, ids)
+	rows, err := tx.Query(ctx, `SELECT e.id, `+groupOf+` FROM journal_entry e WHERE e.id = ANY($1::bigint[])`, ids)
 	if err != nil {
 		return nil, err
 	}
@@ -145,7 +162,7 @@ func scanRows(rows pgx.Rows) ([]Row, error) {
 		var r Row
 		var cat, acct string
 		var spend, income, moved int64
-		if err := rows.Scan(&r.Key, &r.EntryID, &r.Date, &r.Narration, &cat, &spend, &income, &moved, &acct, &r.Contexts, &r.ProposalID, &r.Comments); err != nil {
+		if err := rows.Scan(&r.Key, &r.EntryID, &r.Date, &r.Narration, &cat, &spend, &income, &moved, &acct, &r.Contexts, &r.ProposalID, &r.Comments, &r.SplitwisePaise); err != nil {
 			return nil, err
 		}
 		r.Account = Short(acct)
