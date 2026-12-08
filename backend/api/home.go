@@ -50,6 +50,9 @@ func (s *Server) homeFeed(w http.ResponseWriter, r *http.Request) {
 	var props []capture.Proposal
 	var members []home.Member
 	var net int64
+	var hist map[int64][]home.Past
+	var prior map[string][]home.ForCount
+	var splits map[string][]home.Past
 	err = db.InTx(ctx, s.Sys, func(tx pgx.Tx) error {
 		cc := capture.Caller{HouseholdID: c.HouseholdID, MemberID: c.MemberID, DeviceID: c.DeviceID}
 		if props, err = capture.ListProposals(ctx, tx, cc, "pending", 50); err != nil {
@@ -62,6 +65,19 @@ func (s *Server) homeFeed(w http.ResponseWriter, r *http.Request) {
 		}
 		props = append(props, shared...)
 		if members, err = householdMembers(ctx, tx, c.HouseholdID, c.MemberID); err != nil {
+			return err
+		}
+		ids := make([]int64, len(props))
+		for i, p := range props {
+			ids[i] = p.ID
+		}
+		if hist, err = historyPerPayee(ctx, tx, c.HouseholdID, c.MemberID, ids, now); err != nil {
+			return err
+		}
+		if prior, err = forPrior(ctx, tx, c.HouseholdID, c.MemberID, now); err != nil {
+			return err
+		}
+		if splits, err = splitPrior(ctx, tx, c.HouseholdID, c.MemberID, now); err != nil {
 			return err
 		}
 		rep, err := settle.Compute(ctx, tx, c.HouseholdID)
@@ -88,11 +104,12 @@ func (s *Server) homeFeed(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		env := home.Env{Members: members, Me: c.MemberID}
+		env := home.Env{Members: members, Me: c.MemberID, History: hist, ForPrior: prior, SplitPrior: splits}
 		running, err := contexts.List(ctx, tx, c.HouseholdID, c.MemberID, "active", contexts.Today(now))
 		if err != nil {
 			return err
 		}
+		env.Plans = plansFrom(running)
 		for _, x := range running {
 			env.Contexts = append(env.Contexts, home.Option{Key: strconv.FormatInt(x.ID, 10), Label: x.Name})
 		}
@@ -337,7 +354,7 @@ func (s *Server) proposalCard(ctx context.Context, tx pgx.Tx, c capture.Caller, 
 	if err != nil {
 		return 0, nil, err
 	}
-	env, err := s.cardEnv(ctx, tx, c)
+	env, err := s.cardEnv(ctx, tx, c, id)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -354,9 +371,19 @@ func (s *Server) proposalCard(ctx context.Context, tx pgx.Tx, c capture.Caller, 
 	return 200, t, nil
 }
 
-func (s *Server) cardEnv(ctx context.Context, tx pgx.Tx, c capture.Caller) (home.Env, error) {
+// cardEnv is what one payment's card is built against (pid's payee history included).
+func (s *Server) cardEnv(ctx context.Context, tx pgx.Tx, c capture.Caller, pid int64) (home.Env, error) {
 	env := home.Env{Me: c.MemberID}
 	var err error
+	if env.History, err = historyPerPayee(ctx, tx, c.HouseholdID, c.MemberID, []int64{pid}, s.now()); err != nil {
+		return env, err
+	}
+	if env.ForPrior, err = forPrior(ctx, tx, c.HouseholdID, c.MemberID, s.now()); err != nil {
+		return env, err
+	}
+	if env.SplitPrior, err = splitPrior(ctx, tx, c.HouseholdID, c.MemberID, s.now()); err != nil {
+		return env, err
+	}
 	if env.Members, err = householdMembers(ctx, tx, c.HouseholdID, c.MemberID); err != nil {
 		return env, err
 	}
@@ -367,6 +394,7 @@ func (s *Server) cardEnv(ctx context.Context, tx pgx.Tx, c capture.Caller) (home
 	for _, x := range running {
 		env.Contexts = append(env.Contexts, home.Option{Key: strconv.FormatInt(x.ID, 10), Label: x.Name})
 	}
+	env.Plans = plansFrom(running)
 	if env.Categories, err = usedCategories(ctx, tx, c.HouseholdID); err != nil {
 		return env, err
 	}
@@ -377,32 +405,42 @@ func (s *Server) cardEnv(ctx context.Context, tx pgx.Tx, c capture.Caller) (home
 // sayToCard: the member spoke (or typed) to one card. What they said is read into the card's
 // fields and sent back for the phone to show; nothing is filed (POST /proposals/{id}/reply files).
 func (s *Server) sayToCard(ctx context.Context, tx pgx.Tx, c capture.Caller, r *http.Request) (int, any, error) {
-	_, f, err := s.readCard(ctx, tx, c, r)
+	_, f, _, err := s.readCard(ctx, tx, c, r)
 	return 200, f, err
 }
 
-func (s *Server) readCard(ctx context.Context, tx pgx.Tx, c capture.Caller, r *http.Request) (capture.Proposal, dictation.Fill, error) {
+// cardRequest is a reply in words; Fills is what the member already tapped on the card (sent by app
+// 0.14 and later, which then gets the next question instead of a filing with only the words).
+type cardRequest struct {
+	Text  string      `json:"text"`
+	Fills *home.Fills `json:"fills"`
+}
+
+func (s *Server) readCard(ctx context.Context, tx pgx.Tx, c capture.Caller, r *http.Request) (capture.Proposal, dictation.Fill, *home.Fills, error) {
+	p, f, req, err := s.readCardReq(ctx, tx, c, r)
+	return p, f, req.Fills, err
+}
+
+func (s *Server) readCardReq(ctx context.Context, tx pgx.Tx, c capture.Caller, r *http.Request) (capture.Proposal, dictation.Fill, cardRequest, error) {
 	var f dictation.Fill
+	var req cardRequest
 	id, err := pathID(r)
 	if err != nil {
-		return capture.Proposal{}, f, err
-	}
-	var req struct {
-		Text string `json:"text"`
+		return capture.Proposal{}, f, req, err
 	}
 	if err := decode(r, &req); err != nil {
-		return capture.Proposal{}, f, err
+		return capture.Proposal{}, f, req, err
 	}
 	if strings.TrimSpace(req.Text) == "" || len(req.Text) > 1000 {
-		return capture.Proposal{}, f, bad("say something about the payment (at most 1000 characters)")
+		return capture.Proposal{}, f, req, bad("say something about the payment (at most 1000 characters)")
 	}
 	p, err := capture.GetProposal(ctx, tx, c, id)
 	if err != nil {
-		return p, f, err
+		return p, f, req, err
 	}
 	running, err := contexts.List(ctx, tx, c.HouseholdID, c.MemberID, "active", contexts.Today(s.now()))
 	if err != nil {
-		return p, f, err
+		return p, f, req, err
 	}
 	var rs []dictation.Running
 	for _, x := range running {
@@ -414,12 +452,12 @@ func (s *Server) readCard(ctx context.Context, tx pgx.Tx, c capture.Caller, r *h
 	}
 	f, err = s.dictationService().ReadCard(ctx, tx, c.HouseholdID, c.MemberID, req.Text, merchant, rs)
 	if err != nil {
-		return p, f, err
+		return p, f, req, err
 	}
 	if p.Direction != "debit" {
 		f.For, f.SplitWith = "", nil
 	}
-	return p, f, nil
+	return p, f, req, nil
 }
 
 // Reply is what the phone shows after a typed or spoken reply to a card.
@@ -430,13 +468,17 @@ type Reply struct {
 	// Question: what is still missing when nothing could be filed ("What was it?").
 	Question string         `json:"question,omitempty"`
 	Fill     dictation.Fill `json:"fill"`
+	// Fills / Next (when the request carried fills): the answers so far, words included, and the
+	// card's next question; the phone shows Next on the same card and keeps Fills.
+	Fills home.Fills `json:"fills,omitempty"`
+	Next  *home.Step `json:"next,omitempty"`
 }
 
 // replyToCard: the member answered a card in their own words because no option fit. What they
 // said is read and filed in one go; when the words don't say what it was and nothing was guessed,
 // the card asks again.
 func (s *Server) replyToCard(ctx context.Context, tx pgx.Tx, c capture.Caller, r *http.Request) (int, any, error) {
-	p, f, err := s.readCard(ctx, tx, c, r)
+	p, f, fills, err := s.readCard(ctx, tx, c, r)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -461,6 +503,9 @@ func (s *Server) replyToCard(ctx context.Context, tx pgx.Tx, c capture.Caller, r
 		}
 		out.Filed, out.Done = true, "Left out: not a payment"
 		return 200, out, nil
+	}
+	if fills != nil {
+		return s.replyStep(ctx, tx, c, p, f, *fills, out)
 	}
 	a := capture.Answer{ProposalID: p.ID, Note: f.Note, SplitWith: f.SplitWith}
 	// "split in Goa trip": a name that is one of the member's Splitwise groups picks the group.

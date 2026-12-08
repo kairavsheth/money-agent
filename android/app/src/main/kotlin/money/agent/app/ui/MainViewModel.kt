@@ -42,6 +42,7 @@ import money.agent.core.api.AskRequest
 import money.agent.core.api.WeekReview
 import money.agent.core.api.SubscriptionList
 import money.agent.core.api.StaffInput
+import money.agent.core.api.CardReply
 import money.agent.core.api.CardReplyTarget
 import money.agent.core.api.StaffList
 import money.agent.core.api.SubscriptionUpdate
@@ -418,6 +419,23 @@ class MainViewModel @Inject constructor(
         "Saved ${name.trim()}"
     }
 
+    /**
+     * Imports every phone contact (names, nicknames, number hashes) so people can be picked and named
+     * on splits; at most once a day unless [force].
+     */
+    fun importContacts(force: Boolean = false) {
+        val now = System.currentTimeMillis()
+        if (!force && now - settings.contactsImportedAt < 24 * 3600_000L) return
+        if (!money.agent.app.people.ContactBook.permitted(app)) return
+        settings.contactsImportedAt = now
+        viewModelScope.launch(Dispatchers.IO) {
+            val api = engine.api() ?: return@launch
+            runCatching { money.agent.app.people.ContactBook.import(app, api) }
+                .onSuccess { n -> if (force && n > 0) toast.value = "Imported $n contacts for splits" }
+                .onFailure { settings.contactsImportedAt = 0 }
+        }
+    }
+
     /** Accepts a UPI ID the server learned from a payment, so it can be paid to. */
     fun confirmVpa(c: Contact, vpa: String) = work {
         val api = engine.api() ?: return@work "Register this phone first"
@@ -744,6 +762,7 @@ class MainViewModel @Inject constructor(
     val toast = MutableStateFlow<String?>(null)
 
     fun refreshHome() {
+        importContacts()
         if (_home.value.loading) return
         _home.value = _home.value.copy(loading = true)
         viewModelScope.launch {
@@ -874,13 +893,16 @@ class MainViewModel @Inject constructor(
         super.onCleared()
     }
 
-    /** The member answered a card in their own words (typed or spoken). */
-    fun replyToCard(card: HomeCard, proposalId: Long, text: String) {
+    /**
+     * The member answered a card in their own words (typed or spoken). With [fills] (what they
+     * tapped so far) the server answers with the card's next question, passed to [onNext].
+     */
+    fun replyToCard(card: HomeCard, proposalId: Long, text: String, fills: Map<String, String>? = null, onNext: ((CardReply) -> Unit)? = null) {
         _home.value = _home.value.copy(running = "${card.id}/reply")
         viewModelScope.launch {
             val res = withContext(Dispatchers.IO) {
                 val api = engine.api() ?: return@withContext Result.failure(IOException("Register this phone first"))
-                runCatching { api.replyToCard(proposalId, text) }
+                runCatching { if (fills != null) api.replyToCard(proposalId, text, fills) else api.replyToCard(proposalId, text) }
             }
             _home.value = _home.value.copy(running = null)
             res.fold(
@@ -890,6 +912,8 @@ class MainViewModel @Inject constructor(
                         cardQuestions.value = cardQuestions.value - card.id
                         toast.value = r.done ?: "Done"
                         refreshHome()
+                    } else if (onNext != null && (r.next != null || r.fills != null)) {
+                        onNext(r)
                     } else {
                         cardQuestions.value = cardQuestions.value + (card.id to (r.question ?: "Say a bit more about it"))
                     }
@@ -968,13 +992,13 @@ class MainViewModel @Inject constructor(
         }
     }
 
-    fun replyToTxn(text: String) {
+    fun replyToTxn(text: String, fills: Map<String, String>? = null, onNext: ((CardReply) -> Unit)? = null) {
         val cur = txnEdit.value ?: return
         txnEdit.value = cur.copy(busy = true)
         viewModelScope.launch {
             val res = withContext(Dispatchers.IO) {
                 val api = engine.api() ?: return@withContext Result.failure(IOException("Register this phone first"))
-                runCatching { api.replyToCard(cur.proposalId, text) }
+                runCatching { if (fills != null) api.replyToCard(cur.proposalId, text, fills) else api.replyToCard(cur.proposalId, text) }
             }
             res.fold(
                 onSuccess = { r ->
@@ -983,6 +1007,9 @@ class MainViewModel @Inject constructor(
                         toast.value = r.done ?: "Saved"
                         val h = _history.value
                         search(h.query, h.contextId)
+                    } else if (onNext != null && (r.next != null || r.fills != null)) {
+                        txnEdit.value = cur.copy(busy = false)
+                        onNext(r)
                     } else txnEdit.value = cur.copy(busy = false, question = r.question)
                 },
                 onFailure = { e -> txnEdit.value = cur.copy(busy = false, error = (e as? ApiException)?.let(::friendly) ?: "Couldn't reach the server") },

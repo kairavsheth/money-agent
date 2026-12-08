@@ -141,7 +141,7 @@ var writeTools = []router.Tool{
 
 var cardTool = router.Tool{Name: "post_card", Description: "Put a card on the member's home screen. kind insight: " +
 	"something worth knowing, no answer needed. kind question: you need the member to decide or tell you something; give " +
-	"1 to 4 short tap options only when you are sure what the likely answers are (they can always reply in their own " +
+	"1 to 3 short, distinct tap options, most likely first, only when you are sure what the likely answers are (they can always reply in their own " +
 	"words). key must be stable for the same subject (use a finding's key), so the same card is never shown twice. " +
 	"Write amounts exactly as the tools gave them.",
 	Schema: json.RawMessage(`{"type": "object", "additionalProperties": false, "required": ["kind", "key", "title", "body"], "properties": {
@@ -150,7 +150,7 @@ var cardTool = router.Tool{Name: "post_card", Description: "Put a card on the me
   "title": {"type": "string", "minLength": 3, "maxLength": 80},
   "body": {"type": "string", "minLength": 3, "maxLength": 400},
   "entry_ids": {"type": "array", "maxItems": 10, "items": {"type": "integer"}},
-  "options": {"type": "array", "maxItems": 4, "items": {"type": "string", "minLength": 1, "maxLength": 30}}}}`)}
+  "options": {"type": "array", "maxItems": 3, "items": {"type": "string", "minLength": 1, "maxLength": 30}}}}`)}
 
 func (s *session) tools() []router.Tool {
 	out := append(append(append(append([]router.Tool{}, readTools...), recordTools...), subTools...), append(append(writeTools, updateSubTool), allowTools...)...)
@@ -601,6 +601,11 @@ func (s *session) postCard(ctx context.Context, raw json.RawMessage) (any, error
 	kind := KindInsight
 	if in.Kind == "question" {
 		kind = KindQuestion
+		opts, err := checkOptions(in.Options)
+		if err != nil {
+			return nil, err
+		}
+		in.Options = opts
 	} else {
 		in.Options = nil
 	}
@@ -628,4 +633,27 @@ func (s *session) postCard(ctx context.Context, raw json.RawMessage) (any, error
 		return err
 	})
 	return out, err
+}
+
+// MaxOptions caps a question card's one-tap answers: only the likely ones, the reply box covers the rest.
+const MaxOptions = 3
+
+// checkOptions keeps a question's options short and distinct, most likely first (as the model
+// ordered them); too many goes back to the model.
+func checkOptions(in []string) ([]string, error) {
+	var out []string
+	seen := map[string]bool{}
+	for _, o := range in {
+		o = strings.TrimSpace(o)
+		k := strings.ToLower(strings.Trim(o, ".!? "))
+		if o == "" || seen[k] {
+			continue
+		}
+		seen[k] = true
+		out = append(out, o)
+	}
+	if len(out) > MaxOptions {
+		return nil, fmt.Errorf("a question card takes at most %d options, the likely answers, most likely first; the member can always answer in words", MaxOptions)
+	}
+	return out, nil
 }

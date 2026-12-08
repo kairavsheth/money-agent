@@ -266,6 +266,10 @@ class ApiClient(
     fun replyToCard(id: Long, text: String): CardReply =
         call("POST", "/proposals/$id/reply", ReplyText(text), ReplyText.serializer(), CardReply.serializer())
 
+    /** A reply in words on top of what was tapped: comes back filed, or with the next question. */
+    fun replyToCard(id: Long, text: String, fills: Map<String, String>): CardReply =
+        call("POST", "/proposals/$id/reply", ReplyWithFills(text, fills), ReplyWithFills.serializer(), CardReply.serializer())
+
     /** A reply in words to an account's card: whose it is, a name for it, or "not ours". */
     fun replyToAccount(id: Long, text: String): CardReply =
         call("POST", "/accounts/$id/reply", ReplyText(text), ReplyText.serializer(), CardReply.serializer())

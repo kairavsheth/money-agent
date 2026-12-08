@@ -76,8 +76,28 @@ data class CardTxn(
     /** Kinds of source behind it ([SourceKind]), drawn as small icons. */
     val sources: List<String> = emptyList(),
     val place: String? = null,
+    /** How the card asks (server 0.14+): likely whole answers, then one question at a time. */
+    val ask: CardAsk? = null,
 ) {
     val isSpend: Boolean get() = direction == "debit"
+
+    /** The answer that files the card's [fills] (slot → value, see [CardAsk]). */
+    fun answerFor(fills: Map<String, String>, note: String? = null): Answer {
+        val split = fills[CardAsk.SPLIT].orEmpty().split("|").filter { it.isNotBlank() }
+        val group = split.firstOrNull { it.startsWith("group:") }?.removePrefix("group:")?.toLongOrNull()
+        val people = split.filter { it.startsWith("person:") }.map { it.removePrefix("person:") }
+        val forKey = fills[CardAsk.FOR]
+        val ctx = when (val v = fills[CardAsk.CONTEXT]) {
+            null -> null
+            "none" -> if (contextId != null) 0L else null
+            else -> v.toLongOrNull()
+        }
+        val base = answer(fills[CardAsk.CATEGORY], forKey, ctx, note,
+            splitWith = people.takeIf { forKey == "shared" },
+            splitGroupId = if (forKey == "shared") group ?: if (splitGroupId != null) 0L else null else null)
+        // Leaving the plan untouched when the card never asked about it.
+        return if (fills[CardAsk.CONTEXT] == null) base.copy(contextId = null) else base
+    }
     val filed: Boolean get() = status == "confirmed" || status == "edited" || status == "auto_posted"
 
     /** The answer that files it as [category] for [forKey] (me | family | shared | member:<id>). */
@@ -112,6 +132,74 @@ data class CardTxn(
     }
 }
 
+/** One tap on a card: everything in [fills] is answered at once ("Groceries · Household"). */
+@Serializable
+data class CardChip(
+    val label: String,
+    val fills: Map<String, String> = emptyMap(),
+    val p: Double = 0.0,
+    val primary: Boolean = false,
+)
+
+/** One question of a card, for one slot. */
+@Serializable
+data class CardStep(
+    val slot: String,
+    val question: String = "",
+    /** Asked only when the answers so far have these values (split only when for = shared). */
+    val `when`: Map<String, String> = emptyMap(),
+    val chips: List<CardChip> = emptyList(),
+    /** The rest of the choices, behind "Other…". */
+    val more: List<CardChip> = emptyList(),
+    /** The history is sure of chips[0]: it is filled without asking, and shown so it can be changed. */
+    val sure: Boolean = false,
+    /** Several can be picked (people to split with), then Done. */
+    val multi: Boolean = false,
+    /** Offer a search of every category. */
+    val search: Boolean = false,
+)
+
+/**
+ * How a payment card asks: [chips] are likely whole answers; whatever a tap leaves open is asked by
+ * [steps], one at a time, in [slots] order. Slot values: category (a category name), for (me |
+ * family | shared | member:<id>), split ("group:<id>" or "person:<name>" keys joined by "|"),
+ * context (a plan id, or "none").
+ */
+@Serializable
+data class CardAsk(
+    val slots: List<String> = emptyList(),
+    val filled: Map<String, String> = emptyMap(),
+    val question: String = "",
+    val chips: List<CardChip> = emptyList(),
+    val steps: List<CardStep> = emptyList(),
+    val p1: Double = 0.0,
+) {
+    /** The answers with every sure step filled on the way, and the next question (null: file it). */
+    fun next(fills: Map<String, String>): Pair<Map<String, String>, CardStep?> {
+        val out = fills.filterValues { it.isNotEmpty() }.toMutableMap()
+        for (slot in slots) {
+            if (!out[slot].isNullOrEmpty()) continue
+            val step = steps.firstOrNull { s -> s.slot == slot && s.`when`.all { (k, v) -> out[k] == v } } ?: continue
+            if (step.sure && step.chips.isNotEmpty()) {
+                out.putAll(step.chips[0].fills)
+                continue
+            }
+            return out to step
+        }
+        return out to null
+    }
+
+    companion object {
+        const val CATEGORY = "category"
+        const val FOR = "for"
+        const val SPLIT = "split"
+        const val CONTEXT = "context"
+    }
+}
+
+@Serializable
+data class ReplyWithFills(val text: String, val fills: Map<String, String>)
+
 @Serializable
 data class CardReplyTarget(val method: String = "POST", val path: String, val placeholder: String? = null)
 
@@ -122,6 +210,9 @@ data class CardReply(
     val done: String? = null,
     val question: String? = null,
     val answer: String? = null,
+    /** With fills sent: the answers so far (words included) and the card's next question. */
+    val fills: Map<String, String>? = null,
+    val next: CardStep? = null,
 ) {
     /** The card has nothing more to ask. */
     val finished: Boolean get() = filed || done != null || (answer != null && question == null)

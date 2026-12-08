@@ -185,6 +185,8 @@ data class ContactIn(
     @SerialName("phone_sha256") val phoneSha256: String,
     val vpas: List<String> = emptyList(),
     @SerialName("splitwise_user_id") val splitwiseUserId: Long? = null,
+    /** The phone contact's nicknames, so the person is found by what they're called. */
+    val nicknames: List<String> = emptyList(),
 )
 
 @Serializable

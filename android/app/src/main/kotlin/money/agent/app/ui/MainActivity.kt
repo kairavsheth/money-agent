@@ -332,6 +332,11 @@ private fun SetupScreen(vm: MainViewModel) {
             }
         }
         item {
+            Check("Find people in your contacts for splits", tick.let { money.agent.app.people.ContactBook.permitted(context) }) {
+                perms.launch(arrayOf(Manifest.permission.READ_CONTACTS))
+            }
+        }
+        item {
             Check("Show nudges", tick.let { Health.notificationsAllowed(context) }) {
                 if (Build.VERSION.SDK_INT >= 33) perms.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS))
             }

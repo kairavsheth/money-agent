@@ -54,6 +54,9 @@ type Txn struct {
 	// Sources: the kinds of source behind it, drawn as small icons; Place: where it happened.
 	Sources []string `json:"sources"`
 	Place   string   `json:"place,omitempty"`
+	// Ask: how the card asks, as likely whole answers and then one question at a time (chips.go).
+	// The fields above stay for app builds before 0.14.
+	Ask *Ask `json:"ask,omitempty"`
 }
 
 // StarterSpend: categories a spend offers when the household has little history.
@@ -218,6 +221,10 @@ func TxnFor(p capture.Proposal, env Env) Txn {
 		t.Question = "Who was it for?"
 	default:
 		t.Question = "Looks right?"
+	}
+	if t.Editable {
+		a := buildAsk(p, &t, env)
+		t.Ask = &a
 	}
 	return t
 }
