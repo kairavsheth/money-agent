@@ -119,7 +119,7 @@ object HomeColors {
 
 /** Pages the menu opens over the home screen; null is home. */
 enum class Page(val title: String) {
-    ACCOUNTS("Accounts and cards"), PLANS("Plans, budgets and bills"), SUBSCRIPTIONS("Subscriptions and autopay"), INVEST("Investments and tax"), STAFF("Staff: cook, driver, help"), PEOPLE("People and Splitwise"), EMAIL("Email"), CAPTURED("Captured messages"), BACKFILL("Read past history"), SETUP("Settings")
+    ACCOUNTS("Accounts and cards"), PLANS("Plans, budgets and bills"), AHEAD("Money ahead and goals"), SUBSCRIPTIONS("Subscriptions and autopay"), INVEST("Investments and tax"), STAFF("Staff: cook, driver, help"), PEOPLE("People and Splitwise"), EMAIL("Email"), CAPTURED("Captured messages"), BACKFILL("Read past history"), SETUP("Settings")
 }
 
 private enum class Sheet { SEARCH, HISTORY, PENDING }
@@ -193,6 +193,7 @@ fun HomeScreen(vm: MainViewModel, openPage: (Page) -> Unit, openTxn: (entryId: L
             }
             CardAction.OPEN -> when (a.page) {
                 "invest" -> openPage(Page.INVEST)
+                "ahead" -> openPage(Page.AHEAD)
             }
             CardAction.LINK_SPLITWISE -> vm.linkSplitwise { url -> openUrl(context, url) }
             CardAction.LINK_GMAIL -> {

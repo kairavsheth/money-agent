@@ -45,6 +45,9 @@ import money.agent.core.api.StaffInput
 import money.agent.core.api.CardReply
 import money.agent.core.api.CardReplyTarget
 import money.agent.core.api.StaffList
+import money.agent.core.api.Forecast
+import money.agent.core.api.GoalInput
+import money.agent.core.api.GoalList
 import money.agent.core.api.SubscriptionUpdate
 import money.agent.core.api.Proposal
 import money.agent.core.api.RegisterRequest
@@ -255,6 +258,62 @@ class MainViewModel @Inject constructor(
         val api = engine.api() ?: return@work "Register this phone first"
         api.updateSubscription(id, SubscriptionUpdate(splitWith = emptyList()))
         _subs.value = api.subscriptions()
+        null
+    }
+
+    // ---- Money ahead: cash-flow forecast, sinking funds and goals ----
+
+    private val _forecast = MutableStateFlow<Forecast?>(null)
+    val forecast: StateFlow<Forecast?> = _forecast
+    private val _goals = MutableStateFlow<GoalList?>(null)
+    val goals: StateFlow<GoalList?> = _goals
+
+    fun refreshAhead() = work {
+        val api = engine.api() ?: return@work "Register this phone first"
+        _forecast.value = api.forecast()
+        _goals.value = api.goals()
+        null
+    }
+
+    /** "Can I afford it?": the forecast with this spend added on [on] (YYYY-MM-DD). */
+    fun tryAfford(paise: Long, on: String?) = work {
+        val api = engine.api() ?: return@work "Register this phone first"
+        val f = api.forecast(spendPaise = paise, on = on)
+        _forecast.value = f
+        when {
+            f.shortPaise > 0 -> "That would leave you ${rupees(f.shortPaise)} short around ${f.shortOn ?: f.lowestOn}."
+            f.freePaise < 0 -> "You can, but it eats into what your goals still need this month."
+            else -> "Yes: your lowest point would still be ${rupees(f.lowestPaise)}."
+        }
+    }
+
+    fun skipForecastItem(key: String, always: Boolean) = work {
+        val api = engine.api() ?: return@work "Register this phone first"
+        _forecast.value = api.skipForecastItem(key, always)
+        "Left out of the forecast"
+    }
+
+    fun addGoal(g: GoalInput) = work {
+        val api = engine.api() ?: return@work "Register this phone first"
+        val made = api.addGoal(g)
+        _goals.value = api.goals()
+        _forecast.value = api.forecast()
+        if (made.monthlyPaise > 0) "${rupees(made.monthlyPaise)} a month gets you there" else null
+    }
+
+    fun contributeToGoal(id: Long, paise: Long) = work {
+        val api = engine.api() ?: return@work "Register this phone first"
+        val g = api.contributeToGoal(id, paise)
+        _goals.value = api.goals()
+        _forecast.value = api.forecast()
+        "${rupees(g.savedPaise)} of ${rupees(g.targetPaise)} saved"
+    }
+
+    /** accept | dismiss | close */
+    fun setGoalStatus(id: Long, action: String) = work {
+        val api = engine.api() ?: return@work "Register this phone first"
+        api.setGoalStatus(id, action)
+        _goals.value = api.goals()
         null
     }
 

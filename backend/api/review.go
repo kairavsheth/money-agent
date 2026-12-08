@@ -16,6 +16,7 @@ import (
 	"github.com/kairavsheth/money-agent/backend/db"
 	"github.com/kairavsheth/money-agent/backend/deadlines"
 	"github.com/kairavsheth/money-agent/backend/home"
+	"github.com/kairavsheth/money-agent/backend/plan"
 )
 
 func (s *Server) reviewRoutes(mux *http.ServeMux) {
@@ -36,6 +37,17 @@ type Week struct {
 	Biggest        []home.Row     `json:"biggest"`
 	Due            []DueItem      `json:"due"`
 	Summary        *WeekSummary   `json:"summary,omitempty"`
+	Ahead          *WeekAhead     `json:"ahead,omitempty"`
+}
+
+// WeekAhead is the next 30 days of the caller's own accounts (backend/plan).
+type WeekAhead struct {
+	BalancePaise  int64  `json:"balance_paise"`
+	LowestPaise   int64  `json:"lowest_paise"`
+	LowestOn      string `json:"lowest_on"`
+	ShortPaise    int64  `json:"short_paise"`
+	SetAsidePaise int64  `json:"set_aside_paise"`
+	FreePaise     int64  `json:"free_paise"`
 }
 
 // WeekCategory is one category's spend this week and the week before.
@@ -77,15 +89,23 @@ func (s *Server) weekReview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var members []home.Member
+	var ahead *WeekAhead
 	if err := db.InTx(ctx, s.Sys, func(tx pgx.Tx) error {
-		members, err = householdMembers(ctx, tx, c.HouseholdID, c.MemberID)
+		if members, err = householdMembers(ctx, tx, c.HouseholdID, c.MemberID); err != nil {
+			return err
+		}
+		f, err := plan.Compute(ctx, tx, c.HouseholdID, c.MemberID, s.now(), plan.DefaultDays, nil)
+		if err == nil && len(f.Accounts) > 0 {
+			ahead = &WeekAhead{BalancePaise: f.StartPaise, LowestPaise: f.LowestPaise, LowestOn: f.LowestOn, ShortPaise: f.ShortPaise,
+				SetAsidePaise: f.SetAsidePaise, FreePaise: f.FreePaise}
+		}
 		return err
 	}); err != nil {
 		s.fail(w, err)
 		return
 	}
 	today := contexts.Today(s.now())
-	var out Week
+	out := Week{Ahead: ahead}
 	var rows []home.Row
 	err = db.AsMember(ctx, s.App, c.HouseholdID, c.MemberID, func(tx pgx.Tx) error {
 		var err error

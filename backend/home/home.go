@@ -36,7 +36,7 @@ const (
 	// Calendar opens the phone's calendar app with an all-day event on Date (YYYY-MM-DD) titled
 	// Text, Note as its description. Nothing is written until the member saves it there.
 	Calendar = "calendar"
-	// Open opens one of the phone's screens: Page ("invest").
+	// Open opens one of the phone's screens: Page ("invest", "ahead").
 	Open = "open"
 )
 
@@ -425,6 +425,8 @@ func inboxCards(it InboxItem, env Env) []Card {
 		return []Card{c}
 	case "staff_found", "staff_payday", "staff_payment", "staff_bonus":
 		return []Card{staffCard(c, it, p)}
+	case "forecast_short", "goal_found", "goal_checkin", "goal_reached":
+		return []Card{planCard(c, it, p)}
 	case "splitwise_relink":
 		c.Actions = []Action{{Label: "Link Splitwise", Primary: true, Type: LinkSplitwise}, dismiss(it.ID, "Not now", false)}
 		return []Card{c}
@@ -526,6 +528,14 @@ func tagFor(kind string) (string, int) {
 		return "Cash", 3
 	case "staff_payday":
 		return "Staff pay", 2
+	case "forecast_short":
+		return "Money ahead", 1
+	case "goal_found":
+		return "Save for it?", 3
+	case "goal_checkin":
+		return "Set aside", 3
+	case "goal_reached":
+		return "Goal", 3
 	case "staff_found", "staff_payment", "staff_bonus":
 		return "Staff", 3
 	case "dictation_reminder":
