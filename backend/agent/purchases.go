@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/kairavsheth/money-agent/backend/db"
+	"github.com/kairavsheth/money-agent/backend/drafts"
 	"github.com/kairavsheth/money-agent/backend/inbox"
 	"github.com/kairavsheth/money-agent/backend/router"
 )
@@ -129,14 +130,15 @@ func ReviewPurchases(ctx context.Context, sys *pgxpool.Pool, hh int64, now time.
 		return res, err
 	}
 	days := func(t time.Time) int { return int(t.Sub(today).Hours() / 24) }
-	post := func(p purchaseRow, key, kind, title, body string, opts []string) error {
+	post := func(p purchaseRow, key, kind, title, body string, opts []string, d *drafts.Draft) error {
 		isNew, err := inbox.Open(ctx, sys, inbox.Item{HouseholdID: hh, MemberID: p.Member, Kind: KindQuestion,
 			DedupeKey: fmt.Sprintf("agent:%d:%s", *p.Member, key), Title: title,
 			Payload: struct {
 				CardPayload
-				Flag Flag `json:"flag"`
+				Flag  Flag          `json:"flag"`
+				Draft *drafts.Draft `json:"draft,omitempty"`
 			}{CardPayload{Body: body, EntryIDs: p.entryIDs(), Options: opts, Key: key},
-				Flag{Kind: kind, Merchant: p.Merchant, EntryIDs: p.entryIDs(), PurchaseID: p.ID}}})
+				Flag{Kind: kind, Merchant: p.Merchant, EntryIDs: p.entryIDs(), PurchaseID: p.ID}, d}})
 		if isNew {
 			res.Cards++
 		}
@@ -152,7 +154,7 @@ func ReviewPurchases(ctx context.Context, sys *pgxpool.Pool, hh int64, now time.
 				}
 				if err := post(p, fmt.Sprintf("return:%d", p.ID), KindPurchaseReturn, fmt.Sprintf("Return window for %s closes %s", p.what(), when),
 					fmt.Sprintf("%s. After %s it can't be returned. Keeping it?", p.paid(), p.ReturnBy.Format("2 Jan")),
-					[]string{PurchaseKeep, PurchaseReturn}); err != nil {
+					[]string{PurchaseKeep, PurchaseReturn}, nil); err != nil {
 					return res, err
 				}
 			}
@@ -160,10 +162,15 @@ func ReviewPurchases(ctx context.Context, sys *pgxpool.Pool, hh int64, now time.
 		// A warranty ending within a month.
 		if p.WarrantyUntil != nil {
 			if d := days(*p.WarrantyUntil); d >= 0 && d <= warrantySoonDays {
+				// The card carries the claim email, for when something is wrong with it.
+				claim, err := draftPurchase(ctx, sys, hh, *p.Member, p, drafts.WarrantyClaim)
+				if err != nil {
+					return res, err
+				}
 				if err := post(p, fmt.Sprintf("warranty:%d:%s", p.ID, p.WarrantyUntil.Format("2006-01-02")), KindPurchaseWarranty,
 					fmt.Sprintf("Warranty on %s ends %s", p.what(), p.WarrantyUntil.Format("2 Jan")),
 					fmt.Sprintf("Bought from %s. If anything is wrong with it, claim before %s; the order email has the invoice.",
-						p.paid(), p.WarrantyUntil.Format("2 Jan 2006")), []string{PurchaseNoted}); err != nil {
+						p.paid(), p.WarrantyUntil.Format("2 Jan 2006")), []string{PurchaseNoted}, &claim); err != nil {
 					return res, err
 				}
 			}
@@ -180,7 +187,7 @@ func ReviewPurchases(ctx context.Context, sys *pgxpool.Pool, hh int64, now time.
 					body += "; it was due " + p.ExpectedBy.Format("2 Jan")
 				}
 				if err := post(p, fmt.Sprintf("undelivered:%d", p.ID), KindPurchaseUndelivered, fmt.Sprintf("Did %s arrive?", p.what()),
-					body+".", []string{PurchaseArrived, PurchaseNotCame}); err != nil {
+					body+".", []string{PurchaseArrived, PurchaseNotCame}, nil); err != nil {
 					return res, err
 				}
 			}
@@ -216,7 +223,12 @@ func (a *Agent) answerPurchase(ctx context.Context, hh, member, itemID int64, ca
 				return "", nil
 			}
 			_, due, err := s.expectRefund(ctx, tx, p.Merchant, *p.AmountPaise, why, fmt.Sprintf("purchase:%d", p.ID), p.entryIDs())
-			return fmt.Sprintf(" I'll watch for %s back by %s and draft a follow-up if it's late.", Rupees(*p.AmountPaise), due.Format("2 Jan")), err
+			return fmt.Sprintf(" I'll watch for %s back by %s.", Rupees(*p.AmountPaise), due.Format("2 Jan")), err
+		}
+		email := func(kind string) error {
+			w, err := postPurchaseDraft(ctx, tx, hh, member, p, kind)
+			done += w
+			return err
 		}
 		switch {
 		case f.Kind == KindPurchaseReturn && option == PurchaseKeep:
@@ -232,6 +244,9 @@ func (a *Agent) answerPurchase(ctx context.Context, hh, member, itemID int64, ca
 				done += " by " + p.ReturnBy.Format("2 Jan")
 			}
 			done += "." + w
+			if err := email(drafts.ReturnRequest); err != nil {
+				return err
+			}
 			return set("returning")
 		case f.Kind == KindPurchaseWarranty && option == PurchaseNoted:
 			done = "OK."
@@ -249,6 +264,9 @@ func (a *Agent) answerPurchase(ctx context.Context, hh, member, itemID int64, ca
 				done += " (order " + p.Ref + ")"
 			}
 			done += ": they should deliver it or refund you." + w
+			if err := email(drafts.ChaseOrder); err != nil {
+				return err
+			}
 			return set("not_arrived")
 		}
 		return errNotOption

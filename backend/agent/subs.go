@@ -270,6 +270,11 @@ func (a *Agent) answerSub(ctx context.Context, hh, member, itemID int64, card fl
 				return err
 			}
 			done = fmt.Sprintf("OK. Cancel %s in its app or website%s. I'll stop expecting it once no charge comes, and tell you if it charges again.", name, how)
+			w, err := postCancelDraft(ctx, tx, hh, member, f.ObligationID)
+			if err != nil {
+				return err
+			}
+			done += w
 			return set(oblig.SubUpdate{Verdict: verdict("cancel")}, "Cancelling "+name)
 		case oblig.SubSplitYes:
 			if len(f.EntryIDs) == 0 {
@@ -298,10 +303,17 @@ func (a *Agent) answerSub(ctx context.Context, hh, member, itemID int64, card fl
 				return err
 			}
 			done = fmt.Sprintf("Cancel %s now in its app or website%s. I'll keep watching.", name, how)
-			return nil
+			w, err := postCancelDraft(ctx, tx, hh, member, f.ObligationID)
+			done += w
+			return err
 		case oblig.SubRefundDue:
 			_, due, err := s.expectRefund(ctx, tx, f.Merchant, f.ExpectPaise, "charged after cancelling", "flag:"+card.Key, f.EntryIDs)
+			if err != nil {
+				return err
+			}
 			done = fmt.Sprintf("I'll watch for %s back from %s by %s.", Rupees(f.ExpectPaise), display(f.Merchant), due.Format("2 Jan"))
+			w, err := postChargeDraft(ctx, tx, hh, member, f.Merchant, "charged after cancelling", f.ExpectPaise, f.EntryIDs, "flag:"+card.Key)
+			done += w
 			return err
 		}
 		return errNotOption

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/kairavsheth/money-agent/backend/db"
+	"github.com/kairavsheth/money-agent/backend/drafts"
 	"github.com/kairavsheth/money-agent/backend/inbox"
 	"github.com/kairavsheth/money-agent/backend/splitwise"
 )
@@ -70,11 +71,16 @@ func Escalate(ctx context.Context, q db.Q, hh int64, now time.Time) (EscalateRes
 			if err != nil {
 				return res, err
 			}
+			addr, err := drafts.ForName(ctx, q, hh, o.member, drafts.Words(o.counterparty))
+			if err != nil {
+				return res, err
+			}
 			if err := item(inbox.Item{MemberID: o.member, Kind: KindRefundOverdue,
 				DedupeKey: fmt.Sprintf("refund_overdue:%d", o.id),
 				Title:     fmt.Sprintf("Refund overdue: %s from %s", amountText(o.expected), nameOr(o.counterparty, "the merchant")),
 				Payload: map[string]any{"obligation_id": o.id, "counterparty": o.counterparty, "expected_paise": o.expected,
-					"due_by": o.dueBy.Format("2006-01-02"), "reference": o.matcher.Reference, "follow_up": Draft(f)}}); err != nil {
+					"due_by": o.dueBy.Format("2006-01-02"), "reference": o.matcher.Reference, "follow_up": Draft(f),
+					"to": addr.To, "send_from": addr.From}}); err != nil {
 				return res, err
 			}
 
@@ -93,12 +99,16 @@ func Escalate(ctx context.Context, q db.Q, hh int64, now time.Time) (EscalateRes
 			if err != nil {
 				return res, err
 			}
+			addr, err := drafts.ForName(ctx, q, hh, o.member, drafts.Words(o.counterparty))
+			if err != nil {
+				return res, err
+			}
 			y, w := t.ISOWeek()
 			if err := item(inbox.Item{MemberID: o.member, Kind: KindReimbursement,
 				DedupeKey: fmt.Sprintf("reimbursement_followup:%d:%d-W%02d", o.id, y, w),
 				Title:     fmt.Sprintf("Follow up: reimbursement of %s from %s", amountText(o.expected), nameOr(o.counterparty, "them")),
 				Payload: map[string]any{"obligation_id": o.id, "counterparty": o.counterparty, "expected_paise": o.expected,
-					"due_by": due.Format("2006-01-02"), "follow_up": Draft(f)}}); err != nil {
+					"due_by": due.Format("2006-01-02"), "follow_up": Draft(f), "to": addr.To, "send_from": addr.From}}); err != nil {
 				return res, err
 			}
 

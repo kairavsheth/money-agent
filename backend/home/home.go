@@ -39,6 +39,10 @@ const (
 	Calendar = "calendar"
 	// Open opens one of the phone's screens: Page ("invest", "ahead").
 	Open = "open"
+	// Email opens the phone's mail app on a new email: To (may be empty), Subject, Text as the body.
+	// Note names the address to send it from, when known. Nothing is sent until the member presses
+	// send in their mail app.
+	Email = "email"
 )
 
 type Action struct {
@@ -58,6 +62,8 @@ type Action struct {
 	AccountID   int64  `json:"account_id,omitempty"`
 	Date        string `json:"date,omitempty"`
 	Page        string `json:"page,omitempty"`
+	To          string `json:"to,omitempty"`
+	Subject     string `json:"subject,omitempty"`
 	// Done is the short line the phone shows once the action worked.
 	Done string `json:"done,omitempty"`
 	// Clears: the card goes away once the action worked.
@@ -392,8 +398,19 @@ func inboxCards(it InboxItem, env Env) []Card {
 			subj, _ := f["subject"].(string)
 			body, _ := f["body"].(string)
 			if body != "" {
-				c.Body = "A follow-up email is drafted."
-				c.Actions = []Action{{Label: "Copy follow-up", Primary: true, Type: Copy, Text: strings.TrimSpace(subj + "\n\n" + body), Done: "Copied"}}
+				to, _ := p["to"].(string)
+				from, _ := p["send_from"].(string)
+				c.Body = "A follow-up email is drafted. Open it in your mail app, check it and send it."
+				if steps, ok := f["steps"].([]any); ok && len(steps) > 0 {
+					c.Body += "\n\nIf that doesn't work:"
+					for _, st := range steps {
+						if s, ok := st.(string); ok {
+							c.Body += "\n• " + s
+						}
+					}
+				}
+				c.Actions = []Action{emailAction("Write follow-up", to, from, subj, body),
+					{Label: "Copy", Type: Copy, Text: strings.TrimSpace(subj + "\n\n" + body), Done: "Copied"}}
 			}
 		}
 		c.Actions = append(c.Actions, dismiss(it.ID, "Got it", len(c.Actions) == 0))
