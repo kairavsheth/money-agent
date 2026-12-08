@@ -123,13 +123,18 @@ func (c *Client) Expenses(ctx context.Context, updatedAfter time.Time) ([]Expens
 }
 
 type Friend struct {
-	ID        int64  `json:"id"`
-	FirstName string `json:"first_name"`
-	LastName  string `json:"last_name"`
-	Balance   []struct {
-		CurrencyCode string `json:"currency_code"`
-		Amount       string `json:"amount"`
-	} `json:"balance"`
+	ID        int64    `json:"id"`
+	FirstName string   `json:"first_name"`
+	LastName  string   `json:"last_name"`
+	Balance   []Amount `json:"balance"`
+	// Groups splits the balance by group; group 0 is expenses outside any group.
+	Groups []FriendGroup `json:"groups"`
+}
+
+// FriendGroup is a friend's balance with the member inside one group.
+type FriendGroup struct {
+	GroupID int64    `json:"group_id"`
+	Balance []Amount `json:"balance"`
 }
 
 func (c *Client) Friends(ctx context.Context) ([]Friend, error) {

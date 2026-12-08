@@ -58,6 +58,7 @@ rows AS (
 	FROM head h)
 SELECT grp, id, entry_date::text, narration, cat, spend, income, moved, acct, ctxs, pid, ncom FROM rows
 WHERE moved <> 0
+  AND EXISTS (SELECT 1 FROM p WHERE p.grp = rows.grp AND p.name NOT LIKE 'Assets:Splitwise:%')
   AND ($4 = 0 OR in_ctx)
   AND ($3 = '' OR narration ILIKE '%' || $3 || '%' OR cat ILIKE '%' || $3 || '%' OR acct ILIKE '%' || $3 || '%'
        OR EXISTS (SELECT 1 FROM unnest(ctxs) n WHERE n ILIKE '%' || $3 || '%'))
