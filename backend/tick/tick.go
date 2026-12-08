@@ -37,6 +37,7 @@ import (
 	"github.com/kairavsheth/money-agent/backend/parsers"
 	"github.com/kairavsheth/money-agent/backend/people"
 	"github.com/kairavsheth/money-agent/backend/places"
+	"github.com/kairavsheth/money-agent/backend/plan"
 	"github.com/kairavsheth/money-agent/backend/settle"
 	"github.com/kairavsheth/money-agent/backend/splitwise"
 	"github.com/kairavsheth/money-agent/backend/staff"
@@ -75,7 +76,11 @@ const (
 	KindFamily = "family_reminders"
 	// KindAgent runs the agent's passes that are due for the household's members: after new
 	// transactions, every evening and every Sunday (agent.RunDue).
-	KindAgent     = "agent"
+	KindAgent = "agent"
+	// KindPlan: goals and sinking funds moved on, found and asked about, and cash-flow shortfall
+	// cards (plan.Run), once a day after the family job has moved bills on.
+	KindPlan      = "plan"
+	planAtIST     = "08:30"
 	bookingBatch  = 50
 	digestAtIST   = "21:00"
 	ladderAtIST   = "02:00"
@@ -186,7 +191,7 @@ func (r *Runner) ensureJobs(ctx context.Context) error {
 				return err
 			}
 		}
-		for _, k := range []string{KindDigest, KindLadder, KindTax, KindSettle} {
+		for _, k := range []string{KindDigest, KindLadder, KindTax, KindSettle, KindPlan} {
 			if _, err := tx.Exec(ctx, `INSERT INTO job (kind, household_id, scope, next_run_at)
 				SELECT $1, h.id, '', $2 FROM household h ON CONFLICT DO NOTHING`, k, r.next(k, r.now())); err != nil {
 				return err
@@ -250,6 +255,8 @@ func (r *Runner) next(kind string, t time.Time) time.Time {
 		return nextDaily(t, ladderAtIST)
 	case KindTax:
 		return nextDaily(t, taxAtIST)
+	case KindPlan:
+		return nextDaily(t, planAtIST)
 	case KindSettle:
 		return nextDaily(t, settleAtIST)
 	case KindPrices:
@@ -547,6 +554,14 @@ func (r *Runner) runOne(ctx context.Context, c *claimed) (any, error) {
 			return
 		})
 		return map[string]any{"floats_low": low, "found": f, "bills": b, "deadlines": d, "allowances": al, "staff": st, "people": pl}, err
+
+	case KindPlan:
+		var res plan.Result
+		err := db.InTx(ctx, r.Sys, func(tx pgx.Tx) (err error) {
+			res, err = plan.Run(ctx, tx, *c.hh, r.now())
+			return
+		})
+		return res, err
 
 	case KindParse:
 		return parsers.Fallback(ctx, r.Sys, *c.hh, r.LLM, r.now(), parseBatch)

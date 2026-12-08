@@ -189,6 +189,31 @@ class ApiClient(
     fun updateSubscription(id: Long, u: SubscriptionUpdate): SubscriptionUpdated =
         call("PUT", "/subscriptions/$id", u, SubscriptionUpdate.serializer(), SubscriptionUpdated.serializer())
 
+    /** Cash-flow forecast for the member's own accounts; [spendPaise] tests "can I afford it?". */
+    fun forecast(days: Int = 30, spendPaise: Long? = null, on: String? = null): Forecast {
+        val q = buildList {
+            add("days=$days")
+            if (spendPaise != null && spendPaise > 0) add("spend_paise=$spendPaise")
+            if (spendPaise != null && on != null) add("on=$on")
+        }.joinToString("&")
+        return call("GET", "/forecast?$q", null, null, Forecast.serializer())
+    }
+
+    /** Leave one forecast item out (already paid, not due); [always] for one that is never coming. */
+    fun skipForecastItem(key: String, always: Boolean = false): Forecast =
+        call("POST", "/forecast/skip", ForecastSkip(key, always), ForecastSkip.serializer(), Forecast.serializer())
+
+    /** Savings goals and sinking funds (own and shared). */
+    fun goals(): GoalList = call("GET", "/goals", null, null, GoalList.serializer())
+
+    fun addGoal(g: GoalInput): Goal = call("POST", "/goals", g, GoalInput.serializer(), Goal.serializer())
+
+    fun contributeToGoal(id: Long, paise: Long): Goal =
+        call("POST", "/goals/$id/contribute", GoalContribution(paise), GoalContribution.serializer(), Goal.serializer())
+
+    /** accept | dismiss | close */
+    fun setGoalStatus(id: Long, action: String): Goal = call("POST", "/goals/$id/$action", null, null, Goal.serializer())
+
     /** Domestic staff: who works for the household, pay, advances, leave. */
     fun staff(): StaffList = call("GET", "/staff?all=1", null, null, StaffList.serializer())
 

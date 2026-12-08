@@ -187,6 +187,9 @@ var (
 	months   = `(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*`
 	monthRe  = regexp.MustCompile(`^\s*` + months + `\b`)
 	monthEnd = regexp.MustCompile(months + `\s*$`)
+	// A bare 20xx is a year only where a year goes ("in 2025", "since 2024", "march 2025"); otherwise
+	// "lent Ravi 2000" is ₹2,000.
+	yearLead = regexp.MustCompile(`\b(in|since|year|of|till|until|by|fy|ay|before|after|from|during)\s*$`)
 	acctLead = regexp.MustCompile(`(ending|ending in|card|a/c|acct|account|xx|no\.?|number|ending with|last)\s*$`)
 )
 
@@ -216,7 +219,7 @@ func findAmount(t string) (int64, string, int) {
 		if m[2] < 0 && m[6] < 0 && m[8] < 0 {
 			// A bare number: skip dates, times, ordinals and account numbers.
 			if ordinal.MatchString(t[numE:]) || monthRe.MatchString(after) || monthEnd.MatchString(before) ||
-				acctLead.MatchString(before) || (len(num) == 4 && !strings.ContainsAny(num, ",.") && strings.HasPrefix(num, "20")) {
+				acctLead.MatchString(before) || (len(num) == 4 && !strings.ContainsAny(num, ",.") && strings.HasPrefix(num, "20") && yearLead.MatchString(before)) {
 				continue
 			}
 		}
@@ -1140,4 +1143,10 @@ func parseGift(t string, in *Intent) {
 	if hasAnyWord(t, "cash", "naqad", "nakad", "envelope", "lifafa", "shagun", "shagan") {
 		in.PaidWith = "cash"
 	}
+}
+
+// AmountIn is the amount words say ("6,000", "5k", "paanch hazaar"), read by code; 0 when none.
+func AmountIn(text string) int64 {
+	p, _, _ := findAmount(normalise(text))
+	return p
 }
