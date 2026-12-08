@@ -2,6 +2,7 @@ package staff
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 	"sort"
@@ -92,7 +93,7 @@ func linkPayments(ctx context.Context, q db.Q, hh int64, now time.Time) (int, in
 		err = q.QueryRow(ctx, `SELECT id FROM staff_event WHERE staff_id = $1 AND status = 'awaiting' AND proposal_id IS NULL
 			AND amount_paise BETWEEN $2 * 99 / 100 AND $2 * 101 / 100 AND on_date BETWEEN $3::date - 10 AND $3::date + 3
 			ORDER BY abs(on_date - $3::date) LIMIT 1`, s.ID, p.Amount, p.On).Scan(&ev)
-		if err != nil && err != pgx.ErrNoRows {
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return 0, 0, err
 		}
 		if ev != nil {
@@ -387,7 +388,7 @@ func bonusCards(ctx context.Context, q db.Q, hh int64, now time.Time) (int, erro
 		}
 		var last *int64
 		if err := q.QueryRow(ctx, `SELECT amount_paise FROM staff_event WHERE staff_id = $1 AND kind = 'bonus'
-			AND on_date BETWEEN $2::date - 410 AND $2::date - 320 ORDER BY on_date DESC LIMIT 1`, s.ID, d).Scan(&last); err != nil && err != pgx.ErrNoRows {
+			AND on_date BETWEEN $2::date - 410 AND $2::date - 320 ORDER BY on_date DESC LIMIT 1`, s.ID, d).Scan(&last); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return n, err
 		}
 		amount, why := *s.SalaryPaise, "a month's salary"
