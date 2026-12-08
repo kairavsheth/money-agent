@@ -55,7 +55,8 @@ rows AS (
 		 WHERE e2.grp = h.grp ORDER BY e2.id LIMIT 1) AS who
 	FROM head h)
 SELECT id, entry_date, narration, cat, spend, income, moved, acct, ctxs, COALESCE(who, ''), created_at FROM rows
-WHERE moved <> 0 ORDER BY entry_date DESC, id DESC LIMIT $3`
+WHERE moved <> 0
+  AND EXISTS (SELECT 1 FROM p WHERE p.grp = rows.grp AND p.name NOT LIKE 'Assets:Splitwise:%') ORDER BY entry_date DESC, id DESC LIMIT $3`
 
 // maxTxns bounds one load; a household's year is a few thousand.
 const maxTxns = 20000

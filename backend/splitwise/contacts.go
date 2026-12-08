@@ -17,12 +17,27 @@ import (
 // who?" with them as one-tap answers. Read from Splitwise at most every ContactsEvery; a failure
 // only leaves the old list.
 
-// Group is a Splitwise group as get_groups returns it.
+// Group is a Splitwise group as get_groups returns it. With SimplifyByDefault on, Splitwise nets
+// debts across the group, so who owes whom inside it no longer follows the expenses one by one;
+// each member's balance in the group stays the same either way.
 type Group struct {
-	ID        int64     `json:"id"`
-	Name      string    `json:"name"`
-	UpdatedAt time.Time `json:"updated_at"`
-	Members   []User    `json:"members"`
+	ID                int64         `json:"id"`
+	Name              string        `json:"name"`
+	UpdatedAt         time.Time     `json:"updated_at"`
+	SimplifyByDefault bool          `json:"simplify_by_default"`
+	Members           []GroupMember `json:"members"`
+}
+
+// GroupMember is a group member with their balance in the group (positive: they are owed).
+type GroupMember struct {
+	User
+	Balance []Amount `json:"balance"`
+}
+
+// Amount is one currency's balance.
+type Amount struct {
+	CurrencyCode string `json:"currency_code"`
+	Amount       string `json:"amount"`
 }
 
 // GroupLister is an API that can list the member's groups.

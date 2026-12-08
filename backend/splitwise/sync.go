@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -430,21 +431,45 @@ func personAccount(ctx context.Context, tx pgx.Tx, c Connection, uid int64, name
 	return acc, err
 }
 
-// Mismatch is a friend whose Splitwise balance differs from the ledger.
+// Mismatch is a balance where Splitwise and the ledger disagree: the member's net in one group
+// (GroupID set), or what one friend owes outside groups (or overall, when Splitwise didn't say
+// how a friend's balance splits by group).
 type Mismatch struct {
-	SplitwiseUserID int64  `json:"splitwise_user_id"`
+	SplitwiseUserID int64  `json:"splitwise_user_id,omitempty"`
+	GroupID         int64  `json:"group_id,omitempty"`
 	Name            string `json:"name"`
 	Splitwise       int64  `json:"splitwise_paise"`
 	Ledger          int64  `json:"ledger_paise"`
 }
 
-// CheckBalances compares Splitwise's INR balance with each friend against the ledger and opens an
-// inbox item for the member for every difference. This is the P0 exit check for Splitwise.
+// CheckBalances compares the member's Splitwise balances with the ledger and opens an inbox item
+// for every real difference.
+//
+// A group with "simplify group debts" on nets debts across its members, so Splitwise can say the
+// member owes Rohan although every expense was with Priya, or that two friends are settled when the
+// expenses one by one say otherwise. Pairwise balances inside a group are therefore never checked.
+// What simplification keeps is each member's net in the group, so that is what is compared, group
+// by group, together with each friend's balance outside groups. When all of those agree, whatever
+// is left between friends only moved between people: a zero-sum entry moves the ledger's person
+// accounts to Splitwise's figures, so balances per person read as Splitwise shows them.
+//
+// Without group balances (the gateway can't list groups), only the overall net is checked.
 func CheckBalances(ctx context.Context, tx pgx.Tx, c Connection, api API) ([]Mismatch, error) {
 	friends, err := api.Friends(ctx)
 	if err != nil {
 		return nil, err
 	}
+	var groups []Group
+	haveGroups := false
+	if gl, ok := api.(GroupLister); ok {
+		if gs, gerr := gl.Groups(ctx); gerr == nil {
+			groups, haveGroups = gs, true
+		} else if errors.Is(gerr, ErrRelink) {
+			return nil, gerr
+		}
+	}
+
+	// The ledger: each person's account, and the member's net per group and per friend outside groups.
 	ledgerBal := map[int64]int64{}
 	names := map[int64]string{}
 	rows, err := tx.Query(ctx, `SELECT sp.splitwise_user_id, sp.name, COALESCE(SUM(p.amount_paise), 0)
@@ -453,7 +478,7 @@ func CheckBalances(ctx context.Context, tx pgx.Tx, c Connection, api API) ([]Mis
 	if err != nil {
 		return nil, err
 	}
-	var uid, b int64
+	var uid, gid, b int64
 	var name string
 	if _, err := pgx.ForEachRow(rows, []any{&uid, &name, &b}, func() error {
 		ledgerBal[uid], names[uid] = b, name
@@ -461,41 +486,242 @@ func CheckBalances(ctx context.Context, tx pgx.Tx, c Connection, api API) ([]Mis
 	}); err != nil {
 		return nil, err
 	}
+	ledgerGroup := map[int64]int64{}   // group -> member's net
+	ledgerOutside := map[int64]int64{} // friend -> balance from expenses outside groups
+	rows, err = tx.Query(ctx, `SELECT COALESCE(l.group_id, 0), sp.splitwise_user_id, SUM(p.amount_paise)
+		FROM splitwise_link l
+		JOIN posting p ON p.entry_id = l.entry_id
+		JOIN splitwise_person sp ON sp.account_id = p.account_id AND sp.member_id = l.member_id
+		WHERE l.member_id = $1 AND l.entry_id IS NOT NULL AND NOT l.remote_deleted
+		GROUP BY 1, 2`, c.MemberID)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := pgx.ForEachRow(rows, []any{&gid, &uid, &b}, func() error {
+		if gid == 0 {
+			ledgerOutside[uid] += b
+		} else {
+			ledgerGroup[gid] += b
+		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+
+	// Splitwise.
 	remote := map[int64]int64{}
+	remoteOutside := map[int64]int64{}
+	split := map[int64]bool{} // friends whose balance came split by group
 	for _, f := range friends {
 		names[f.ID] = User{FirstName: f.FirstName, LastName: f.LastName}.Name()
-		for _, bal := range f.Balance {
-			if bal.CurrencyCode != "INR" {
+		v, err := inr(f.Balance)
+		if err != nil {
+			return nil, err
+		}
+		remote[f.ID] += v
+		if len(f.Groups) > 0 {
+			split[f.ID] = true
+		}
+		for _, g := range f.Groups {
+			if g.GroupID != 0 {
 				continue
 			}
-			v, err := money.ParsePaise(bal.Amount)
+			v, err := inr(g.Balance)
 			if err != nil {
 				return nil, err
 			}
-			remote[f.ID] += v
+			remoteOutside[f.ID] += v
 		}
 	}
-	all := map[int64]int64{}
-	for k := range ledgerBal {
-		all[k] = 0
-	}
-	for k := range remote {
-		all[k] = 0
-	}
-	var out []Mismatch
-	for _, id := range sortedKeys(all) {
-		if remote[id] == ledgerBal[id] {
+	remoteGroup := map[int64]int64{}
+	groupName := map[int64]string{}
+	listed := map[int64]bool{}
+	for _, g := range groups {
+		if g.ID == 0 { // "Non-group expenses": checked per friend
 			continue
 		}
-		m := Mismatch{id, names[id], remote[id], ledgerBal[id]}
-		out = append(out, m)
+		listed[g.ID] = true
+		groupName[g.ID] = strings.TrimSpace(g.Name)
+		for _, m := range g.Members {
+			if m.ID != c.SplitwiseUserID {
+				continue
+			}
+			v, err := inr(m.Balance)
+			if err != nil {
+				return nil, err
+			}
+			remoteGroup[g.ID] = v
+		}
+	}
+
+	var out []Mismatch
+	unlisted := false
+	if haveGroups {
+		gids := map[int64]int64{}
+		for k := range ledgerGroup {
+			gids[k] = 0
+		}
+		for k := range remoteGroup {
+			gids[k] = 0
+		}
+		for _, g := range sortedKeys(gids) {
+			if !listed[g] {
+				// A group Splitwise no longer lists to the member: nothing to compare against, so
+				// person balances aren't moved either.
+				if ledgerGroup[g] != 0 {
+					unlisted = true
+				}
+				continue
+			}
+			if remoteGroup[g] != ledgerGroup[g] {
+				n := groupName[g]
+				if n == "" {
+					n = fmt.Sprintf("Group %d", g)
+				}
+				out = append(out, Mismatch{GroupID: g, Name: n, Splitwise: remoteGroup[g], Ledger: ledgerGroup[g]})
+			}
+		}
+	}
+	// No group expenses on either side: simplification can't be involved, so a friend's whole
+	// balance is compared even when Splitwise doesn't split it by group.
+	noGroups := len(ledgerGroup) == 0
+	for _, v := range remoteGroup {
+		if v != 0 {
+			noGroups = false
+		}
+	}
+	fids := map[int64]int64{}
+	for k := range ledgerOutside {
+		fids[k] = 0
+	}
+	for k := range remoteOutside {
+		fids[k] = 0
+	}
+	for k := range remote {
+		fids[k] = 0
+	}
+	for k := range ledgerBal {
+		fids[k] = 0
+	}
+	unsplit := false
+	for _, f := range sortedKeys(fids) {
+		want, have := remoteOutside[f], ledgerOutside[f]
+		switch {
+		case split[f]:
+		case noGroups:
+			want, have = remote[f], ledgerBal[f]
+		default:
+			// Splitwise didn't split this friend's balance by group, so it can't be told apart
+			// from simplified group debts: the overall check below covers it.
+			unsplit = true
+			continue
+		}
+		if want != have {
+			out = append(out, Mismatch{SplitwiseUserID: f, Name: names[f], Splitwise: want, Ledger: have})
+		}
+	}
+	if unsplit && len(out) == 0 {
+		if m, ok := overall(remote, ledgerBal); !ok {
+			out = append(out, m)
+		}
+	}
+
+	keep := []string{}
+	for _, m := range out {
+		key := fmt.Sprintf("sw-bal:%d:%d:%d:%d", c.MemberID, m.SplitwiseUserID, m.Splitwise, m.Ledger)
+		title := fmt.Sprintf("Splitwise says %s is %s, the ledger says %s", m.Name, money.Format(m.Splitwise), money.Format(m.Ledger))
+		switch {
+		case m.GroupID != 0:
+			key = fmt.Sprintf("sw-grp:%d:%d:%d:%d", c.MemberID, m.GroupID, m.Splitwise, m.Ledger)
+			title = fmt.Sprintf("In Splitwise group %s your balance is %s, the ledger says %s", m.Name,
+				money.Format(m.Splitwise), money.Format(m.Ledger))
+		case m.SplitwiseUserID == 0:
+			key = fmt.Sprintf("sw-all:%d:%d:%d", c.MemberID, m.Splitwise, m.Ledger)
+			title = fmt.Sprintf("Splitwise says your overall balance is %s, the ledger says %s",
+				money.Format(m.Splitwise), money.Format(m.Ledger))
+		}
+		keep = append(keep, key)
 		if _, err := inbox.Open(ctx, tx, inbox.Item{HouseholdID: c.HouseholdID, MemberID: &c.MemberID, Kind: "splitwise_mismatch",
-			DedupeKey: fmt.Sprintf("sw-bal:%d:%d:%d:%d", c.MemberID, id, m.Splitwise, m.Ledger),
-			Title: fmt.Sprintf("Splitwise says %s is %s, the ledger says %s", m.Name,
-				money.Format(m.Splitwise), money.Format(m.Ledger)),
-			Payload: m}); err != nil {
+			DedupeKey: key, Title: title, Payload: m}); err != nil {
+			return nil, err
+		}
+	}
+	// Differences that are gone (or only ever came from simplified debts) need nothing from anyone.
+	if _, err := tx.Exec(ctx, `UPDATE inbox_item SET status = 'resolved', resolved_at = now()
+		WHERE household_id = $1 AND member_id = $2 AND kind = 'splitwise_mismatch' AND status = 'open'
+		  AND NOT (dedupe_key = ANY($3))`, c.HouseholdID, c.MemberID, keep); err != nil {
+		return nil, err
+	}
+	if len(out) == 0 && haveGroups && !unlisted {
+		if err := followSimplified(ctx, tx, c, remote, ledgerBal, names); err != nil {
 			return nil, err
 		}
 	}
 	return out, nil
+}
+
+// overall compares the member's net across everyone.
+func overall(remote, ledgerBal map[int64]int64) (Mismatch, bool) {
+	var want, have int64
+	for _, v := range remote {
+		want += v
+	}
+	for _, v := range ledgerBal {
+		have += v
+	}
+	return Mismatch{Name: "Splitwise overall", Splitwise: want, Ledger: have}, want == have
+}
+
+// followSimplified moves the ledger's person balances to Splitwise's when the difference is only
+// debts moved between people (it sums to zero). The entry has no other side, so nothing is spent
+// or earned, and History leaves it out.
+func followSimplified(ctx context.Context, tx pgx.Tx, c Connection, remote, ledgerBal map[int64]int64, names map[int64]string) error {
+	all := map[int64]int64{}
+	for k := range remote {
+		all[k] = 0
+	}
+	for k := range ledgerBal {
+		all[k] = 0
+	}
+	var ps []ledger.Posting
+	var sum int64
+	for _, f := range sortedKeys(all) {
+		d := remote[f] - ledgerBal[f]
+		if d == 0 {
+			continue
+		}
+		acc, err := personAccount(ctx, tx, c, f, names[f])
+		if err != nil {
+			return err
+		}
+		ps = append(ps, ledger.Posting{AccountID: acc, Paise: d})
+		sum += d
+	}
+	if len(ps) < 2 || sum != 0 {
+		return nil
+	}
+	now := time.Now().In(ist)
+	day := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+	_, err := ledger.Post(ctx, tx, ledger.Entry{HouseholdID: c.HouseholdID, Date: day,
+		Narration: SimplifiedNarration, CreatedBy: "system", Postings: ps})
+	return err
+}
+
+// SimplifiedNarration names the entries that follow Splitwise's simplified debts.
+const SimplifiedNarration = "Splitwise simplified debts: balances moved between people"
+
+// inr sums the INR amounts in a balance list.
+func inr(bs []Amount) (int64, error) {
+	var t int64
+	for _, b := range bs {
+		if b.CurrencyCode != "INR" {
+			continue
+		}
+		v, err := money.ParsePaise(b.Amount)
+		if err != nil {
+			return 0, err
+		}
+		t += v
+	}
+	return t, nil
 }

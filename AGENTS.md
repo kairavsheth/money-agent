@@ -164,6 +164,7 @@ All requests are HTTPS to the Cloud Run service. Every phone request is signed w
   - A connection whose grant stops working is marked expired and the member gets one `splitwise_relink` inbox item; synced data is never removed on unlink or expiry.
   - `create_expense` and settle-ups only after confirmation.
   - Never delete anything in Splitwise unless explicitly told to.
+  - Balance check after each sync: in a group with "simplify group debts" on, Splitwise nets debts across members, so pairwise balances inside a group are never compared. The member's net per group (`get_groups` members' balance) and each friend's balance outside groups (`get_friends` `groups[group_id=0]`) are; when the gateway gives neither, only the overall net. When everything agrees, a zero-sum entry between the person accounts (`Splitwise simplified debts`, left out of History) moves them to Splitwise's figures, and stale `splitwise_mismatch` items resolve.
   - Each member's groups and friends are read every 6 hours (`splitwise_contact`) and offered on a split card as "Split with who?"; the chosen group is stored on the proposal (`split_group_id`) and helps the matcher.
 - **email (Gmail)**
   - Read mail only through `gmail.Syncer` with the read-only scope. Every new message is triaged on its headers first (sender rules, registry senders, labels, subject words; then the `email_triage` task on redacted sender and subject lines). Only money mail is fetched in full and stored; skipped mail leaves nothing behind.
