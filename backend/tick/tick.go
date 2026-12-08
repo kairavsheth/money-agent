@@ -31,6 +31,7 @@ import (
 	"github.com/kairavsheth/money-agent/backend/ingest/email"
 	"github.com/kairavsheth/money-agent/backend/ingest/gmail"
 	"github.com/kairavsheth/money-agent/backend/invest"
+	"github.com/kairavsheth/money-agent/backend/invtrack"
 	"github.com/kairavsheth/money-agent/backend/ledger"
 	"github.com/kairavsheth/money-agent/backend/oblig"
 	"github.com/kairavsheth/money-agent/backend/orders"
@@ -593,7 +594,16 @@ func (r *Runner) runOne(ctx context.Context, c *claimed) (any, error) {
 			res, err = invest.ReconcileFunds(ctx, tx, *c.hh, r.now())
 			return
 		})
-		return map[string]any{"payout_emails": po, "funds": res}, err
+		if err != nil {
+			return map[string]any{"payout_emails": po, "funds": res}, err
+		}
+		// Then SIPs, dividends and IPO money (after the fund-house matches, which take MF lines first).
+		var inv invtrack.Result
+		err = db.InTx(ctx, r.Sys, func(tx pgx.Tx) (err error) {
+			inv, err = invtrack.Run(ctx, tx, *c.hh, r.now())
+			return
+		})
+		return map[string]any{"payout_emails": po, "funds": res, "sips_dividends_ipos": inv}, err
 
 	case KindPrices:
 		client := r.HTTPClient

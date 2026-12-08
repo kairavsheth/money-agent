@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kairavsheth/money-agent/backend/ais"
 	"github.com/kairavsheth/money-agent/backend/db"
 	"github.com/kairavsheth/money-agent/backend/ledger"
 	"github.com/kairavsheth/money-agent/backend/tax"
@@ -65,7 +66,10 @@ type Pack struct {
 	TDSPaise           int64          `json:"tds_paise"`
 	STTPaise           int64          `json:"stt_paise"`
 	OpenIssues         []Issue        `json:"open_issues,omitempty"`
-	Warnings           []string       `json:"warnings,omitempty"`
+	// AIS: the tax department's figures for the year against the books, and which side the owner
+	// said is right where they differ (N3).
+	AIS      *ais.Summary `json:"ais"`
+	Warnings []string     `json:"warnings,omitempty"`
 }
 
 // FilingPack builds and stores (as a tax_run of kind itr_summary) one owner's pack for a year. q
@@ -181,7 +185,18 @@ func FilingPack(ctx context.Context, q db.Q, hh, owner int64, fy string) (*Pack,
 		p.Warnings = append(p.Warnings, fmt.Sprintf("%d open item(s) may change these figures", len(p.OpenIssues)))
 	}
 
-	inputs := map[string]any{"disposals": ds, "dividends": p.Dividends, "tds": p.TDSPaise, "stt": p.STTPaise, "issues": p.OpenIssues}
+	if p.AIS, err = ais.Load(ctx, q, hh, owner, fy); err != nil {
+		return nil, err
+	}
+	switch {
+	case !p.AIS.Imported:
+		p.Warnings = append(p.Warnings, "no AIS for "+fy+" yet: download it from the tax portal (or let it arrive by mail) so the return can be checked against it")
+	case p.AIS.Open > 0:
+		p.Complete = false
+		p.Warnings = append(p.Warnings, fmt.Sprintf("%d AIS figure(s) differ from the books and need an answer", p.AIS.Open))
+	}
+
+	inputs := map[string]any{"disposals": ds, "dividends": p.Dividends, "tds": p.TDSPaise, "stt": p.STTPaise, "issues": p.OpenIssues, "ais": p.AIS}
 	p.RunID, p.RanAt, err = tax.StoreRun(ctx, q, hh, owner, fy, "itr_summary", inputs, p,
 		map[string]any{"disposals": cg.Disposals, "steps": cg.Trace}, ruleIDs)
 	return p, err

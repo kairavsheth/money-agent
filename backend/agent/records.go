@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/kairavsheth/money-agent/backend/ais"
 	"github.com/kairavsheth/money-agent/backend/bills"
 	"github.com/kairavsheth/money-agent/backend/contexts"
 	"github.com/kairavsheth/money-agent/backend/db"
@@ -18,6 +19,7 @@ import (
 	"github.com/kairavsheth/money-agent/backend/floats"
 	"github.com/kairavsheth/money-agent/backend/found"
 	"github.com/kairavsheth/money-agent/backend/invest"
+	"github.com/kairavsheth/money-agent/backend/invtrack"
 	"github.com/kairavsheth/money-agent/backend/router"
 	"github.com/kairavsheth/money-agent/backend/sources"
 	"github.com/kairavsheth/money-agent/backend/staff"
@@ -75,6 +77,15 @@ var recordTools = []router.Tool{
 		"are not available yet).",
 		Schema: json.RawMessage(`{"type": "object", "additionalProperties": false, "properties": {
   "fy": {"type": "string", "description": "Financial year like 2026-27. Default: the current one."}}}`)},
+	{Name: "investment_income", Description: "The member's SIPs (scheme, amount, SIP date, active or stopped, last paid, " +
+		"next due, instalments failed or missed in the last year), a financial year's dividends (company, record and payment " +
+		"dates, gross, TDS, net, received / expected / missing), IPO bids of the last six months (amount blocked, shares " +
+		"allotted, amount debited, whether money is still blocked), and the year's AIS check: each figure the tax department " +
+		"has (dividends per company, interest per bank, sales of securities) against the books, which ones differ and which " +
+		"the member settled, plus AIS lines not compared (salary, rent, purchases) and AIS TDS. All found from mail, SMS, " +
+		"statements and the AIS itself.",
+		Schema: json.RawMessage(`{"type": "object", "additionalProperties": false, "properties": {
+  "fy": {"type": "string", "description": "Financial year like 2025-26 for dividends and the AIS. Default: the current one."}}}`)},
 	{Name: "card_statements", Description: "Each credit card the member can see: its latest statement (from the " +
 		"bank's statement SMS or email, or an imported statement PDF) with the total due, minimum due, due date and days " +
 		"left, what has been paid towards it and what is still due, a warning when only the minimum would leave interest " +
@@ -124,6 +135,13 @@ func (s *session) runRecord(ctx context.Context, c router.ToolCall) (out any, ok
 		}
 		if err = json.Unmarshal(c.Input, &in); err == nil {
 			out, err = s.taxStatus(ctx, in.FY)
+		}
+	case "investment_income":
+		var in struct {
+			FY string `json:"fy"`
+		}
+		if err = json.Unmarshal(c.Input, &in); err == nil {
+			out, err = s.investmentIncome(ctx, in.FY)
 		}
 	case "card_statements":
 		out, err = s.cardStatements(ctx)
@@ -848,4 +866,37 @@ func (s *session) staff(ctx context.Context) (any, error) {
 		return nil
 	})
 	return map[string]any{"staff": list}, err
+}
+
+// investmentIncome: SIPs, dividends, IPOs and the AIS check (N3), read under the member's role.
+func (s *session) investmentIncome(ctx context.Context, fy string) (any, error) {
+	if fy == "" {
+		fy = tax.FYLabel(s.today())
+	}
+	from, to, err := tax.ParseFY(fy)
+	if err != nil {
+		return nil, fmt.Errorf("fy must look like 2025-26")
+	}
+	var o *invtrack.Overview
+	var a *ais.Summary
+	err = s.asMember(ctx, func(tx pgx.Tx) (err error) {
+		if o, err = invtrack.Load(ctx, tx, s.hh, s.member, from, to, s.today()); err != nil {
+			return err
+		}
+		a, err = ais.Load(ctx, tx, s.hh, s.member, fy)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	raw, err := json.Marshal(map[string]any{"fy": fy, "sips": o.SIPs, "sip_monthly_paise": o.SIPMonthlyPaise, "dividends": o.Dividends,
+		"dividend_gross_received_paise": o.DividendGrossPaise, "dividend_tds_paise": o.DividendTDSPaise, "ipos": o.IPOs, "ais": a})
+	if err != nil {
+		return nil, err
+	}
+	var v any
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return nil, err
+	}
+	return rupeeize(v, 0), nil
 }
