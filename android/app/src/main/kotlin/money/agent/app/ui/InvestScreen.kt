@@ -54,6 +54,7 @@ fun InvestScreen(vm: MainViewModel) {
     val o by vm.invest.collectAsStateWithLifecycle()
     val rules by vm.taxRules.collectAsStateWithLifecycle()
     val busy by vm.busy.collectAsStateWithLifecycle()
+    val income by vm.income.collectAsStateWithLifecycle()
     val context = LocalContext.current
     LaunchedEffect(Unit) { vm.refreshInvest() }
     val ov = o
@@ -99,6 +100,7 @@ fun InvestScreen(vm: MainViewModel) {
         } else if (!ov.rules.canApprove && ov.rules.approved == 0) {
             item { Text("Tax figures wait for the household admin to approve the tax rules.", color = HomeColors.Muted, style = MaterialTheme.typography.bodySmall) }
         }
+        income?.let { inc -> incomeItems(inc, busy, vm) }
         item { Header("Holdings", if (ov.holdings.isEmpty()) "None yet. Contract notes and CAS statements from email add them." else null) }
         items(ov.holdings, key = { "h${it.instrumentId}:${it.pool}" }) { HoldingRow(it) }
         if (ov.brokerCash.isNotEmpty()) {
@@ -112,6 +114,101 @@ fun InvestScreen(vm: MainViewModel) {
         }
         item { Text(" ") }
     }
+}
+
+/** SIPs, the year's dividends, IPO money and the AIS check (all found from mail, SMS and statements). */
+private fun androidx.compose.foundation.lazy.LazyListScope.incomeItems(inc: money.agent.core.api.InvestIncome, busy: Boolean, vm: MainViewModel) {
+    val a = inc.ais
+    if (a.imported) {
+        item {
+            Header("AIS for FY ${a.fy}", if (a.open > 0) "${a.open} figure${if (a.open == 1) "" else "s"} differ from your books. Say which is right; the filing pack follows it."
+                else "Every figure checked matches your books, or you've said which side is right.")
+        }
+        items(a.checks, key = { "ais${it.id}" }) { c ->
+            Tile {
+                Text(listOfNotNull(c.what.replaceFirstChar { it.uppercase() }, c.source).joinToString(" · "), fontWeight = FontWeight.SemiBold)
+                Text("AIS ${rupees(c.aisPaise)} · your books ${rupees(c.oursPaise)}",
+                    color = if (c.status == "mismatch") Warn else HomeColors.Muted, style = MaterialTheme.typography.bodySmall)
+                when (c.status) {
+                    "mismatch" -> Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = { vm.answerAis(c.id, "ais") }, enabled = !busy) { Text("AIS is right") }
+                        OutlinedButton(onClick = { vm.answerAis(c.id, "ours") }, enabled = !busy) { Text("My books are right") }
+                    }
+                    "ais_right" -> Text("You said the AIS is right", style = MaterialTheme.typography.bodySmall, color = HomeColors.Muted)
+                    "ours_right" -> Text("You said your books are right: give feedback on the AIS on the tax portal",
+                        style = MaterialTheme.typography.bodySmall, color = HomeColors.Muted)
+                }
+            }
+        }
+    }
+    val active = inc.sips.filter { it.status == "active" }
+    if (inc.sips.isNotEmpty()) {
+        item { Header("SIPs", if (active.isNotEmpty()) "${rupees(inc.sipMonthlyPaise)} a month across ${active.size}" else null) }
+        items(inc.sips, key = { "sip${it.id}" }) { s ->
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(s.scheme, style = MaterialTheme.typography.bodyMedium)
+                    val bits = listOfNotNull(
+                        s.dayOfMonth?.let { "on the ${ordinal(it)}" },
+                        if (s.status == "stopped") "stopped" else null,
+                        s.lastPaidOn?.let { "last paid ${day(it)}" },
+                        if (s.missed > 0) "${s.missed} missed this year" else null,
+                    )
+                    Text(bits.joinToString(" · "), style = MaterialTheme.typography.bodySmall,
+                        color = if (s.missed > 0) Warn else HomeColors.Muted)
+                }
+                s.amountPaise?.let { Text(rupees(it), fontWeight = FontWeight.SemiBold) }
+                if (s.status == "active") TextButton(onClick = { vm.stopSip(s.id) }, enabled = !busy) { Text("Stopped") }
+            }
+        }
+    }
+    if (inc.dividends.isNotEmpty()) {
+        item { Header("Dividends in FY ${inc.fy}", "${rupees(inc.dividendGrossPaise)} received" +
+            if (inc.dividendTdsPaise > 0) ", ${rupees(inc.dividendTdsPaise)} TDS" else "") }
+        items(inc.dividends, key = { "div${it.id}" }) { d ->
+            Row(Modifier.fillMaxWidth()) {
+                Column(Modifier.weight(1f)) {
+                    Text(d.company, style = MaterialTheme.typography.bodyMedium)
+                    Text(listOfNotNull(when (d.status) {
+                        "received" -> "received"
+                        "expected" -> "expected"
+                        "missing" -> "hasn't arrived"
+                        "asked" -> "waiting for your answer"
+                        else -> "not yours"
+                    }, d.payDate?.let { day(it) }).joinToString(" · "), style = MaterialTheme.typography.bodySmall,
+                        color = if (d.status == "missing") Warn else HomeColors.Muted)
+                }
+                (d.netPaise ?: d.grossPaise)?.let { Text(rupees(it), fontWeight = FontWeight.SemiBold) }
+            }
+        }
+    }
+    if (inc.ipos.isNotEmpty()) {
+        item { Header("IPOs", null) }
+        items(inc.ipos, key = { "ipo${it.id}" }) { i ->
+            Row(Modifier.fillMaxWidth()) {
+                Column(Modifier.weight(1f)) {
+                    Text(i.company, style = MaterialTheme.typography.bodyMedium)
+                    Text(when (i.status) {
+                        "allotted" -> "allotted${i.shares?.let { " $it shares" } ?: ""}"
+                        "not_allotted" -> "not allotted"
+                        "released" -> "money released"
+                        "withdrawn" -> "withdrawn"
+                        else -> "applied ${day(i.appliedOn)}"
+                    } + if (i.stillBlocked) " · money still blocked" else "", style = MaterialTheme.typography.bodySmall,
+                        color = if (i.stillBlocked && i.status != "applied") Warn else HomeColors.Muted)
+                }
+                (i.debitedPaise ?: i.blockedPaise)?.let { Text(rupees(it), fontWeight = FontWeight.SemiBold) }
+            }
+        }
+    }
+}
+
+private fun ordinal(n: Int) = "$n" + when {
+    n in 11..13 -> "th"
+    n % 10 == 1 -> "st"
+    n % 10 == 2 -> "nd"
+    n % 10 == 3 -> "rd"
+    else -> "th"
 }
 
 @Composable

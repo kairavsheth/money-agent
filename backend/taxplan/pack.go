@@ -68,8 +68,8 @@ type Pack struct {
 	OpenIssues         []Issue        `json:"open_issues,omitempty"`
 	// AIS: the tax department's figures for the year against the books, and which side the owner
 	// said is right where they differ (N3).
-	AIS *ais.Summary `json:"ais"`
-	Warnings           []string       `json:"warnings,omitempty"`
+	AIS      *ais.Summary `json:"ais"`
+	Warnings []string     `json:"warnings,omitempty"`
 }
 
 // FilingPack builds and stores (as a tax_run of kind itr_summary) one owner's pack for a year. q

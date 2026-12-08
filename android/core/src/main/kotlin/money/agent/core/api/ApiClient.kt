@@ -168,6 +168,17 @@ class ApiClient(
     fun investOverview(fy: String? = null): InvestOverview =
         call("GET", "/invest/overview" + (fy?.let { "?fy=$it" } ?: ""), null, null, InvestOverview.serializer())
 
+    /** SIPs, dividends, IPO bids and the AIS check for a financial year. */
+    fun investIncome(fy: String? = null): InvestIncome =
+        call("GET", "/invest/income" + (fy?.let { "?fy=$it" } ?: ""), null, null, InvestIncome.serializer())
+
+    /** Which side of an AIS difference is right: "ais" or "ours". */
+    fun answerAis(id: Long, right: String): String =
+        send("POST", "/tax/ais/checks/$id", ApiJson.encodeToJsonElement(AisAnswer.serializer(), AisAnswer(right)))
+
+    /** "SIP stopped": no more instalments are expected. */
+    fun stopSip(id: Long): String = send("POST", "/invest/sips/$id/stop", null)
+
     /** "These facts are right" on an instrument whose tax facts were guessed. */
     fun confirmInstrument(isin: String): String = send("POST", "/invest/instruments/$isin/confirm", null)
 

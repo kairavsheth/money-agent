@@ -781,3 +781,28 @@ Migrations 093 (`staff`, `staff_event`, dictation intent `staff`) and 094 (inbox
 
 Not yet: notices inside PDF attachments (only the email text is read); a bill's cadence is assumed monthly
 until changed.
+
+## N3: SIPs, dividends, IPO money and the AIS (built, synthetic data only)
+
+Migration 180 (`sip`, `sip_instalment`, `dividend`, `ipo_application`, `ipo_settlement`, `ais_import`, `ais_line`,
+`ais_check`; inbox kinds `sip_missed`, `dividend_check`, `dividend_missing`, `ipo_blocked`, `ais_mismatch`); 181–189 free.
+Packages `backend/invtrack` (run by the daily settlements job after `ReconcileFunds`) and `backend/ais`.
+
+- **Read in code, never a model**: fund-house / registrar / broker / bank SMS and mail for SIP confirmations,
+  failures, registrations, cancellations and upcoming debits; dividend payment advices (gross, TDS, net) and
+  announcements (per share, record date, payment date); IPO bids and blocks, allotments, non-allotments, releases and
+  debits. Marketing ("start a SIP", "upcoming IPO") is skipped. SIP dates are no longer deadline cards (H1).
+- **SIPs** also come from SIP purchases in a CAS and from the same debit to a fund platform a month apart.
+  Instalments link to the bank debit. A missed one is only called missed while the member's bank lines keep arriving.
+- **Dividends**: booked only when two sources agree (notice and credit, same net within 10 days) or the bank
+  narration says dividend and names the company; a declared dividend's gross is per share x shares held before the
+  record date (from trades), and a credit up to 15% under it counts (TDS). Mutual-fund dividends stay with the CAS.
+- **IPOs**: the debit for allotted shares moves to `Assets:Investments:<owner>:IPO` and counts as an investment
+  settlement. The shares themselves still arrive through contract notes / the depository CAS.
+- **AIS**: dividends per company (SFT-015 / TDS-194 deduplicated), interest per bank (savings vs deposit by
+  narration), and the year's securities sales against disposals; differences above ₹10 or 1% are cards.
+  Salary, rent and purchases are listed, not compared. The AIS layout is written from the published description
+  and synthetic samples; it has not been checked on a real AIS PDF.
+- App 0.17.0: Investments page shows the AIS check (with the two answers), SIPs, the year's dividends and IPOs.
+- Not yet: IPO shares as a trade (cost and date for capital gains) before the depository statement shows them;
+  bonus/split corporate actions from registrar mail; TIS (the summary view) and 26AS.
