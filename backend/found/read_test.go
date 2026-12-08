@@ -51,7 +51,7 @@ func TestRead(t *testing.T) {
 			what: "deadline", kind: "fee", key: "fee:dpsschool", due: "2027-01-10", recur: "none", paise: 4500000},
 		{name: "sip upcoming", from: "JM-CAMSMF",
 			text: "Your SIP of Rs 5,000 in Folio XX7781 will be debited on 07-12-2026.",
-			what: "deadline", kind: "sip", key: "sip:camsmf", ref: "7781", due: "2026-12-07", recur: "monthly", paise: 500000},
+			none: true}, // followed by invtrack
 		{name: "puc", from: "VK-PARIVH",
 			text: "PUC certificate for vehicle MH01XX1234 is valid till 14/12/2026. Renew before expiry.",
 			what: "deadline", kind: "puc", key: "puc:parivh", due: "2026-12-14", recur: "none"},

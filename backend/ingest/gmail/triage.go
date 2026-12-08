@@ -93,7 +93,7 @@ var skipLabels = []string{"SPAM", "TRASH", "DRAFT", "SENT", "CHAT", "CATEGORY_SO
 var alertWords = regexp.MustCompile(`(?i)\b(debited|credited|debit|credit alert|transaction|txn|spent|withdrawn|withdrawal|upi|neft|imps|rtgs|a/c|card ending|account ending|e-?mandate|auto-?debit|autopay|standing instruction)\b`)
 
 // moneyWords: other mail about money: what was bought, booked, billed, paid, refunded, invested or taxed.
-var moneyWords = regexp.MustCompile(`(?i)(statement|invoice|receipt|\border\b|ordered|booking|booked|e-?ticket|\bpnr\b|itinerary|reservation|\bbill\b|billing|payment|\bpaid\b|refund|cancell?ation|subscription|renewal|renewed|free trial|trial (?:ends|ending|expires)|price (?:change|increase)|autopay|mandate|premium|policy|contract note|\bcas\b|dividend|redemption|allotment|\bsip\b|mutual fund|\bitr\b|26as|\bais\b|tax|\bemi\b|loan|due date|amount due|outstanding|cashback|reimburs|purchase|fare|recharge|wallet|settlement|payout|funds? (added|withdraw)|trade confirmation|shipped|dispatched|delivered|warranty|return (?:request|window|pickup)|\breturned\b)`)
+var moneyWords = regexp.MustCompile(`(?i)(statement|invoice|receipt|\border\b|ordered|booking|booked|e-?ticket|\bpnr\b|itinerary|reservation|\bbill\b|billing|payment|\bpaid\b|refund|cancell?ation|subscription|renewal|renewed|free trial|trial (?:ends|ending|expires)|price (?:change|increase)|autopay|mandate|premium|policy|contract note|\bcas\b|dividend|redemption|allotment|allotted|\bipo\b|\basba\b|\bsip\b|mutual fund|\bitr\b|26as|\bais\b|tax|\bemi\b|loan|due date|amount due|outstanding|cashback|reimburs|purchase|fare|recharge|wallet|settlement|payout|funds? (added|withdraw)|trade confirmation|shipped|dispatched|delivered|warranty|return (?:request|window|pickup)|\breturned\b)`)
 
 // financeDomains: senders whose mail is money mail unless it is plainly marketing (then the model
 // decides). Banks, card issuers, brokers, registrars, depositories, payment apps.
@@ -105,7 +105,8 @@ var financeDomains = []string{
 	"zerodha.com", "zerodha.net", "groww.in", "upstox.com", "angelone.in", "icicidirect.com", "hdfcsec.com",
 	"kotaksecurities.com", "camsonline.com", "kfintech.com", "cdslindia.com", "cdslstatement.com", "nsdl.co.in",
 	"nsdl.com", "nse.co.in", "nseindia.com", "bseindia.com", "mfcentral.com", "paytm.com", "phonepe.com",
-	"razorpay.com", "cred.club", "amazonpay.in", "incometax.gov.in", "epfindia.gov.in", "npscra.nsdl.co.in",
+	"razorpay.com", "cred.club", "amazonpay.in", "incometax.gov.in", "tdscpc.gov.in", "linkintime.co.in", "mufg.com", "bigshareonline.com",
+	"purvashare.com", "skylinerta.com", "epfindia.gov.in", "npscra.nsdl.co.in",
 }
 
 // freeMail: personal senders. Without money words in the subject their mail is skipped unread.

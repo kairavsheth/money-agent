@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/kairavsheth/money-agent/backend/ais"
 	"github.com/kairavsheth/money-agent/backend/db"
 	"github.com/kairavsheth/money-agent/backend/ingest/statement"
 	"github.com/kairavsheth/money-agent/backend/invest"
@@ -31,6 +32,8 @@ var (
 	contractNoteWords = regexp.MustCompile(`(?i)contract[\s_-]*note`)
 	casWords          = regexp.MustCompile(`(?i)\bcas\b|\becas\b|consolidated[\s_-]+account[\s_-]+statement`)
 	// casSenders are the depositories' and registrars' mail domains.
+	aisWords   = regexp.MustCompile(`(?i)annual[\s_-]*information[\s_-]*statement|\bais\b|(?:^|[\s_-])AIS[\s_.-]`)
+	aisSenders = []string{"incometax.gov.in", "insight.gov.in"}
 	casSenders = []string{"nsdl.co.in", "nsdl.com", "cdslindia.com", "cdslstatement.com", "camsonline.com", "kfintech.com",
 		"karvy.com", "mfcentral.com"}
 )
@@ -39,6 +42,14 @@ var (
 // broker's funds or ledger statement) or "".
 func investKind(a attachment, data []byte) string {
 	words := a.fileName + " " + a.subject
+	if aisWords.MatchString(words) {
+		return "ais"
+	}
+	for _, d := range aisSenders {
+		if from := strings.ToLower(a.headerFrom); (strings.HasSuffix(from, "@"+d) || strings.HasSuffix(from, "."+d)) && statement.IsPDF(data) {
+			return "ais"
+		}
+	}
 	if contractNoteWords.MatchString(words) || bytes.Contains(data[:min(len(data), 512)], []byte("<contract_note")) {
 		return "contract_note"
 	}
@@ -247,6 +258,10 @@ func (in *Intake) processInvest(ctx context.Context, a attachment, data []byte, 
 
 	if kind == "funds" {
 		return in.importFunds(ctx, a, data, passwords, hint)
+	}
+
+	if kind == "ais" {
+		return in.importAIS(ctx, a, data, passwords, hint)
 	}
 
 	// A registrar's other mail (a purchase confirmation, a newsletter) comes from the same senders:
@@ -613,4 +628,55 @@ func (in *Intake) importFunds(ctx context.Context, a attachment, data []byte, pa
 		detail["already_imported"] = true
 	}
 	return in.imported(ctx, a, detail, &reg)
+}
+
+// importAIS reads the tax department's Annual Information Statement (PAN in lower case and the date
+// of birth open it) for the member whose PAN it carries, else the recipient, and checks it against
+// the books.
+func (in *Intake) importAIS(ctx context.Context, a attachment, data []byte, passwords []string, hint string) error {
+	text := data
+	if statement.IsPDF(data) {
+		var err error
+		if text, _, err = in.Tools.PDFText(ctx, data, passwords); errors.Is(err, statement.ErrLocked) {
+			return in.fail(ctx, a, "locked", in.lockedReason(), hint)
+		} else if err != nil {
+			return in.fail(ctx, a, "unreadable", "couldn't read the AIS: "+err.Error(), "")
+		}
+	}
+	st, err := ais.Parse(text)
+	if errors.Is(err, ais.ErrNotAIS) {
+		return in.setStatus(ctx, a, "ignored", map[string]any{"reason": "not an AIS"}, nil, nil)
+	}
+	if err != nil {
+		return in.fail(ctx, a, "unreadable", "couldn't read the AIS: "+err.Error(), "")
+	}
+	owner := a.member
+	if st.PAN != "" {
+		owners, err := in.panOwners(ctx, a.household)
+		if err != nil {
+			return err
+		}
+		for pan, m := range owners {
+			if panMatches(st.PAN, pan) {
+				owner = m
+			}
+		}
+	}
+	raw := a.rawEvent
+	var res *ais.ImportResult
+	err = db.InTx(ctx, in.Sys, func(tx pgx.Tx) (err error) {
+		res, err = ais.Import(ctx, tx, a.household, owner, data, &raw, st, in.now())
+		return
+	})
+	if err != nil {
+		return err
+	}
+	detail := map[string]any{"document": "ais", "fy": res.FY, "lines": res.Lines, "checks": res.Checks}
+	if res.AlreadyDone {
+		detail["already_imported"] = true
+	}
+	if len(st.Warnings) > 0 {
+		detail["warnings"] = st.Warnings
+	}
+	return in.imported(ctx, a, detail, nil)
 }
