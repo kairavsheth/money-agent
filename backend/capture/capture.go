@@ -359,6 +359,12 @@ func Propose(ctx context.Context, q db.Q, c Caller, src Source, p Parsed, confid
 
 	// The same payment seen before (SMS and notification, or another phone)?
 	ref := usableRef(p.Reference)
+	// A joint account's alert reaches every holder's phone at once, and phones sync in parallel:
+	// one report at a time per amount, so the second finds the first instead of racing past it.
+	if _, err := q.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`,
+		fmt.Sprintf("capture:%d:%d:%s", c.HouseholdID, p.AmountPaise, p.Direction)); err != nil {
+		return res, err
+	}
 	var dup *int64
 	// Without a reference on both sides, a near match is the same payment only when it was seen
 	// another way (SMS against notification, or another phone): two ₹150 coffees on one card within
@@ -377,7 +383,10 @@ func Propose(ctx context.Context, q db.Q, c Caller, src Source, p Parsed, confid
 	}
 	if dup != nil {
 		res.Status, res.ProposalID = "duplicate", dup
-		return res, noteSource(ctx, q, c.HouseholdID, evID, *dup)
+		if err := noteSource(ctx, q, c.HouseholdID, evID, *dup); err != nil {
+			return res, err
+		}
+		return res, suggestJoint(ctx, q, c.HouseholdID, regID, c.MemberID)
 	}
 
 	key := dedupeKey(ref, regID, p, occurred)
@@ -421,14 +430,19 @@ func Propose(ctx context.Context, q db.Q, c Caller, src Source, p Parsed, confid
 		res.Status = "duplicate"
 		q.QueryRow(ctx, `SELECT id FROM txn_proposal WHERE household_id = $1 AND dedupe_key = $2`, c.HouseholdID, key).Scan(&res.ProposalID)
 		if res.ProposalID != nil {
-			return res, noteSource(ctx, q, c.HouseholdID, evID, *res.ProposalID)
+			if err := noteSource(ctx, q, c.HouseholdID, evID, *res.ProposalID); err != nil {
+				return res, err
+			}
 		}
-		return res, nil
+		return res, suggestJoint(ctx, q, c.HouseholdID, regID, c.MemberID)
 	}
 	if err != nil {
 		return res, err
 	}
 	res.Status, res.ProposalID, res.Suggested = "new", &pid, suggestedName
+	if err := suggestJoint(ctx, q, c.HouseholdID, regID, c.MemberID); err != nil {
+		return res, err
+	}
 
 	// A statement may already have posted it (to Uncategorized): attach, so the answer reclassifies.
 	if accID != nil {
@@ -504,9 +518,17 @@ func Propose(ctx context.Context, q db.Q, c Caller, src Source, p Parsed, confid
 	info := map[string]any{"amount_paise": p.AmountPaise, "direction": p.Direction,
 		"counterparty": counterparty(p), "suggested": suggestedName, "auto_posted": res.AutoPosted}
 	// Routing (spec, Who gets nudged): the details question goes to whoever spent; when that isn't
-	// known, the account's manager is asked "Who made this?" first.
+	// known, the account's manager is asked "Who made this?" first. Anything else on an account
+	// (a credit) goes to its manager (the primary holder unless someone else manages it), not to
+	// whichever holder's phone reported it first.
 	targets := []int64{c.MemberID}
 	switch {
+	case facts == nil && regID != nil:
+		acct, err := attrib.LoadAccount(ctx, q, *regID)
+		if err != nil {
+			return res, err
+		}
+		targets = acct.Managers
 	case facts == nil:
 	case facts.SpentBy != nil:
 		targets = []int64{*facts.SpentBy}

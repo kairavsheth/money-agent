@@ -21,7 +21,12 @@ data class RegistryAccount(
     val verified: Boolean = true,
     val label: String = "",
 ) {
+    /** Who else is on it: on a joint account, the other holders. */
     val users: List<Long> get() = access.filter { it.role == "user" }.map { it.memberId }
+    /** Who manages it (gets its questions); empty: the primary holder does. */
+    val managers: List<Long> get() = access.filter { it.role == "manager" }.map { it.memberId }
+    /** The member who gets its questions. */
+    val managerId: Long get() = managers.firstOrNull() ?: ownerId
 }
 
 @Serializable
@@ -48,6 +53,8 @@ data class AccountPatch(
     val last4: String? = null,
     @SerialName("legal_owner_member_id") val ownerId: Long? = null,
     val users: List<Long>? = null,
+    /** Who manages it; empty: the primary holder. */
+    val managers: List<Long>? = null,
     val verified: Boolean? = null,
 )
 

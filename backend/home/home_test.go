@@ -1,6 +1,7 @@
 package home
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -117,5 +118,34 @@ func TestAccountCard(t *testing.T) {
 	if c.Title != "Is the HDFC account ··1492 yours?" || c.Actions[0].Method != "PATCH" || c.Actions[0].Path != "/accounts/12" ||
 		c.Actions[1].Label != "Dad’s" || c.Actions[2].Type != EditAccount || c.Actions[2].AccountID != 12 || c.Actions[3].Method != "DELETE" || c.Reply == nil || c.Reply.Path != "/accounts/12/reply" {
 		t.Fatalf("account card: %+v", c)
+	}
+}
+
+func TestJointAccountCard(t *testing.T) {
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	env := Env{Members: []Member{{ID: 5, Name: "Kairav"}, {ID: 6, Name: "Dad"}}, Me: 5}
+	items := []InboxItem{{ID: 4, Kind: "registry_prompt", Title: "Dad's phone or mail also gets alerts", CreatedAt: now,
+		Payload: []byte(`{"registry_id":12,"joint":true,"holder_member_id":5,"other_member_id":6,"other_name":"Dad","last4":"1492","kind":"bank","institution":"HDFC"}`)}}
+	c := CardsFor(nil, items, env)[0]
+	if c.Title != "Is HDFC account ··1492 held jointly with Dad?" || len(c.Actions) != 6 || c.Reply == nil {
+		t.Fatalf("joint card: %+v", c)
+	}
+	want := []string{"Mine, I manage it", "Mine, Dad manages it", "Dad’s, Dad manages it", "Dad’s, I manage it", "Edit holders", "Not joint"}
+	for i, w := range want {
+		if c.Actions[i].Label != w {
+			t.Fatalf("action %d: %q, want %q", i, c.Actions[i].Label, w)
+		}
+	}
+	b, _ := json.Marshal(c.Actions[1].Body)
+	if string(b) != `{"add_users":[6],"managers":[6],"verified":true}` {
+		t.Fatalf("mine, dad manages: %s", b)
+	}
+	b, _ = json.Marshal(c.Actions[3].Body)
+	if string(b) != `{"add_users":[5],"legal_owner_member_id":6,"managers":[5],"verified":true}` {
+		t.Fatalf("dad's, I manage: %s", b)
+	}
+	b, _ = json.Marshal(c.Actions[0].Body)
+	if string(b) != `{"add_users":[6],"managers":[],"verified":true}` {
+		t.Fatalf("mine, I manage: %s", b)
 	}
 }

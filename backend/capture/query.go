@@ -46,9 +46,12 @@ type Proposal struct {
 	// AskedBy / AskText: on a payment another member shared with this one ("Ask Dad"), who asked and
 	// what they said; Why is what brought it here otherwise ("order": the order email reached this
 	// member's mailbox, "repeat": the same alert reached their phone).
-	AskedBy *int64  `json:"asked_by_member_id"`
-	AskText *string `json:"ask_text"`
-	Why     *string `json:"share_why"`
+	// HolderID: the account's primary holder, under whose name it is booked (a joint account's alert
+	// may have reached another holder's phone first).
+	HolderID *int64  `json:"holder_member_id"`
+	AskedBy  *int64  `json:"asked_by_member_id"`
+	AskText  *string `json:"ask_text"`
+	Why      *string `json:"share_why"`
 }
 
 const proposalCols = `p.id, COALESCE(p.occurred_at, p.occurred_on::timestamptz), p.amount_paise, p.direction,
@@ -56,7 +59,7 @@ const proposalCols = `p.id, COALESCE(p.occurred_at, p.occurred_on::timestamptz),
 		n.id, n.kind, p.spent_by_member_id, p.spent_for,
 		p.spent_for_member_id, cat.name, p.note, p.context_id, r.kind, r.institution, COALESCE(r.last4, p.account_last4),
 		r.nickname, e.source, e.sender, p.entry_id, COALESCE(p.split_with, '{}'),
-		p.split_group_id, p.split_group_name, p.member_id,
+		p.split_group_id, p.split_group_name, p.member_id, r.legal_owner_member_id,
 		(n.payload->>'asked_by')::bigint, n.payload->>'text', n.payload->>'why'`
 
 const proposalFrom = `FROM txn_proposal p
@@ -70,10 +73,15 @@ const proposalFrom = `FROM txn_proposal p
 // asked: the member was asked something about it (a share with nothing asked only lets them see it).
 const asked = `(n.id IS NOT NULL AND n.status <> 'shared')`
 
+// delegated: the payment's question went to another member (the account's manager, or whoever
+// spent), so the member whose phone reported it doesn't get a card for it as well.
+const delegated = `EXISTS (SELECT 1 FROM nudge o WHERE o.proposal_id = p.id AND o.member_id <> $2
+		AND o.kind IN ('details','who_made') AND o.status IN ('pending','digested'))`
+
 // ListProposals returns the proposals the member reported or was asked about, in one status, newest first.
 func ListProposals(ctx context.Context, q db.Q, c Caller, status string, limit int) ([]Proposal, error) {
 	rows, err := q.Query(ctx, `SELECT `+proposalCols+` `+proposalFrom+`
-		WHERE p.household_id = $1 AND p.status = $3 AND (p.member_id = $2 OR `+asked+`)
+		WHERE p.household_id = $1 AND p.status = $3 AND ((p.member_id = $2 AND NOT `+delegated+`) OR `+asked+`)
 		  AND (p.status <> 'pending' OR r.archived_at IS NULL)
 		ORDER BY p.id DESC LIMIT $4`, c.HouseholdID, c.MemberID, status, limit)
 	if err != nil {
@@ -103,10 +111,15 @@ func ListShared(ctx context.Context, q db.Q, c Caller, limit int) ([]Proposal, e
 	return out, err
 }
 
+// onAccount: the member holds, manages or uses the account it was paid from (spec invariant 11:
+// accounts they own, manage or use), as its filed entry would show them.
+const onAccount = `(r.legal_owner_member_id = $2 OR r.visibility = 'household'
+		OR EXISTS (SELECT 1 FROM account_access x WHERE x.registry_id = r.id AND x.member_id = $2))`
+
 // GetProposal reads one proposal the member reported or was asked about (ErrNotFound otherwise).
 func GetProposal(ctx context.Context, q db.Q, c Caller, id int64) (Proposal, error) {
 	rows, err := q.Query(ctx, `SELECT `+proposalCols+` `+proposalFrom+`
-		WHERE p.household_id = $1 AND p.id = $3 AND (p.member_id = $2 OR n.id IS NOT NULL)`, c.HouseholdID, c.MemberID, id)
+		WHERE p.household_id = $1 AND p.id = $3 AND (p.member_id = $2 OR n.id IS NOT NULL OR `+onAccount+`)`, c.HouseholdID, c.MemberID, id)
 	if err != nil {
 		return Proposal{}, err
 	}

@@ -212,6 +212,30 @@ func TestCardActions(t *testing.T) {
 	if st, out := kairav.json("PATCH", regPath, map[string]any{"users": []int64{dadID}}); st != 200 || len(out["access"].([]any)) != 1 {
 		t.Fatalf("users: %d %v", st, out)
 	}
+	// A joint account in words: Kairav holds it, Dad manages it.
+	if st, out := kairav.json("POST", regPath+"/reply", map[string]any{"text": "Mine, Dad manages it"}); st != 200 ||
+		out["done"] != "Marked as yours, Dad manages it" {
+		t.Fatalf("manager reply: %d %v", st, out)
+	}
+	if _, out := kairav.json("GET", "/accounts", nil); func() bool {
+		for _, a := range out["accounts"].([]any) {
+			m := a.(map[string]any)
+			if fmt.Sprint(m["ledger_account"]) != "Assets:Bank:HDFC-4250" {
+				continue
+			}
+			for _, x := range m["access"].([]any) {
+				if x := x.(map[string]any); x["role"] == "manager" && int64(x["member_id"].(float64)) == dadID {
+					return true
+				}
+			}
+		}
+		return false
+	}() == false {
+		t.Fatal("dad is not the manager")
+	}
+	if st, out := kairav.json("PATCH", regPath, map[string]any{"managers": []int64{}}); st != 200 || len(out["access"].([]any)) != 1 {
+		t.Fatalf("clear managers: %d %v", st, out)
+	}
 	if st, _ := kairav.json("PATCH", regPath, map[string]any{"last4": "12a4"}); st != 400 {
 		t.Fatalf("bad digits: %d", st)
 	}

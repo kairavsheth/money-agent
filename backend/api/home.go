@@ -538,6 +538,13 @@ var (
 
 var possessive = regexp.MustCompile(`(?i)^(?:it'?s |its |this is |that'?s )?(?:my )?([a-z]+)(?:'s|s)\b`)
 
+// Joint accounts in words: "mine, Dad manages it", "managed by Mom", "joint with Dad".
+var (
+	managesRe = regexp.MustCompile(`\b(?:([a-z]+) manages?\b|managed by ([a-z]+)|([a-z]+) (?:handles|looks after|runs) it)`)
+	jointRe   = regexp.MustCompile(`\bjoint(?:ly)?(?: held)? with ([a-z]+)`)
+	mineRe    = regexp.MustCompile(`^(?:it'?s |its |this is |that'?s )?(?:mine|my own|my account|my card)\b`)
+)
+
 // replyToAccount: the member said something about an account card in their own words: whose it
 // is ("Dad's"), that it isn't theirs ("not ours"), or a name for it ("salary account").
 func (s *Server) replyToAccount(ctx context.Context, tx pgx.Tx, c capture.Caller, r *http.Request) (int, any, error) {
@@ -589,7 +596,81 @@ func (s *Server) replyToAccount(ctx context.Context, tx pgx.Tx, c capture.Caller
 			}
 		}
 	}
-	if patch.LegalOwnerMemberID == nil {
+	// "I", "me" and "mine" are the member replying; a name is a household member.
+	resolve := func(word string) (int64, string, error) {
+		if word == "i" || word == "me" || word == "myself" {
+			return c.MemberID, "you", nil
+		}
+		who, err := dictation.ResolveMember(ctx, tx, c.HouseholdID, word)
+		if err != nil || who == nil {
+			return 0, "", err
+		}
+		for _, x := range members {
+			if x.ID == *who {
+				return x.ID, x.Name, nil
+			}
+		}
+		return 0, "", nil
+	}
+	said := patch.LegalOwnerMemberID != nil
+	if mineRe.MatchString(low) {
+		said, done = true, "Marked as yours"
+	}
+	if m := managesRe.FindStringSubmatch(low); m != nil {
+		word := m[1] + m[2] + m[3]
+		who, name, err := resolve(word)
+		if err != nil {
+			return 0, nil, err
+		}
+		if who != 0 {
+			owner := c.MemberID
+			if patch.LegalOwnerMemberID != nil {
+				owner = *patch.LegalOwnerMemberID
+			} else if !mineRe.MatchString(low) {
+				a, err := household.GetAccount(ctx, tx, id)
+				if err != nil {
+					return 0, nil, err
+				}
+				owner = a.LegalOwnerMemberID
+			}
+			mgr := []int64{}
+			if who != owner {
+				mgr = []int64{who}
+			}
+			patch.Managers = &mgr
+			// Whoever manages a joint account is on it.
+			if who != owner {
+				patch.AddUsers = append(patch.AddUsers, who)
+			}
+			if owner != c.MemberID && patch.LegalOwnerMemberID != nil {
+				patch.AddUsers = append(patch.AddUsers, c.MemberID)
+			}
+			phrase := name + " manages it"
+			if who == c.MemberID {
+				phrase = "you manage it"
+			}
+			if done == "Saved" {
+				done = strings.ToUpper(phrase[:1]) + phrase[1:]
+			} else {
+				done += ", " + phrase
+			}
+			said = true
+		}
+	}
+	if m := jointRe.FindStringSubmatch(low); m != nil {
+		who, name, err := resolve(m[1])
+		if err != nil {
+			return 0, nil, err
+		}
+		if who != 0 && who != c.MemberID {
+			patch.AddUsers = append(patch.AddUsers, who)
+			said = true
+			if done == "Saved" {
+				done = "Joint with " + name
+			}
+		}
+	}
+	if !said {
 		patch.Nickname = &text
 		done = "Named it “" + text + "”"
 	}
