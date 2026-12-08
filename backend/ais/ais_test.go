@@ -105,7 +105,10 @@ func TestReconcile(t *testing.T) {
 	must(err)
 	now := time.Date(2026, 6, 10, 9, 0, 0, 0, time.UTC)
 	var res *ais.ImportResult
-	must(db.InTx(ctx, d.Sys, func(tx pgx.Tx) (err error) { res, err = ais.Import(ctx, tx, hh, dad, []byte(sample), nil, st, now); return }))
+	must(db.InTx(ctx, d.Sys, func(tx pgx.Tx) (err error) {
+		res, err = ais.Import(ctx, tx, hh, dad, []byte(sample), nil, st, now)
+		return
+	}))
 	// Infosys and the savings interest match; ITC (₹850, never seen) and the ₹2.45 lakh of sales (none in the books) don't.
 	if res.Checks.Matched != 2 || res.Checks.Mismatched != 2 || res.Checks.Cards != 2 {
 		t.Fatalf("%+v", res.Checks)
@@ -119,7 +122,10 @@ func TestReconcile(t *testing.T) {
 		t.Fatalf("%v", titles)
 	}
 	// Re-importing the same file changes nothing.
-	must(db.InTx(ctx, d.Sys, func(tx pgx.Tx) (err error) { res, err = ais.Import(ctx, tx, hh, dad, []byte(sample), nil, st, now); return }))
+	must(db.InTx(ctx, d.Sys, func(tx pgx.Tx) (err error) {
+		res, err = ais.Import(ctx, tx, hh, dad, []byte(sample), nil, st, now)
+		return
+	}))
 	if !res.AlreadyDone || res.Checks.Cards != 0 {
 		t.Fatalf("again %+v", res)
 	}

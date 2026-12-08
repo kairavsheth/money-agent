@@ -437,8 +437,9 @@ func readDeadline(from, text string, due *time.Time, amt int64, ref string) (Not
 		kind, rec = "insurance_renewal", "yearly"
 	case feeRe.MatchString(text):
 		kind, rec = "fee", "none"
-	case sipRe.MatchString(text) && !sipDoneRe.MatchString(text):
-		kind, rec = "sip", "monthly"
+	case sipRe.MatchString(text):
+		// SIPs are followed by package invtrack (instalments paid, failed or missed), not the calendar.
+		return Notice{}, false
 	default:
 		return Notice{}, false
 	}
