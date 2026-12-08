@@ -734,3 +734,18 @@ Migration 087 (`subscription_info`, `mandate`, `mandate_entry_seen`); 088–089 
 
 Not yet: the parent's debit for pocket money is filed like any other payment (no automatic "Allowance"
 category); push notifications for request cards wait on FCM.
+
+## H1: bills and deadlines found from sources (PR #45)
+
+- `backend/found` reads every new SMS, notification and email once, in code: biller bills (electricity, gas,
+  broadband, water, postpaid, maintenance, rent) and deadline notices (premiums, policy and vehicle renewals,
+  PUC, FD maturity, property tax, fee last dates, SIP dates). Payments to known billers with no bill tracked
+  are found once a day. Card dues stay with `cardstmt`.
+- A notice for a tracked bill records what was billed, moves the due date and raises `bill_jump` before it is
+  paid; a tracked deadline moves to the date named. Anything new asks the member who got it "Who pays it?"
+  (`bill_found` / `deadline_found`: one tap per member, "Not ours", or words).
+- Due cards and the Plans lists have "Add to calendar" (the phone's calendar app; no Google scope).
+- Migrations 084–086. App 0.10.0.
+
+Not yet: notices inside PDF attachments (only the email text is read); a bill's cadence is assumed monthly
+until changed.
