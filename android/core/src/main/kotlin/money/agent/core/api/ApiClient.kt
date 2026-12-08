@@ -189,6 +189,18 @@ class ApiClient(
     fun updateSubscription(id: Long, u: SubscriptionUpdate): SubscriptionUpdated =
         call("PUT", "/subscriptions/$id", u, SubscriptionUpdate.serializer(), SubscriptionUpdated.serializer())
 
+    /** Domestic staff: who works for the household, pay, advances, leave. */
+    fun staff(): StaffList = call("GET", "/staff?all=1", null, null, StaffList.serializer())
+
+    fun addStaff(s: StaffInput): StaffMember = call("POST", "/staff", s, StaffInput.serializer(), StaffMember.serializer())
+
+    fun updateStaff(id: Long, s: StaffInput): StaffMember = call("PATCH", "/staff/$id", s, StaffInput.serializer(), StaffMember.serializer())
+
+    fun confirmStaff(id: Long, role: String): StaffMember =
+        call("POST", "/staff/$id/confirm", StaffConfirm(role), StaffConfirm.serializer(), StaffMember.serializer())
+
+    fun dismissStaff(id: Long): StaffMember = call("POST", "/staff/$id/dismiss", null, null, StaffMember.serializer())
+
     /** The weekly two-minute review. */
     fun weekReview(): WeekReview = call("GET", "/review/week", null, null, WeekReview.serializer())
 

@@ -42,6 +42,9 @@ import money.agent.core.api.AskAnswer
 import money.agent.core.api.AskRequest
 import money.agent.core.api.WeekReview
 import money.agent.core.api.SubscriptionList
+import money.agent.core.api.StaffInput
+import money.agent.core.api.CardReplyTarget
+import money.agent.core.api.StaffList
 import money.agent.core.api.SubscriptionUpdate
 import money.agent.core.api.Proposal
 import money.agent.core.api.RegisterRequest
@@ -301,6 +304,47 @@ class MainViewModel @Inject constructor(
         val csv = api.filingPackCsv(fy)
         withContext(Dispatchers.Main) { onReady(csv) }
         null
+    }
+
+    // ---- Domestic staff: pay, advances, leave, bonuses ----
+
+    private val _staff = MutableStateFlow<StaffList?>(null)
+    val staff: StateFlow<StaffList?> = _staff
+
+    fun refreshStaff() = work {
+        val api = engine.api() ?: return@work "Register this phone first"
+        _staff.value = api.staff()
+        null
+    }
+
+    fun addStaff(input: StaffInput) = work {
+        val api = engine.api() ?: return@work "Register this phone first"
+        val s = api.addStaff(input)
+        _staff.value = api.staff()
+        "Added ${s.name}"
+    }
+
+    fun updateStaff(id: Long, input: StaffInput) = work {
+        val api = engine.api() ?: return@work "Register this phone first"
+        api.updateStaff(id, input)
+        _staff.value = api.staff()
+        null
+    }
+
+    /** A person found from payments: what they do ("cook"), or null for "not staff". */
+    fun answerFoundStaff(id: Long, role: String?) = work {
+        val api = engine.api() ?: return@work "Register this phone first"
+        if (role == null) api.dismissStaff(id) else api.confirmStaff(id, role)
+        _staff.value = api.staff()
+        null
+    }
+
+    /** Words about one person: "paid 7,500", "advance 2000", "2 days leave", "bonus 5000". */
+    fun sayStaff(id: Long, text: String) = work {
+        val api = engine.api() ?: return@work "Register this phone first"
+        val r = api.replyTo(CardReplyTarget(path = "/staff/$id/reply"), text)
+        _staff.value = api.staff()
+        r.question ?: r.done ?: r.answer
     }
 
     // ---- Email: the household's Gmail mailboxes and sender rules ----

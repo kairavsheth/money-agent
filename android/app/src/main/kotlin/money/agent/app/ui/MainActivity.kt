@@ -133,6 +133,7 @@ private fun App(vm: MainViewModel) {
                             Page.PLANS -> PlansScreen(vm)
                             Page.SUBSCRIPTIONS -> SubscriptionsScreen(vm)
                             Page.INVEST -> InvestScreen(vm)
+                            Page.STAFF -> StaffScreen(vm)
                             Page.PEOPLE -> PeopleScreen(vm)
                             Page.EMAIL -> EmailScreen(vm)
                             Page.CAPTURED -> CapturedScreen(vm) { page = Page.PLANS }

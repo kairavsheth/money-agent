@@ -25,6 +25,7 @@ import (
 	"github.com/kairavsheth/money-agent/backend/ledger"
 	"github.com/kairavsheth/money-agent/backend/oblig"
 	"github.com/kairavsheth/money-agent/backend/splitwise"
+	"github.com/kairavsheth/money-agent/backend/staff"
 	"github.com/kairavsheth/money-agent/backend/storage"
 )
 
@@ -76,6 +77,7 @@ const (
 	OutProposal      = "proposal"
 	OutLinkedCapture = "linked_capture"
 	OutFloat         = "float"
+	OutStaff         = "staff"
 	OutObligation    = "obligation"
 	OutReminder      = "reminder"
 	OutAnswer        = "answer"
@@ -366,6 +368,8 @@ func (s *Service) decide(ctx context.Context, tx pgx.Tx, c capture.Caller, id in
 		return s.expense(ctx, tx, c, id, transcript, in, by, at, ask)
 	case Float:
 		return s.float(ctx, tx, c, id, transcript, in, by, at, ask)
+	case Staff:
+		return s.staffEvent(ctx, tx, c, id, transcript, in, by, at, ask)
 	case Reminder:
 		return s.reminder(ctx, tx, c, id, transcript, in, by, at, ask)
 	case Context:
@@ -520,6 +524,15 @@ func resolveAccount(hint string, list []account) (*account, []account) {
 func (s *Service) expense(ctx context.Context, tx pgx.Tx, c capture.Caller, id int64, transcript string, in Intent, by string, at time.Time, ask askFn) (Response, error) {
 	if in.AmountPaise <= 0 {
 		return ask("How much?", nil)
+	}
+	if !in.staffDone && in.Counterparty != "" {
+		if st, err := staff.Find(ctx, tx, c.HouseholdID, in.Counterparty); err != nil {
+			return Response{}, err
+		} else if st != nil && strings.Contains(strings.ToLower(st.Name), strings.ToLower(strings.Fields(in.Counterparty)[0])) {
+			// "paid Sunita 8000": a name (not just a role word) of someone who works for the household.
+			in.Intent, in.Person = Staff, in.Counterparty
+			return s.staffEvent(ctx, tx, c, id, transcript, in, by, at, ask)
+		}
 	}
 	result := map[string]any{}
 	var reg *int64
@@ -755,6 +768,12 @@ func (s *Service) float(ctx context.Context, tx pgx.Tx, c capture.Caller, id int
 		if in.Person == "" {
 			return ask("Who got the cash?", map[string]any{"members": ms})
 		}
+		if st, err := staff.Find(ctx, tx, c.HouseholdID, in.Person); err != nil {
+			return Response{}, err
+		} else if st != nil {
+			in.Intent = Staff
+			return s.staffEvent(ctx, tx, c, id, transcript, in, by, at, ask)
+		}
 		in2 := in
 		in2.Intent, in2.Counterparty, in2.PaidWith = Expense, in.Person, "cash"
 		if in2.Category == "" {
@@ -779,6 +798,66 @@ func (s *Service) float(ctx context.Context, tx pgx.Tx, c capture.Caller, id int
 		msg = "Added to the open cash float."
 	}
 	return save(ctx, tx, id, transcript, in, by, "done", OutFloat, map[string]any{"float_id": f.ID, "float": f, "new_float": created, "message": msg})
+}
+
+// staffEvent: pay or leave for someone who works for the household. Leave is noted; pay is an
+// ordinary dictated spend (cash from the member's float or wallet, a named account, or a payment
+// already captured), booked to staff pay and recorded against the person.
+func (s *Service) staffEvent(ctx context.Context, tx pgx.Tx, c capture.Caller, id int64, transcript string, in Intent, by string, at time.Time, ask askFn) (Response, error) {
+	st, err := staff.Find(ctx, tx, c.HouseholdID, in.Person)
+	if err != nil {
+		return Response{}, err
+	}
+	if st == nil {
+		who := in.Person
+		if who == "" {
+			who = "they"
+		}
+		return ask("Who is "+who+"? Add them under Staff first (name and role), then say it again.", nil)
+	}
+	if in.StaffKind == "leave" {
+		evs, err := staff.Add(ctx, tx, staff.Record{HouseholdID: c.HouseholdID, StaffID: st.ID, By: c.MemberID, Kind: "leave",
+			Days: in.Days, Source: "dictation", DictationID: &id, Note: transcript, On: at})
+		if errors.Is(err, staff.ErrInvalid) {
+			return ask(err.Error(), nil)
+		}
+		if err != nil {
+			return Response{}, err
+		}
+		return save(ctx, tx, id, transcript, in, by, "done", OutStaff, map[string]any{"staff_id": st.ID, "events": evs,
+			"message": fmt.Sprintf("Noted %g day(s) of leave for %s.", in.Days, st.Name)})
+	}
+	in2 := in
+	in2.Intent, in2.Counterparty, in2.Category, in2.SpentFor, in2.staffDone = Expense, st.Name, staff.Category, "family", true
+	if in2.PaidWith == "" && st.PayMode == "cash" {
+		in2.PaidWith = "cash"
+	}
+	res, err := s.expense(ctx, tx, c, id, transcript, in2, by, at, ask)
+	if err != nil || res.Status != "done" {
+		return res, err
+	}
+	pid, _ := res.Result["proposal_id"].(int64)
+	if pid == 0 {
+		return res, nil
+	}
+	evs, err := staff.Add(ctx, tx, staff.Record{HouseholdID: c.HouseholdID, StaffID: st.ID, By: c.MemberID, Kind: in.StaffKind,
+		AmountPaise: in.AmountPaise, ProposalID: &pid, Source: "dictation", DictationID: &id, Note: transcript, On: at})
+	if errors.Is(err, staff.ErrInvalid) {
+		return ask(err.Error(), nil)
+	}
+	if err != nil {
+		return Response{}, err
+	}
+	res.Result["staff_id"] = st.ID
+	res.Result["events"] = evs
+	kind := evs[0].Kind
+	if kind == "unsorted" {
+		res.Result["message"] = fmt.Sprintf("Recorded %s to %s. Salary, advance or bonus? There's a card to say.", splitwise.Rupees(in.AmountPaise), st.Name)
+	} else {
+		res.Result["message"] = fmt.Sprintf("Recorded %s %s to %s.", splitwise.Rupees(in.AmountPaise), kind, st.Name)
+	}
+	in.PersonMemberID = nil
+	return save(ctx, tx, id, transcript, in, by, "done", OutStaff, res.Result)
 }
 
 func memberIn(id int64, ms []member) bool {
