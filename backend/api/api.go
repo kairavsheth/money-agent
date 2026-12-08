@@ -102,6 +102,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /email/attachments/{id}/import", s.importAttachment)
 	s.gmailRoutes(mux)
 	s.investRoutes(mux)
+	s.taxViewRoutes(mux)
 	s.obligationRoutes(mux)
 	s.subscriptionRoutes(mux)
 	s.staffRoutes(mux)

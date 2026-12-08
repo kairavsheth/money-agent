@@ -98,6 +98,10 @@ type RemindResult struct {
 	Notes         []string `json:"notes,omitempty"`
 }
 
+// HarvestNudges turns the year-end harvesting reminders on. Off: the owner dropped tax-harvesting
+// nudges from scope (2026-12-07). The plan itself (GET /tax/harvest) is still there.
+var HarvestNudges = false
+
 // Remind opens each owner's harvesting reminder (in the year's last weeks) and advance-tax
 // reminder (in the week before an instalment). Re-running on the same day opens nothing new. q must
 // be the system pool.
@@ -114,6 +118,7 @@ func Remind(ctx context.Context, q db.Q, hh int64, now time.Time) (*RemindResult
 	}
 	res := &RemindResult{}
 	cp, inWindow := HarvestCheckpoint(day)
+	inWindow = inWindow && HarvestNudges
 	for _, m := range ms {
 		if inWindow {
 			opened, err := harvestReminder(ctx, q, hh, m, day, fy, cp)

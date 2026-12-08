@@ -735,6 +735,25 @@ Migration 087 (`subscription_info`, `mandate`, `mandate_entry_seen`); 088–089 
 Not yet: the parent's debit for pocket money is filed like any other payment (no automatic "Allowance"
 category); push notifications for request cards wait on FCM.
 
+## T1 Investments and tax screen, rule approval in the app (built, synthetic data only)
+
+- `backend/taxview`, no migration (100–101 stay free). `GET /invest/overview` is the member's own
+  holdings (FIFO cost, latest price, value and gain; unpriced ones counted apart), cash with each broker,
+  the year's capital gains and advance-tax position worked out live on the approved rules (nothing
+  stored), and instruments whose tax facts are only guessed ("That's right" confirms them).
+- Rule approval: `GET /tax/rules` lists each draft with its source and quote, the approved version it
+  would replace, other drafts for the same dates, the golden tests with it laid over the approved rules
+  (a test that needs another unapproved rule counts as "not run", not failed), and the caller's own tax
+  for this and last year with and without it. `POST /tax/rules/{id}/approve` is admin only, needs a
+  citation (title, section, the passage; stored as the source text and quoted in full) and no failing
+  golden test, then calls `activate_rule_version()` with the admin's name. `reject` sets a draft aside.
+  The agent has no tool that approves anything.
+- The admin's home gets a `tax_rules` card (new `open` action) while some rule has drafts but no
+  approved version today. Tax-harvesting nudges are off (`taxplan.HarvestNudges`), per the owner.
+- App 0.9.0: "Investments and tax" page in the menu (summary, tax for this or last year, advance tax,
+  filing pack shared as CSV, facts to confirm, rules to approve with a cite dialog, holdings, broker cash).
+- Exit check pending: Kairav cites and approves the real rules from the Act on his phone.
+
 ## F2 Cash and domestic staff (built, synthetic data only)
 
 Migrations 093 (`staff`, `staff_event`, dictation intent `staff`) and 094 (inbox kinds `staff_found`, `staff_payday`, `staff_payment`, `staff_bonus`); 095–096 left free. Package `backend/staff`, run by the family job every 15 minutes.

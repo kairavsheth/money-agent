@@ -33,6 +33,8 @@ const (
 	Snooze = "snooze"
 	// EditAccount opens the phone's account editor for AccountID (0: a new account).
 	EditAccount = "edit_account"
+	// Open opens one of the phone's screens: Page ("invest").
+	Open = "open"
 )
 
 type Action struct {
@@ -50,6 +52,7 @@ type Action struct {
 	Text        string `json:"text,omitempty"`
 	Hours       int    `json:"hours,omitempty"`
 	AccountID   int64  `json:"account_id,omitempty"`
+	Page        string `json:"page,omitempty"`
 	// Done is the short line the phone shows once the action worked.
 	Done string `json:"done,omitempty"`
 	// Clears: the card goes away once the action worked.
@@ -564,4 +567,14 @@ func requestCard(c Card, it InboxItem, p map[string]any) Card {
 	}
 	c.Reply = &Reply{Method: "POST", Path: base + "/reply", Placeholder: ph}
 	return c
+}
+
+// TaxRulesCard asks the admin to approve the tax rules that tax figures are waiting on. Nothing is
+// approved from the card itself: it opens the investments and tax screen, where each rule is read
+// with its source and approved one by one.
+func TaxRulesCard(drafts int, at time.Time) Card {
+	body := "Capital-gains and advance-tax figures stay blocked until you approve them, each with the law it comes from."
+	return Card{ID: "tax_rules", Kind: "tax_rules", Tag: "To approve", At: at,
+		Title: fmt.Sprintf("%d tax rule%s wait for your approval", drafts, map[bool]string{true: "", false: "s"}[drafts == 1]),
+		Body:  body, Actions: []Action{{Label: "Review rules", Primary: true, Type: Open, Page: "invest"}}}
 }

@@ -146,6 +146,8 @@ data class CardAction(
     val text: String? = null,
     val hours: Int? = null,
     @SerialName("account_id") val accountId: Long? = null,
+    /** For [OPEN]: which screen ("invest"). */
+    val page: String? = null,
     /** What to show once it worked. */
     val done: String? = null,
     /** The card goes away once it worked. */
@@ -162,6 +164,8 @@ data class CardAction(
         const val SNOOZE = "snooze"
         /** Opens the account editor for [accountId] (none: a new account). */
         const val EDIT_ACCOUNT = "edit_account"
+        /** Opens one of the phone's screens: [page]. */
+        const val OPEN = "open"
     }
 }
 

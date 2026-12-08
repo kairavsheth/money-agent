@@ -83,6 +83,8 @@ func TestRemindersAndFilingPack(t *testing.T) {
 				}}})
 		return err
 	}))
+	taxplan.HarvestNudges = true
+	defer func() { taxplan.HarvestNudges = false }()
 	remind := func(on string) *taxplan.RemindResult {
 		t.Helper()
 		var r *taxplan.RemindResult

@@ -23,6 +23,7 @@ import (
 	"github.com/kairavsheth/money-agent/backend/settle"
 	"github.com/kairavsheth/money-agent/backend/sources"
 	"github.com/kairavsheth/money-agent/backend/splitwise"
+	"github.com/kairavsheth/money-agent/backend/taxview"
 )
 
 func (s *Server) homeRoutes(mux *http.ServeMux) {
@@ -102,6 +103,16 @@ func (s *Server) homeFeed(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		out.Cards = home.CardsFor(props, items, env)
+		if c.IsAdmin {
+			y, m, d := now.In(dictation.IST).Date()
+			n, blocking, err := taxview.Pending(ctx, s.Sys, time.Date(y, m, d, 0, 0, 0, 0, time.UTC))
+			if err != nil {
+				return err
+			}
+			if blocking {
+				out.Cards = append(out.Cards, home.TaxRulesCard(n, now))
+			}
+		}
 
 		from, to, _ := dictation.Window("month", now)
 		spent, n, err := dictation.Spent(ctx, tx, from, to)
