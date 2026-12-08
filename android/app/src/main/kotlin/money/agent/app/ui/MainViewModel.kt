@@ -324,12 +324,32 @@ class MainViewModel @Inject constructor(
     private val _taxRules = MutableStateFlow<money.agent.core.api.TaxRules?>(null)
     val taxRules: StateFlow<money.agent.core.api.TaxRules?> = _taxRules
 
+    private val _income = MutableStateFlow<money.agent.core.api.InvestIncome?>(null)
+    val income: StateFlow<money.agent.core.api.InvestIncome?> = _income
+
     fun refreshInvest(fy: String? = null) = work {
         val api = engine.api() ?: return@work "Register this phone first"
         val o = api.investOverview(fy)
         _invest.value = o
+        _income.value = runCatching { api.investIncome(o.fy) }.getOrNull()
         if (o.rules.canApprove && o.rules.drafts > 0) _taxRules.value = api.taxRules() else _taxRules.value = null
         null
+    }
+
+    /** "AIS is right" / "My books are right" on an AIS difference. */
+    fun answerAis(id: Long, right: String) = work {
+        val api = engine.api() ?: return@work "Register this phone first"
+        val done = api.answerAis(id, right)
+        _income.value = api.investIncome(_invest.value?.fy)
+        done
+    }
+
+    /** "SIP stopped". */
+    fun stopSip(id: Long) = work {
+        val api = engine.api() ?: return@work "Register this phone first"
+        val done = api.stopSip(id)
+        _income.value = api.investIncome(_invest.value?.fy)
+        done
     }
 
     fun confirmInstrument(isin: String) = work {

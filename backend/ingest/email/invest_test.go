@@ -140,3 +140,27 @@ func TestInvestmentDocumentsFromEmail(t *testing.T) {
 		t.Fatalf("title %q", title)
 	}
 }
+
+// A synthetic AIS text layer.
+const aisText = `Annual Information Statement (AIS)
+Financial Year 2025-26  Assessment Year 2026-27
+PAN ABCDE1234F
+Part B2 Information relating to specified financial transaction (SFT)
+1 SFT-015 Dividend income ITC LIMITED (AAACI5678D) 1 850.00
+`
+
+func TestAISFromEmail(t *testing.T) {
+	w := setup(t, false)
+	res := w.receive("kairav@mail.example.in", buildMail("insight@incometax.example", "Annual Information Statement for FY 2025-26",
+		textPart("Your AIS is attached.\r\n"),
+		filePart("AIS_2025-26.txt", "text/plain", []byte(aisText))))
+	if len(res.Attachments) != 1 || res.Attachments[0].Status != "imported" {
+		t.Fatalf("ais: %+v", res.Attachments)
+	}
+	if n := w.count(`SELECT count(*) FROM ais_line WHERE member_id = $1 AND fy = '2025-26'`, w.me); n != 1 {
+		t.Fatalf("lines %d", n)
+	}
+	if n := w.count(`SELECT count(*) FROM inbox_item WHERE kind = 'ais_mismatch' AND status = 'open'`); n != 1 {
+		t.Fatalf("cards %d", n)
+	}
+}

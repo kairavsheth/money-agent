@@ -445,6 +445,10 @@ func inboxCards(it InboxItem, env Env) []Card {
 		return []Card{accountCard(c, it, p, env)}
 	case "agent_insight", "agent_question":
 		return []Card{agentCard(it, c)}
+	case "sip_missed", "dividend_check", "dividend_missing", "ipo_blocked", "ais_mismatch":
+		if card, ok := incomeCard(c, it, p); ok {
+			return []Card{card}
+		}
 	case "bill_found", "deadline_found":
 		if id := int64(num(p["found_id"])); id > 0 {
 			return []Card{foundCard(c, id, env)}
@@ -510,6 +514,14 @@ func tagFor(kind string) (string, int) {
 		return "Tax", 2
 	case "deadline_due":
 		return "Deadline", 2
+	case "sip_missed":
+		return "SIP", 2
+	case "dividend_check", "dividend_missing":
+		return "Dividend", 3
+	case "ipo_blocked":
+		return "IPO", 2
+	case "ais_mismatch":
+		return "AIS", 3
 	case "bill_found":
 		return "New bill?", 2
 	case "deadline_found":
@@ -783,4 +795,59 @@ func shorten(s string, n int) string {
 		return strings.TrimSpace(string(r[:n-1])) + "…"
 	}
 	return s
+}
+
+// incomeCard: SIPs, dividends, IPO money and AIS differences (N3), each with its taps.
+func incomeCard(c Card, it InboxItem, p map[string]any) (Card, bool) {
+	c.Body, _ = p["body"].(string)
+	switch it.Kind {
+	case "sip_missed":
+		id := int64(num(p["sip_id"]))
+		due, _ := p["due_on"].(string)
+		if id == 0 {
+			return c, false
+		}
+		path := fmt.Sprintf("/invest/sips/%d", id)
+		c.Actions = []Action{dismiss(it.ID, "Got it", true),
+			{Label: "It went through", Type: Call, Method: "POST", Path: path + "/paid", Body: map[string]any{"due_on": due}, Done: "Noted as paid", Clears: true},
+			{Label: "SIP stopped", Type: Call, Method: "POST", Path: path + "/stop", Done: "I won't expect it", Clears: true}}
+	case "dividend_check":
+		id := int64(num(p["dividend_id"]))
+		if id == 0 {
+			return c, false
+		}
+		path := fmt.Sprintf("/invest/dividends/%d", id)
+		c.Actions = []Action{{Label: "Yes, a dividend", Primary: true, Type: Call, Method: "POST", Path: path + "/yes", Done: "Booked as dividend income", Clears: true},
+			{Label: "No", Type: Call, Method: "POST", Path: path + "/no", Done: "Left as it was", Clears: true}}
+	case "dividend_missing":
+		id := int64(num(p["dividend_id"]))
+		if id == 0 {
+			return c, false
+		}
+		c.Actions = []Action{dismiss(it.ID, "Got it", true),
+			{Label: "Not due to me", Type: Call, Method: "POST", Path: fmt.Sprintf("/invest/dividends/%d/not-mine", id), Done: "Won't expect it", Clears: true}}
+	case "ipo_blocked":
+		id := int64(num(p["ipo_id"]))
+		if id == 0 {
+			return c, false
+		}
+		path := fmt.Sprintf("/invest/ipos/%d", id)
+		c.Actions = []Action{{Label: "It's released", Primary: true, Type: Call, Method: "POST", Path: path + "/released", Done: "Noted", Clears: true},
+			{Label: "Remind me in 2 days", Type: Snooze, Hours: 48, Done: "I'll show it again in 2 days", Clears: true}}
+		if st, _ := p["stage"].(string); st == "quiet" {
+			c.Actions = append(c.Actions, Action{Label: "I withdrew it", Type: Call, Method: "POST", Path: path + "/withdrawn", Done: "Noted", Clears: true})
+		}
+	case "ais_mismatch":
+		id := int64(num(p["check_id"]))
+		if id == 0 {
+			return c, false
+		}
+		path := fmt.Sprintf("/tax/ais/checks/%d", id)
+		c.Actions = []Action{{Label: "AIS is right", Type: Call, Method: "POST", Path: path, Body: map[string]any{"right": "ais"}, Done: "The return uses the AIS figure", Clears: true},
+			{Label: "My books are right", Type: Call, Method: "POST", Path: path, Body: map[string]any{"right": "ours"}, Done: "Give feedback on the AIS on the tax portal", Clears: true},
+			{Label: "Open investments", Type: Open, Page: "invest"}}
+	default:
+		return c, false
+	}
+	return c, true
 }
