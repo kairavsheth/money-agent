@@ -108,6 +108,14 @@ func TxnFor(p capture.Proposal, env Env) Txn {
 	t := Txn{ProposalID: p.ID, Status: p.Status, AmountPaise: p.AmountPaise, Direction: p.Direction,
 		Account: AccountLabel(p), Via: via(p), At: p.OccurredAt.Format("2006-01-02T15:04:05Z07:00"),
 		CategoryOptions: []Option{}, ForOptions: []Option{}, Contexts: []Option{}, SplitOptions: []Option{}}
+	if p.HolderID != nil && *p.HolderID != env.Me {
+		// Someone else's (or a joint) account this member manages or was asked about: say whose it is.
+		for _, m := range env.Members {
+			if m.ID == *p.HolderID {
+				t.Account += " · " + m.Name + "’s"
+			}
+		}
+	}
 	if p.Counterparty != nil {
 		t.Merchant = strings.TrimSpace(*p.Counterparty)
 	}
@@ -229,6 +237,9 @@ func accountCard(c Card, it InboxItem, p map[string]any, env Env) Card {
 		c.Actions = []Action{{Label: "Add an account", Primary: true, Type: EditAccount}, dismiss(it.ID, "Later", false)}
 		return c
 	}
+	if joint, _ := p["joint"].(bool); joint {
+		return jointCard(c, it, p, env, id)
+	}
 	sender, _ := p["sender"].(string)
 	last4, _ := p["last4"].(string)
 	kind, _ := p["kind"].(string)
@@ -255,6 +266,72 @@ func accountCard(c Card, it InboxItem, p map[string]any, env Env) Card {
 	c.Actions = append(c.Actions,
 		Action{Label: "Rename or edit", Type: EditAccount, AccountID: id},
 		Action{Label: "Not ours", Type: Call, Method: "DELETE", Path: path, Done: "Its payments will be ignored", Clears: true})
+	return c
+}
+
+// jointCard: another member's phone or mailbox gets this account's alerts too. One tap says who
+// the primary holder is (the payments are booked under them) and who manages it (gets its
+// questions); the other is added as a joint holder. The payment itself is already kept once.
+func jointCard(c Card, it InboxItem, p map[string]any, env Env, id int64) Card {
+	path := fmt.Sprintf("/accounts/%d", id)
+	holder, other := int64(num(p["holder_member_id"])), int64(num(p["other_member_id"]))
+	name := func(m int64) string {
+		for _, x := range env.Members {
+			if x.ID == m {
+				return x.Name
+			}
+		}
+		if m == other {
+			n, _ := p["other_name"].(string)
+			return n
+		}
+		return ""
+	}
+	who := func(m int64, mine, theirs string) string {
+		if m == env.Me {
+			return mine
+		}
+		return fmt.Sprintf(theirs, name(m))
+	}
+	last4, _ := p["last4"].(string)
+	noun := "account"
+	if k, _ := p["kind"].(string); k == "card" {
+		noun = "card"
+	}
+	inst, _ := p["institution"].(string)
+	c.Tag = "Joint " + noun + "?"
+	c.Title = strings.TrimSpace(fmt.Sprintf("Is %s %s ··%s held jointly with %s?", inst, noun, last4, name(other)))
+	if holder != env.Me {
+		c.Title = strings.TrimSpace(fmt.Sprintf("Is %s %s ··%s joint between %s and %s?", inst, noun, last4, name(holder), name(other)))
+	}
+	c.Body = fmt.Sprintf("Its alerts reach %s too. Each payment is kept once, booked under the primary holder, and whoever manages it gets its questions.", name(other))
+	patch := func(owner, manager int64) map[string]any {
+		b := map[string]any{"verified": true, "managers": []int64{}}
+		if manager != owner {
+			b["managers"] = []int64{manager}
+		}
+		if owner == holder {
+			b["add_users"] = []int64{other}
+		} else {
+			b["legal_owner_member_id"] = owner
+			b["add_users"] = []int64{holder}
+		}
+		return b
+	}
+	for i, o := range [][2]int64{{holder, holder}, {holder, other}, {other, other}, {other, holder}} {
+		owner, manager := o[0], o[1]
+		label := who(owner, "Mine", "%s’s") + ", " + who(manager, "I manage it", "%s manages it")
+		done := fmt.Sprintf("Booked under %s, %s gets its questions", orDash(name(owner)), orDash(name(manager)))
+		if owner == env.Me {
+			done = fmt.Sprintf("Booked under you, %s gets its questions", who(manager, "you", "%s"))
+		}
+		c.Actions = append(c.Actions, Action{Label: label, Primary: i == 0, Type: Call, Method: "PATCH", Path: path,
+			Body: patch(owner, manager), Done: done, Clears: true})
+	}
+	c.Actions = append(c.Actions,
+		Action{Label: "Edit holders", Type: EditAccount, AccountID: id},
+		dismiss(it.ID, "Not joint", false))
+	c.Reply = &Reply{Method: "POST", Path: path + "/reply", Placeholder: "Or say it: “mine, Dad manages it”"}
 	return c
 }
 

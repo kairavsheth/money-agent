@@ -75,7 +75,7 @@ fun AccountsScreen(vm: MainViewModel) {
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    "Payments are matched to these by their last 4 digits. Tap one to rename it or say whose it is.",
+                    "Payments are matched to these by their last 4 digits. Tap one to rename it, or to set its primary holder, joint holders and who manages it.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = HomeColors.Muted,
                     modifier = Modifier.weight(1f),
@@ -117,8 +117,8 @@ private fun AccountRow(vm: MainViewModel, a: RegistryAccount, onOpen: () -> Unit
             val users = a.users.map { vm.memberName(it) }
             val meta = listOfNotNull(
                 kind,
-                "${vm.memberName(a.ownerId)}’s",
-                users.takeIf { it.isNotEmpty() }?.let { "used by " + it.joinToString(", ") },
+                if (users.isEmpty()) "${vm.memberName(a.ownerId)}’s" else "${vm.memberName(a.ownerId)}’s, joint with " + users.joinToString(", "),
+                a.managerId.takeIf { it != a.ownerId }?.let { "${vm.memberName(it)} manages it" },
                 if (!a.verified) "needs a check" else null,
             )
             Text(meta.joinToString(" · "), style = MaterialTheme.typography.labelMedium, color = HomeColors.Muted)
@@ -144,6 +144,7 @@ fun AccountEditor(vm: MainViewModel, id: Long?, onClose: () -> Unit) {
     var last4 by remember(acct) { mutableStateOf(acct?.last4.orEmpty()) }
     var owner by remember(acct) { mutableStateOf(acct?.ownerId ?: me) }
     var users by remember(acct) { mutableStateOf(acct?.users?.toSet() ?: emptySet()) }
+    var manager by remember(acct) { mutableStateOf(acct?.managerId ?: me) }
     var error by remember { mutableStateOf<String?>(null) }
 
     ModalBottomSheet(onDismissRequest = onClose, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = HomeColors.Ground) {
@@ -174,15 +175,31 @@ fun AccountEditor(vm: MainViewModel, id: Long?, onClose: () -> Unit) {
             }
             val list = members?.members.orEmpty()
             if (list.size > 1) {
-                Text("Whose is it?", style = MaterialTheme.typography.labelLarge, color = HomeColors.Muted)
+                Text("Primary holder", style = MaterialTheme.typography.labelLarge, color = HomeColors.Muted)
+                Text("Its payments are booked under them.", style = MaterialTheme.typography.bodySmall, color = HomeColors.Muted)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    list.forEach { m -> FilterChip(selected = owner == m.id, onClick = { owner = m.id }, label = { Text(if (m.id == me) "Mine" else m.displayName) }) }
+                    list.forEach { m ->
+                        FilterChip(selected = owner == m.id, onClick = {
+                            if (manager == owner) manager = m.id
+                            users = users - m.id
+                            owner = m.id
+                        }, label = { Text(if (m.id == me) "Me" else m.displayName) })
+                    }
                 }
-                Text("Who else spends from it?", style = MaterialTheme.typography.labelLarge, color = HomeColors.Muted)
+                Text("Joint holders and others who use it", style = MaterialTheme.typography.labelLarge, color = HomeColors.Muted)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     list.filter { it.id != owner }.forEach { m ->
-                        FilterChip(selected = m.id in users, onClick = { users = if (m.id in users) users - m.id else users + m.id },
-                            label = { Text(if (m.id == me) "Me" else m.displayName) })
+                        FilterChip(selected = m.id in users, onClick = {
+                            users = if (m.id in users) users - m.id else users + m.id
+                            if (m.id !in users && manager == m.id) manager = owner
+                        }, label = { Text(if (m.id == me) "Me" else m.displayName) })
+                    }
+                }
+                Text("Who manages it?", style = MaterialTheme.typography.labelLarge, color = HomeColors.Muted)
+                Text("They get its questions. Everyone on it can see its payments.", style = MaterialTheme.typography.bodySmall, color = HomeColors.Muted)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    list.filter { it.id == owner || it.id in users }.forEach { m ->
+                        FilterChip(selected = manager == m.id, onClick = { manager = m.id }, label = { Text(if (m.id == me) "Me" else m.displayName) })
                     }
                 }
             }
@@ -193,11 +210,12 @@ fun AccountEditor(vm: MainViewModel, id: Long?, onClose: () -> Unit) {
                     colors = ButtonDefaults.buttonColors(containerColor = HomeColors.Ink),
                     onClick = {
                         val u = users.filter { it != owner }
+                        val mgr = listOfNotNull(manager?.takeIf { it != owner && it in u })
                         if (acct == null) {
                             vm.saveAccount(
                                 null,
                                 NewAccount(kind, institution.trim(), last4.ifBlank { null }, owner),
-                                AccountPatch(nickname = nickname.trim().ifBlank { null }, users = u.ifEmpty { null }),
+                                AccountPatch(nickname = nickname.trim().ifBlank { null }, users = u.ifEmpty { null }, managers = mgr.ifEmpty { null }),
                             ) { e -> if (e == null) onClose() else error = e }
                         } else {
                             vm.saveAccount(
@@ -210,6 +228,7 @@ fun AccountEditor(vm: MainViewModel, id: Long?, onClose: () -> Unit) {
                                     last4 = last4.takeIf { it != acct.last4.orEmpty() },
                                     ownerId = owner?.takeIf { it != acct.ownerId },
                                     users = u,
+                                    managers = mgr,
                                     verified = true,
                                 ),
                             ) { e -> if (e == null) onClose() else error = e }

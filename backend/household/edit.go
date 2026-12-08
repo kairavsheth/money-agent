@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -24,8 +25,13 @@ type AccountPatch struct {
 	Purpose            *string `json:"purpose,omitempty"`
 	SpendDefault       *string `json:"spend_default,omitempty"`
 	Visibility         *string `json:"visibility,omitempty"`
-	// Users replaces who spends from it (besides the owner).
+	// Users replaces who spends from it (besides the owner): on a joint account, the other holders.
 	Users []int64 `json:"users,omitempty"`
+	// AddUsers adds holders without touching the others ("Dad is on it too").
+	AddUsers []int64 `json:"add_users,omitempty"`
+	// Managers replaces who manages it: they get its questions and cards (Kairav holds it, Dad
+	// manages it). Empty: the primary holder manages it. Nil: unchanged.
+	Managers *[]int64 `json:"managers,omitempty"`
 	// Verified: the owner checked an account that was registered from a message.
 	Verified *bool `json:"verified,omitempty"`
 }
@@ -111,7 +117,7 @@ func UpdateAccount(ctx context.Context, q db.Q, hh, me, id int64, p AccountPatch
 			return err
 		}
 		// Whoever handed it over keeps seeing it, as a user, unless they're named below.
-		if *p.LegalOwnerMemberID != me && p.Users == nil {
+		if *p.LegalOwnerMemberID != me && p.Users == nil && !slices.Contains(p.AddUsers, me) {
 			if _, err := q.Exec(ctx, `INSERT INTO account_access (registry_id, member_id, role) VALUES ($1, $2, 'viewer')
 				ON CONFLICT DO NOTHING`, id, me); err != nil {
 				return err
@@ -135,6 +141,35 @@ func UpdateAccount(ctx context.Context, q db.Q, hh, me, id int64, p AccountPatch
 				return err
 			}
 		}
+	}
+	for _, m := range p.AddUsers {
+		if err := inHousehold(ctx, q, hh, m); err != nil {
+			return err
+		}
+		if _, err := q.Exec(ctx, `INSERT INTO account_access (registry_id, member_id, role) VALUES ($1, $2, 'user')
+			ON CONFLICT DO NOTHING`, id, m); err != nil {
+			return err
+		}
+	}
+	if p.Managers != nil {
+		if _, err := q.Exec(ctx, `DELETE FROM account_access WHERE registry_id = $1 AND role = 'manager'`, id); err != nil {
+			return err
+		}
+		for _, m := range *p.Managers {
+			if err := inHousehold(ctx, q, hh, m); err != nil {
+				return err
+			}
+			if _, err := q.Exec(ctx, `INSERT INTO account_access (registry_id, member_id, role)
+				SELECT $1, $2, 'manager' FROM account_registry WHERE id = $1 AND legal_owner_member_id <> $2
+				ON CONFLICT DO NOTHING`, id, m); err != nil {
+				return err
+			}
+		}
+	}
+	// The primary holder needs no other role on their own account.
+	if _, err := q.Exec(ctx, `DELETE FROM account_access x USING account_registry r
+		WHERE r.id = $1 AND x.registry_id = r.id AND x.member_id = r.legal_owner_member_id`, id); err != nil {
+		return err
 	}
 	// What the ledger account is called follows the kind, bank and digits.
 	next := cur
@@ -188,7 +223,7 @@ func UpdateAccount(ctx context.Context, q db.Q, hh, me, id int64, p AccountPatch
 			return err
 		}
 	}
-	if (p.Verified != nil && *p.Verified) || p.LegalOwnerMemberID != nil || p.Users != nil {
+	if (p.Verified != nil && *p.Verified) || p.LegalOwnerMemberID != nil || p.Users != nil || p.AddUsers != nil || p.Managers != nil {
 		return closePrompts(ctx, q, hh, id, now)
 	}
 	return nil
@@ -229,6 +264,17 @@ func closePrompts(ctx context.Context, q db.Q, hh, id int64, now time.Time) erro
 		WHERE household_id = $1 AND kind = 'registry_prompt' AND status = 'open' AND (payload->>'registry_id')::bigint = $2`,
 		hh, id, now)
 	return err
+}
+
+func inHousehold(ctx context.Context, q db.Q, hh, m int64) error {
+	var ok bool
+	if err := q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM member WHERE id = $1 AND household_id = $2)`, m, hh).Scan(&ok); err != nil {
+		return err
+	}
+	if !ok {
+		return fmt.Errorf("%w: member %d is not in this household", ErrInvalid, m)
+	}
+	return nil
 }
 
 func fourDigits(s string) bool {
