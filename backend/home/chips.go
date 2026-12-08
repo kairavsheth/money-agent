@@ -36,6 +36,8 @@ type Chip struct {
 	Fills   Fills   `json:"fills"`
 	P       float64 `json:"p,omitempty"`
 	Primary bool    `json:"primary,omitempty"`
+	// People: a Splitwise group's other members, so the split can leave some out.
+	People []string `json:"people,omitempty"`
 }
 
 // Step asks one slot. The phone shows the first step, in slot order, whose slot is still open and
@@ -275,7 +277,7 @@ func buildAsk(p capture.Proposal, t *Txn, env Env) Ask {
 		seen := map[string]bool{}
 		var order []Option
 		addCat := func(name string) {
-			if name == "" || seen[name] {
+			if name == "" || seen[name] || !categorize.Pickable(name) {
 				return
 			}
 			seen[name] = true
@@ -491,7 +493,8 @@ func splitStep(merchant, prior []Past, env Env, names map[string]string, when Fi
 	for i, c := range chips {
 		k := c.fills[SlotSplit]
 		seen[k] = true
-		s.Chips = append(s.Chips, Chip{Label: splitLabel(k, names), Fills: Fills{SlotSplit: k}, P: round(c.w / total), Primary: i == 0})
+		s.Chips = append(s.Chips, Chip{Label: splitLabel(k, names), Fills: Fills{SlotSplit: k}, P: round(c.w / total), Primary: i == 0,
+			People: groupPeople(env, k)})
 	}
 	// Then the household's own people (picking members should be one tap each), then the most used
 	// group; everything else, and a search of every contact on the phone, is behind Other….
@@ -511,7 +514,7 @@ func splitStep(merchant, prior []Past, env Env, names map[string]string, when Fi
 		if isGroup {
 			label = "Group: " + o.Label
 		}
-		c := Chip{Label: label, Fills: Fills{SlotSplit: o.Key}}
+		c := Chip{Label: label, Fills: Fills{SlotSplit: o.Key}, People: groupPeople(env, o.Key)}
 		if !sure && (members[o.Key] || isGroup && !groupShown) {
 			groupShown = groupShown || isGroup
 			s.Chips = append(s.Chips, c)
@@ -692,4 +695,19 @@ func (a Ask) Next(f Fills) (Fills, *Step) {
 // FillsLabel is the toast for what was filed: "Groceries · Household".
 func FillsLabel(f Fills, env Env, hist []Past) string {
 	return chipLabel(f, env, splitNames(hist), false)
+}
+
+// groupPeople: the other members of the Splitwise group a split key names, if it names one.
+func groupPeople(env Env, key string) []string {
+	for _, k := range strings.Split(key, "|") {
+		if !strings.HasPrefix(k, "group:") {
+			continue
+		}
+		for _, c := range env.Splitwise {
+			if c.Kind == "group" && fmt.Sprintf("group:%d", c.ID) == k {
+				return c.People
+			}
+		}
+	}
+	return nil
 }

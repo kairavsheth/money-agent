@@ -76,7 +76,13 @@ import java.util.Locale
 import javax.inject.Inject
 
 @HiltViewModel
-class TxnSourcesViewModel @Inject constructor(private val engine: SyncEngine) : ViewModel() {
+class TxnSourcesViewModel @Inject constructor(
+    private val engine: SyncEngine,
+    private val settings: money.agent.app.data.Settings,
+) : ViewModel() {
+    /** Every spending category the household has, for searching past the offered ones. */
+    val allCategories: List<String> get() = settings.categories?.expense.orEmpty()
+
     sealed interface State {
         data object Loading : State
         data class Loaded(
@@ -332,11 +338,16 @@ private fun EditPart(v: TxnView, busy: Boolean, vm: TxnSourcesViewModel) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             if (v.canCategorise) {
+                // The likely few first (the server ranks them); the rest and a search behind Other….
+                var more by remember(v.entryId) { mutableStateOf(false) }
+                val shown = if (more) v.categoryOptions else v.categoryOptions.take(3)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    v.categoryOptions.forEach { o ->
+                    shown.forEach { o ->
                         FilterChip(selected = o.key == v.category, enabled = !busy, onClick = { if (o.key != v.category) vm.setCategory(o.key, o.label) }, label = { Text(o.label) })
                     }
+                    if (!more) TextButton(onClick = { more = true }, enabled = !busy) { Text("Other…") }
                 }
+                if (more) CategoryFinder(vm.allCategories, spend = true) { name -> vm.setCategory(name, shortCategory(name)) }
             } else {
                 v.splitwiseNote?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
             }

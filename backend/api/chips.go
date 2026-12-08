@@ -358,6 +358,19 @@ func answerFromFills(p capture.Proposal, f home.Fills) capture.Answer {
 			}
 		}
 	}
+	// "shares": an uneven split, "me:12000|Rohan:30000" (paise).
+	if a.SpentFor == "shared" && f["shares"] != "" {
+		a.SplitShares = map[string]int64{}
+		for _, part := range strings.Split(f["shares"], "|") {
+			i := strings.LastIndex(part, ":")
+			if i <= 0 {
+				continue
+			}
+			if v, err := strconv.ParseInt(part[i+1:], 10, 64); err == nil {
+				a.SplitShares[part[:i]] = v
+			}
+		}
+	}
 	switch v := f[home.SlotContext]; v {
 	case "":
 	case "none":

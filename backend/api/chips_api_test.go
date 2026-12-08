@@ -123,4 +123,28 @@ func TestCardChipsFromHistory(t *testing.T) {
 	if fills, _ := out["fills"].(map[string]any); st != 200 || fills["split"] != "person:Rohan Mehta" {
 		t.Fatalf("nickname: %d %v", st, out)
 	}
+
+	// An uneven split: the shares must add up to the payment, and the card shows them back.
+	uneven := pay("u1", "DINNER PLACE")
+	amount := int64(600000 + n*100)
+	if st, _ := kairav.json("POST", "/answers", map[string]any{"proposal_id": uneven, "action": "change", "category": "Expenses:Food:Dining",
+		"spent_for": "shared", "split_with": []string{"Rohan Mehta"}, "split_shares": map[string]int64{"me": 100, "Rohan Mehta": 100}}); st != 400 {
+		t.Fatalf("shares that don't add up: %d", st)
+	}
+	if st, out := kairav.json("POST", "/answers", map[string]any{"proposal_id": uneven, "action": "change", "category": "Expenses:Food:Dining",
+		"spent_for": "shared", "split_with": []string{"Rohan Mehta"}, "split_shares": map[string]int64{"me": amount - 200000, "Rohan Mehta": 200000}}); st != 200 {
+		t.Fatalf("uneven: %d %v", st, out)
+	}
+	_, out = kairav.json("GET", fmt.Sprintf("/proposals/%d/card", uneven), nil)
+	if sh, _ := out["split_shares"].(map[string]any); sh["Rohan Mehta"] != float64(200000) {
+		t.Fatalf("shares on the card: %v", out)
+	}
+
+	// The ledger's holding accounts are never offered as categories.
+	_, out = kairav.json("GET", "/categories", nil)
+	for _, c := range out["expense"].([]any) {
+		if c == "Expenses:Splitwise:Uncategorized" || c == "Expenses:Uncategorized" {
+			t.Fatalf("offered %v", c)
+		}
+	}
 }

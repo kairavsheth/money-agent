@@ -36,6 +36,9 @@ type Answer struct {
 	SplitWith []string `json:"split_with,omitempty"`
 	// SplitGroupID names the Splitwise group it goes in (one of the member's groups); 0 clears it.
 	SplitGroupID *int64 `json:"split_group_id,omitempty"`
+	// SplitShares: an uneven split, name → paise for each person, the member's own share under "me";
+	// they add up to the amount. Empty: split evenly (an earlier uneven split is kept).
+	SplitShares map[string]int64 `json:"split_shares,omitempty"`
 }
 
 type AnswerResult struct {
@@ -114,6 +117,24 @@ func Apply(ctx context.Context, q db.Q, c Caller, a Answer, now time.Time) (Answ
 			if _, err := q.Exec(ctx, `UPDATE txn_proposal SET split_with = $2 WHERE id = $1`, a.ProposalID, names); err != nil {
 				return res, err
 			}
+		}
+	}
+	if len(a.SplitShares) > 0 {
+		if len(a.SplitShares) > 11 {
+			return res, fmt.Errorf("%w: split with at most 10 people", ErrInvalid)
+		}
+		var sum int64
+		for name, v := range a.SplitShares {
+			if strings.TrimSpace(name) == "" || len(name) > 60 || v < 0 {
+				return res, fmt.Errorf("%w: each share needs a name and an amount of at least 0", ErrInvalid)
+			}
+			sum += v
+		}
+		if sum != pr.amount {
+			return res, fmt.Errorf("%w: the shares add up to %d paise, not the payment's %d", ErrInvalid, sum, pr.amount)
+		}
+		if _, err := q.Exec(ctx, `UPDATE txn_proposal SET split_shares = $2 WHERE id = $1`, a.ProposalID, a.SplitShares); err != nil {
+			return res, err
 		}
 	}
 	if a.SplitGroupID != nil {

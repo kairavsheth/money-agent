@@ -336,7 +336,7 @@ func (s *Server) dismissInbox(ctx context.Context, tx pgx.Tx, c auth.Caller, r *
 func usedCategories(ctx context.Context, tx pgx.Tx, hh int64) ([]string, error) {
 	rows, err := tx.Query(ctx, `SELECT a.name FROM posting p JOIN account a ON a.id = p.account_id
 		JOIN journal_entry e ON e.id = p.entry_id
-		WHERE a.household_id = $1 AND a.kind IN ('expense','income') AND a.name NOT LIKE '%Uncategorized' AND e.entry_date > current_date - 90
+		WHERE a.household_id = $1 AND a.kind IN ('expense','income') AND a.name NOT LIKE '%Uncategorized' AND a.name NOT LIKE 'Expenses:Splitwise%' AND e.entry_date > current_date - 90
 		GROUP BY a.name ORDER BY count(*) DESC, a.name LIMIT 12`, hh)
 	if err != nil {
 		return nil, err

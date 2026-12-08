@@ -37,6 +37,8 @@ type Txn struct {
 	// SplitGroupID / SplitGroup: the Splitwise group it goes in, when picked.
 	SplitGroupID int64  `json:"split_group_id,omitempty"`
 	SplitGroup   string `json:"split_group,omitempty"`
+	// SplitShares: an uneven split, name → paise ("me": the member's own share).
+	SplitShares map[string]int64 `json:"split_shares,omitempty"`
 	// SplitOptions answer "Split with who?" once it is split: the member's Splitwise groups
 	// (key "group:<id>", pick one), then people (key "person:<name>", pick any): household members
 	// and Splitwise friends.
@@ -146,6 +148,9 @@ func TxnFor(p capture.Proposal, env Env) Txn {
 	if p.SplitGroupName != nil {
 		t.SplitGroup = *p.SplitGroupName
 	}
+	if len(p.SplitShares) > 0 {
+		t.SplitShares = p.SplitShares
+	}
 	if p.ContextID != nil {
 		t.ContextID = *p.ContextID
 	}
@@ -160,7 +165,7 @@ func TxnFor(p capture.Proposal, env Env) Txn {
 		if !strings.HasPrefix(name, "Expenses:") && !(p.Direction == "credit" && strings.HasPrefix(name, "Income:")) {
 			return
 		}
-		if name == "Expenses:Uncategorized" {
+		if !categorize.Pickable(name) {
 			return
 		}
 		seen[name] = true
