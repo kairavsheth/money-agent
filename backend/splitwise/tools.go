@@ -28,6 +28,9 @@ type Tools struct {
 	Expenses    string
 	Friends     string
 	Groups      string // SPLITWISE_GET_GROUPS: {"groups": [...]}, used for the split question only
+	// CreateExpense adds an expense the member confirmed (SPLITWISE_CREATE_EXPENSE): never run
+	// without the member's tap on a draft.
+	CreateExpense string
 
 	// Argument names for Expenses. An argument the tool's input schema doesn't declare is not
 	// sent: without updated_after every expense is read (sync skips versions it has seen), and
@@ -43,6 +46,7 @@ var ComposioTools = Tools{
 	Expenses:        "SPLITWISE_GET_EXPENSES",
 	Friends:         "SPLITWISE_GET_FRIENDS",
 	Groups:          "SPLITWISE_GET_GROUPS",
+	CreateExpense:   "SPLITWISE_CREATE_EXPENSE",
 	ArgUpdatedAfter: "updated_after",
 	ArgLimit:        "limit",
 	ArgOffset:       "offset",
@@ -53,10 +57,11 @@ var ComposioTools = Tools{
 func ToolsFromEnv(getenv func(string) string) Tools {
 	t := ComposioTools
 	for env, dst := range map[string]*string{
-		"SPLITWISE_MCP_TOOL_CURRENT_USER": &t.CurrentUser,
-		"SPLITWISE_MCP_TOOL_EXPENSES":     &t.Expenses,
-		"SPLITWISE_MCP_TOOL_FRIENDS":      &t.Friends,
-		"SPLITWISE_MCP_TOOL_GROUPS":       &t.Groups,
+		"SPLITWISE_MCP_TOOL_CURRENT_USER":   &t.CurrentUser,
+		"SPLITWISE_MCP_TOOL_EXPENSES":       &t.Expenses,
+		"SPLITWISE_MCP_TOOL_FRIENDS":        &t.Friends,
+		"SPLITWISE_MCP_TOOL_GROUPS":         &t.Groups,
+		"SPLITWISE_MCP_TOOL_CREATE_EXPENSE": &t.CreateExpense,
 	} {
 		if v := strings.TrimSpace(getenv(env)); v != "" {
 			*dst = v

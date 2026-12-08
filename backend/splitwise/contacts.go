@@ -60,6 +60,8 @@ type Contact struct {
 	ID     int64    `json:"id"`
 	Name   string   `json:"name"`
 	People []string `json:"people,omitempty"` // a group's other members
+	// PeopleIDs: their Splitwise ids, in the same order (empty until the next refresh).
+	PeopleIDs []int64 `json:"-"`
 }
 
 // RefreshContacts reads the member's groups and friends again when the last read is older than
@@ -90,12 +92,14 @@ func RefreshContacts(ctx context.Context, sys *pgxpool.Pool, c Connection, api A
 				continue
 			}
 			var people []string
+			var ids []int64
 			for _, m := range g.Members {
 				if m.ID != c.SplitwiseUserID && m.FirstName != "" {
 					people = append(people, m.FirstName)
+					ids = append(ids, m.ID)
 				}
 			}
-			list = append(list, Contact{Kind: "group", ID: g.ID, Name: strings.TrimSpace(g.Name), People: people})
+			list = append(list, Contact{Kind: "group", ID: g.ID, Name: strings.TrimSpace(g.Name), People: people, PeopleIDs: ids})
 			active[g.ID] = g.UpdatedAt
 		}
 	}
@@ -122,10 +126,15 @@ func RefreshContacts(ctx context.Context, sys *pgxpool.Pool, c Connection, api A
 			if people == nil {
 				people = []string{}
 			}
-			if _, err := tx.Exec(ctx, `INSERT INTO splitwise_contact (member_id, household_id, kind, splitwise_id, name, people, last_active, updated_at)
-				VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT (member_id, kind, splitwise_id) DO UPDATE
-				SET name = EXCLUDED.name, people = EXCLUDED.people, last_active = EXCLUDED.last_active, updated_at = EXCLUDED.updated_at`,
-				c.MemberID, c.HouseholdID, k.Kind, k.ID, k.Name, people, at, now); err != nil {
+			ids := k.PeopleIDs
+			if ids == nil || len(ids) != len(people) {
+				ids = []int64{}
+			}
+			if _, err := tx.Exec(ctx, `INSERT INTO splitwise_contact (member_id, household_id, kind, splitwise_id, name, people, people_ids, last_active, updated_at)
+				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) ON CONFLICT (member_id, kind, splitwise_id) DO UPDATE
+				SET name = EXCLUDED.name, people = EXCLUDED.people, people_ids = EXCLUDED.people_ids, last_active = EXCLUDED.last_active,
+				  updated_at = EXCLUDED.updated_at`,
+				c.MemberID, c.HouseholdID, k.Kind, k.ID, k.Name, people, ids, at, now); err != nil {
 				return err
 			}
 		}

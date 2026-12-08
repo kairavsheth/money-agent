@@ -428,6 +428,17 @@ func inboxCards(it InboxItem, env Env) []Card {
 	case "splitwise_relink":
 		c.Actions = []Action{{Label: "Link Splitwise", Primary: true, Type: LinkSplitwise}, dismiss(it.ID, "Not now", false)}
 		return []Card{c}
+	case "splitwise_expected":
+		return []Card{expectedCard(c, it, p)}
+	case "splitwise_unmatched":
+		return []Card{unmatchedCard(c, it, p)}
+	case "splitwise_split_differs":
+		c.Body, _ = p["differs"].(string)
+		if c.Body != "" {
+			c.Body += ". Splitwise's split is what's booked; change it there if it's wrong."
+		}
+		c.Actions = []Action{dismiss(it.ID, "Got it", true)}
+		return []Card{c}
 	case "registry_prompt":
 		return []Card{accountCard(c, it, p, env)}
 	case "agent_insight", "agent_question":
@@ -523,7 +534,9 @@ func tagFor(kind string) (string, int) {
 		return "Needs details", 3
 	case "missing_transaction":
 		return "Missing payment", 4
-	case "splitwise_mismatch", "splitwise_relink", "splitwise_unmatched":
+	case "splitwise_expected":
+		return "Splitwise", 2
+	case "splitwise_mismatch", "splitwise_relink", "splitwise_unmatched", "splitwise_split_differs":
 		return "Splitwise", 4
 	case "statement_locked", "statement_unmatched", "statement_unreadable":
 		return "Statement", 4
@@ -651,4 +664,113 @@ func TaxRulesCard(drafts int, at time.Time) Card {
 	return Card{ID: "tax_rules", Kind: "tax_rules", Tag: "To approve", At: at,
 		Title: fmt.Sprintf("%d tax rule%s wait for your approval", drafts, map[bool]string{true: "", false: "s"}[drafts == 1]),
 		Body:  body, Actions: []Action{{Label: "Review rules", Primary: true, Type: Open, Page: "invest"}}}
+}
+
+// expectedCard: a split payment with no Splitwise expense after a few days. "Add to Splitwise"
+// creates the draft shown in the body (the tap is the member's confirmation), "It's …" matches it
+// to an unmatched Splitwise expense near it, "Not splitting" takes the split off.
+func expectedCard(c Card, it InboxItem, p map[string]any) Card {
+	entry := int64(num(p["entry_id"]))
+	if entry == 0 {
+		c.Actions = []Action{dismiss(it.ID, "Got it", true)}
+		return c
+	}
+	base := fmt.Sprintf("/txn/%d/splitwise", entry)
+	d, _ := p["draft"].(map[string]any)
+	ready, _ := d["ready"].(bool)
+	summary, _ := d["summary"].(string)
+	group, _ := d["group_name"].(string)
+	var unresolved []string
+	if us, ok := d["unresolved"].([]any); ok {
+		for _, u := range us {
+			if s, ok := u.(string); ok {
+				unresolved = append(unresolved, s)
+			}
+		}
+	}
+	switch {
+	case ready:
+		c.Body = "Add it as: " + summary
+		if group != "" {
+			c.Body += " (in " + group + ")"
+		}
+		c.Body += "."
+		c.Actions = append(c.Actions, Action{Label: "Add to Splitwise", Primary: true, Type: Call, Method: "POST", Path: base + "/add",
+			Done: "Added to Splitwise", Clears: true})
+	case len(unresolved) > 0:
+		verb := " isn't"
+		if len(unresolved) > 1 {
+			verb = " aren't"
+		}
+		c.Body = strings.Join(unresolved, ", ") + verb + " among your Splitwise friends, so it can't be added from here."
+	default:
+		c.Body = "Add it on Splitwise, or match it to an expense that's there."
+	}
+	if near, ok := p["nearby"].([]any); ok {
+		for i, n := range near {
+			if i == 2 {
+				break
+			}
+			m, _ := n.(map[string]any)
+			id := int64(num(m["splitwise_link_id"]))
+			desc, _ := m["description"].(string)
+			if id == 0 {
+				continue
+			}
+			c.Actions = append(c.Actions, Action{Label: "It's “" + shorten(desc, 24) + "” " + Rupees(int64(num(m["amount_paise"]))),
+				Primary: !ready && i == 0, Type: Call, Method: "POST", Path: base + "/match", Body: map[string]any{"splitwise_link_id": id},
+				Done: "Matched to Splitwise", Clears: true})
+		}
+	}
+	c.Actions = append(c.Actions,
+		Action{Label: "Not splitting", Type: Call, Method: "POST", Path: base + "/not-split", Done: "Not split: it's all yours", Clears: true},
+		Action{Label: "Later", Type: Snooze, Hours: 48, Done: "I'll ask again in 2 days", Clears: true})
+	return c
+}
+
+// unmatchedCard: a Splitwise expense or settle-up no bank payment matched. Each likely payment is
+// one tap ("It's UPI/ROHAN on 21 Nov"); an unanswered payment card is filed as the settle-up.
+func unmatchedCard(c Card, it InboxItem, p map[string]any) Card {
+	link := int64(num(p["splitwise_link_id"]))
+	if cs, ok := p["candidates"].([]any); ok && link > 0 {
+		path := fmt.Sprintf("/splitwise/items/%d/match", link)
+		for _, x := range cs {
+			if len(c.Actions) == 2 {
+				break
+			}
+			m, _ := x.(map[string]any)
+			narr, _ := m["narration"].(string)
+			date, _ := m["date"].(string)
+			label := "It's " + shorten(narr, 22)
+			if t, err := time.Parse("2006-01-02", date); err == nil {
+				label += " on " + t.Format("2 Jan")
+			}
+			var body map[string]any
+			switch {
+			case num(m["entry_id"]) > 0:
+				body = map[string]any{"entry_id": int64(num(m["entry_id"]))}
+			case num(m["proposal_id"]) > 0:
+				body = map[string]any{"proposal_id": int64(num(m["proposal_id"]))}
+			default:
+				continue
+			}
+			c.Actions = append(c.Actions, Action{Label: label, Primary: len(c.Actions) == 0, Type: Call, Method: "POST", Path: path,
+				Body: body, Done: "Matched", Clears: true})
+		}
+	}
+	if len(c.Actions) > 0 {
+		c.Body = "Which payment was it?"
+		c.Actions = append(c.Actions, dismiss(it.ID, "None of these", false))
+	} else {
+		c.Actions = []Action{dismiss(it.ID, "Got it", true)}
+	}
+	return c
+}
+
+func shorten(s string, n int) string {
+	s = strings.TrimSpace(s)
+	if r := []rune(s); len(r) > n {
+		return strings.TrimSpace(string(r[:n-1])) + "…"
+	}
+	return s
 }

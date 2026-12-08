@@ -391,3 +391,59 @@ func TestEnvConnectionStillActive(t *testing.T) {
 		t.Fatalf("unlink env: %+v %v", st, err)
 	}
 }
+
+// TestComposioCreateExpense sends the confirmed split as users (a list), or flattened when the
+// tool's schema names users__0__user_id, and reads the new expense's id; Splitwise's errors fail it.
+func TestComposioCreateExpense(t *testing.T) {
+	x := splitwise.NewExpense{Description: "Toit", CostPaise: 120050, Date: time.Date(2026, 11, 19, 12, 0, 0, 0, time.UTC), PayerID: me,
+		Shares: []splitwise.Share{{UserID: rohan, OwedPaise: 60025}, {UserID: me, OwedPaise: 60025}}}
+	for _, flat := range []bool{false, true} {
+		srv := composiotest.New(t)
+		props := map[string]any{"cost": map[string]any{}, "description": map[string]any{}, "date": map[string]any{},
+			"currency_code": map[string]any{}, "group_id": map[string]any{}}
+		if flat {
+			props["users__0__user_id"] = map[string]any{}
+		} else {
+			props["users"] = map[string]any{}
+			props["split_equally"] = map[string]any{}
+		}
+		srv.Schemas = map[string]any{"SPLITWISE_CREATE_EXPENSE": map[string]any{"type": "object", "properties": props}}
+		c := newComposio(srv)
+		ctx := context.Background()
+		acc, _ := c.Link(ctx, "money-1-1")
+		fail := false
+		srv.Allow(acc.ID, func(tool string, args map[string]any) (any, error) {
+			if fail {
+				return map[string]any{"expenses": []any{}, "errors": map[string]any{"base": []any{"Cost is invalid"}}}, nil
+			}
+			return map[string]any{"expenses": []any{map[string]any{"id": 777}}, "errors": map[string]any{}}, nil
+		})
+		id, err := c.API("money-1-1", acc.ID).CreateExpense(ctx, x)
+		if err != nil || id != 777 {
+			t.Fatalf("flat=%v: %d %v", flat, id, err)
+		}
+		args := srv.Calls()[0].Args
+		if args["cost"] != "1200.50" || args["description"] != "Toit" || args["currency_code"] != "INR" || args["group_id"].(float64) != 0 {
+			t.Fatalf("flat=%v args %+v", flat, args)
+		}
+		if _, ok := args["split_equally"]; ok {
+			t.Fatalf("split_equally sent with users: %+v", args)
+		}
+		if flat {
+			if args["users__0__user_id"].(float64) != rohan || args["users__0__owed_share"] != "600.25" ||
+				args["users__1__paid_share"] != "1200.50" || args["users"] != nil {
+				t.Fatalf("flattened: %+v", args)
+			}
+		} else {
+			us := args["users"].([]any)
+			first := us[0].(map[string]any)
+			if len(us) != 2 || first["user_id"].(float64) != rohan || first["paid_share"] != "0.00" || first["owed_share"] != "600.25" {
+				t.Fatalf("users: %+v", us)
+			}
+		}
+		fail = true
+		if _, err := c.API("money-1-1", acc.ID).CreateExpense(ctx, x); err == nil || !strings.Contains(err.Error(), "Cost is invalid") {
+			t.Fatalf("refused: %v", err)
+		}
+	}
+}

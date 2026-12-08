@@ -67,6 +67,7 @@ import money.agent.core.api.SourceKind
 import money.agent.core.api.TxnSource
 import money.agent.core.api.AskMember
 import money.agent.core.api.TxnComment
+import money.agent.core.api.SplitState
 import money.agent.core.api.TxnSources
 import money.agent.core.api.TxnView
 import java.time.OffsetDateTime
@@ -92,6 +93,8 @@ class TxnSourcesViewModel @Inject constructor(
             val comments: List<TxnComment> = emptyList(),
             /** Household members who can be asked about it ("Ask Dad"); empty when it can't be. */
             val asks: List<AskMember> = emptyList(),
+            /** The Splitwise side of a posted payment: matched, waiting, or nothing to do. */
+            val split: SplitState? = null,
             val busy: Boolean = false,
             val message: String? = null,
         ) : State
@@ -117,7 +120,8 @@ class TxnSourcesViewModel @Inject constructor(
                         if (entry != null) api.txnComments(entry).comments else api.proposalComments(t.proposalId ?: proposalId!!).comments
                     }.getOrDefault(emptyList())
                     val asks = (t.proposalId ?: proposalId)?.let { p -> runCatching { api.asks(p).members }.getOrNull() }.orEmpty()
-                    State.Loaded(t, view, comments, asks)
+                    val split = entry?.let { runCatching { api.splitState(it) }.getOrNull() }?.takeIf { it.status != "none" }
+                    State.Loaded(t, view, comments, asks, split)
                 }
             } catch (e: Exception) {
                 State.Failed(e.message ?: "Couldn't load where this came from")
@@ -160,6 +164,15 @@ class TxnSourcesViewModel @Inject constructor(
     fun setCategory(category: String, label: String) = act("Filed as $label") { api, s ->
         api.setTxnCategory(s.view?.entryId ?: error("not posted yet"), category)
     }
+
+    /** Adds the split to Splitwise as the draft shows it. */
+    fun splitAdd() = act("Added to Splitwise") { api, s -> api.splitAdd(s.split?.entryId ?: error("not split")) }
+
+    /** Matches the payment to a Splitwise item near it. */
+    fun splitMatch(linkId: Long) = act("Matched to Splitwise") { api, s -> api.splitMatch(s.split?.entryId ?: error("not split"), linkId) }
+
+    /** It isn't split after all. */
+    fun notSplit() = act("Not split: it's all yours") { api, s -> api.splitNotSplit(s.split?.entryId ?: error("not split")) }
 
     /** Puts it in (or takes it out of) a budget. */
     fun setBudget(contextId: Long, inIt: Boolean, name: String) =
@@ -213,6 +226,7 @@ private fun SourcesContent(st: TxnSourcesViewModel.State.Loaded, vm: TxnSourcesV
             Spacer(Modifier.height(12.dp))
         }
         st.view?.let { v -> item { EditPart(v, st.busy, vm) } }
+        st.split?.let { sp -> item { SplitwisePart(sp, st.busy, vm) } }
         if (st.asks.isNotEmpty()) item { AskPart(st.asks, st.busy, vm) }
         item { CommentsPart(st.comments, st.busy, vm) }
         if (t.facts.isNotEmpty()) {
@@ -359,6 +373,73 @@ private fun EditPart(v: TxnView, busy: Boolean, vm: TxnSourcesViewModel) {
                     val id = b.key.toLongOrNull() ?: return@forEach
                     val inIt = id in v.contextIds
                     FilterChip(selected = inIt, enabled = !busy, onClick = { vm.setBudget(id, !inIt, b.label) }, label = { Text(b.label) })
+                }
+            }
+        }
+        HorizontalDivider(Modifier.padding(top = 8.dp))
+    }
+}
+
+/**
+ * The Splitwise side of a split payment: matched (and how Splitwise's split differs from what was
+ * said), added from here and waiting for sync, or not on Splitwise yet, with "Add to Splitwise" (the
+ * draft's people and shares shown first), the Splitwise items near it to match, and "Not splitting".
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SplitwisePart(sp: SplitState, busy: Boolean, vm: TxnSourcesViewModel) {
+    var confirm by remember(sp.entryId) { mutableStateOf(false) }
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    Column(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text("Splitwise", style = MaterialTheme.typography.titleSmall)
+        when (sp.status) {
+            "matched" -> {
+                Text(
+                    if (sp.matchedTo.isNotBlank()) "Matched to “${sp.matchedTo}” on Splitwise" else "Matched to Splitwise",
+                    style = MaterialTheme.typography.bodySmall, color = muted,
+                )
+                if (sp.differs.isNotBlank()) Text(sp.differs, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+            }
+            "created", "creating" -> Text("Added to Splitwise; it matches here once Splitwise syncs.", style = MaterialTheme.typography.bodySmall, color = muted)
+            else -> {
+                val d = sp.draft
+                Text("You split this, but it isn't on Splitwise yet.", style = MaterialTheme.typography.bodySmall, color = muted)
+                if (d != null && d.unresolved.isNotEmpty()) {
+                    Text(
+                        d.unresolved.joinToString(", ") + (if (d.unresolved.size == 1) " isn't" else " aren't") + " among your Splitwise friends.",
+                        style = MaterialTheme.typography.bodySmall, color = muted,
+                    )
+                }
+                if (sp.error.isNotBlank()) Text("Last try: ${sp.error}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                if (confirm && d != null) {
+                    Column(
+                        Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(8.dp)).padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(listOfNotNull(d.description, d.groupName?.let { "in $it" }).joinToString(" "), style = MaterialTheme.typography.bodyMedium)
+                        Text("You paid ${Money.display(d.amountPaise)}", style = MaterialTheme.typography.bodySmall, color = muted)
+                        d.shares.forEach { s ->
+                            Row(Modifier.fillMaxWidth()) {
+                                Text(if (s.name == "You") "Your share" else s.name, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                                Text(Money.display(s.owedPaise), style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = { confirm = false; vm.splitAdd() }, enabled = !busy) { Text("Add") }
+                        TextButton(onClick = { confirm = false }, enabled = !busy) { Text("Cancel") }
+                    }
+                }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (sp.canAdd && !confirm) Button(onClick = { confirm = true }, enabled = !busy) { Text("Add to Splitwise") }
+                    sp.nearby.take(3).forEach { n ->
+                        AssistChip(
+                            onClick = { vm.splitMatch(n.linkId) },
+                            enabled = !busy,
+                            label = { Text("It's “${n.description}” ${Money.display(n.amountPaise)}", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        )
+                    }
+                    TextButton(onClick = { vm.notSplit() }, enabled = !busy) { Text("Not splitting") }
                 }
             }
         }

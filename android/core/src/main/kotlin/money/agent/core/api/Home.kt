@@ -303,6 +303,8 @@ data class TimelineRow(
     @SerialName("proposal_id") val proposalId: Long? = null,
     /** How many comments the household left on it. */
     val comments: Int = 0,
+    /** Others' shares that went to Splitwise (positive), or a settle-up received (negative). */
+    @SerialName("splitwise_paise") val splitwisePaise: Long = 0,
 )
 
 /** A comment on a transaction; [note] marks the note said or typed when it was filed. */
@@ -358,6 +360,55 @@ data class TxnView(
     @SerialName("context_ids") val contextIds: List<Long> = emptyList(),
     val comments: Int = 0,
 )
+
+/** One person's share on a Splitwise draft ("You" is the member). */
+@Serializable
+data class SplitShare(
+    @SerialName("splitwise_user_id") val userId: Long = 0,
+    val name: String = "",
+    @SerialName("owed_paise") val owedPaise: Long = 0,
+)
+
+/** The Splitwise expense "Add to Splitwise" would create for a split payment. */
+@Serializable
+data class SplitDraft(
+    val description: String = "",
+    @SerialName("amount_paise") val amountPaise: Long = 0,
+    @SerialName("group_name") val groupName: String? = null,
+    val shares: List<SplitShare> = emptyList(),
+    val unresolved: List<String> = emptyList(),
+    val ready: Boolean = false,
+    val summary: String = "",
+)
+
+/** A Splitwise item near a payment that nothing is matched to yet. */
+@Serializable
+data class SplitNearby(
+    @SerialName("splitwise_link_id") val linkId: Long,
+    val description: String = "",
+    @SerialName("amount_paise") val amountPaise: Long = 0,
+    val date: String = "",
+    val payment: Boolean = false,
+)
+
+/**
+ * The Splitwise side of a payment (GET /txn/{id}/splitwise). status: none (not split, nothing
+ * matched), waiting, creating, created (added from here, waiting for sync), matched.
+ */
+@Serializable
+data class SplitState(
+    @SerialName("entry_id") val entryId: Long = 0,
+    val status: String = "none",
+    val differs: String = "",
+    @SerialName("matched_to") val matchedTo: String = "",
+    val draft: SplitDraft? = null,
+    val nearby: List<SplitNearby> = emptyList(),
+    @SerialName("can_add") val canAdd: Boolean = false,
+    val error: String = "",
+)
+
+@Serializable
+data class SplitMatch(@SerialName("splitwise_link_id") val linkId: Long)
 
 @Serializable
 data class CategoryChoice(val category: String)

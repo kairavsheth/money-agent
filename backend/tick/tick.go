@@ -349,11 +349,16 @@ func (r *Runner) runOne(ctx context.Context, c *claimed) (any, error) {
 
 	case KindSWMatch:
 		var res splitwise.MatchResult
+		var exp splitwise.ExpectResult
 		err := db.InTx(ctx, r.Sys, func(tx pgx.Tx) (err error) {
-			res, err = splitwise.Match(ctx, tx, *c.hh, r.now())
+			if res, err = splitwise.Match(ctx, tx, *c.hh, r.now()); err != nil {
+				return
+			}
+			// Splits marked on payments wait for their Splitwise expense, and ask when none came.
+			exp, err = splitwise.Expect(ctx, tx, *c.hh, r.now())
 			return
 		})
-		return res, err
+		return map[string]any{"match": res, "expect": exp}, err
 
 	case KindBooks:
 		hh := *c.hh
