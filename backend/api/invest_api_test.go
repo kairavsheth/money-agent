@@ -162,7 +162,9 @@ func TestInvestAPI(t *testing.T) {
 func investScreen(t *testing.T, ctx context.Context, d *testdb.DB, dad, asha *phone) {
 	st, raw := asha.raw("GET", "/invest/overview?fy=2025-26")
 	var o struct {
-		Holdings []struct {
+		FY        string `json:"fy"`
+		CurrentFY string `json:"current_fy"`
+		Holdings  []struct {
 			ISIN       string `json:"isin"`
 			ValuePaise *int64 `json:"value_paise"`
 		} `json:"holdings"`
@@ -178,6 +180,9 @@ func investScreen(t *testing.T, ctx context.Context, d *testdb.DB, dad, asha *ph
 	}
 	if err := json.Unmarshal(raw, &o); st != 200 || err != nil || len(o.Holdings) == 0 || o.Rules.CanApprove || o.Rules.Drafts == 0 {
 		t.Fatalf("overview: %d %s", st, raw)
+	}
+	if o.FY != "2025-26" || o.CurrentFY == "" || o.CurrentFY == o.FY {
+		t.Fatalf("years: %q %q", o.FY, o.CurrentFY)
 	}
 	priced := false
 	for _, h := range o.Holdings {

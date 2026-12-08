@@ -77,6 +77,7 @@ type RuleState struct {
 
 type Overview struct {
 	FY          string       `json:"fy"`
+	CurrentFY   string       `json:"current_fy"` // the year running today
 	Holdings    []Holding    `json:"holdings"`
 	CostPaise   int64        `json:"cost_paise"`
 	ValuePaise  int64        `json:"value_paise"` // of the priced holdings
@@ -101,7 +102,7 @@ func Load(ctx context.Context, q db.Q, hh, member int64, admin bool, day time.Ti
 	if err != nil {
 		return nil, err
 	}
-	o := &Overview{FY: fy, Holdings: []Holding{}, BrokerCash: []BrokerCash{}, Guessed: []Guessed{}}
+	o := &Overview{FY: fy, CurrentFY: tax.FYLabel(day), Holdings: []Holding{}, BrokerCash: []BrokerCash{}, Guessed: []Guessed{}}
 	if err := o.loadHoldings(ctx, q, hh, member, day); err != nil {
 		return nil, err
 	}

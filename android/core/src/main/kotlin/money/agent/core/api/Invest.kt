@@ -8,6 +8,7 @@ import kotlinx.serialization.json.JsonElement
 @Serializable
 data class InvestOverview(
     val fy: String,
+    @SerialName("current_fy") val currentFy: String = "",
     val holdings: List<Holding> = emptyList(),
     @SerialName("cost_paise") val costPaise: Long = 0,
     @SerialName("value_paise") val valuePaise: Long = 0,

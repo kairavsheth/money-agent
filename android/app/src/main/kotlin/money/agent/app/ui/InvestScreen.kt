@@ -66,10 +66,11 @@ fun InvestScreen(vm: MainViewModel) {
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("Tax for FY ${ov.fy}", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                if (ov.previousFy.isNotBlank() && ov.fy != ov.previousFy) {
-                    TextButton(onClick = { vm.refreshInvest(ov.previousFy) }, enabled = !busy) { Text("FY ${ov.previousFy}") }
-                } else {
+                // This year offers last year (the one being filed); any other year offers this year back.
+                if (ov.fy != ov.currentFy) {
                     TextButton(onClick = { vm.refreshInvest() }, enabled = !busy) { Text("This year") }
+                } else if (ov.previousFy.isNotBlank()) {
+                    TextButton(onClick = { vm.refreshInvest(ov.previousFy) }, enabled = !busy) { Text("FY ${ov.previousFy}") }
                 }
             }
         }
