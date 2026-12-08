@@ -1036,3 +1036,9 @@ func parseStaff(t string, amt int64, in *Intent) int64 {
 	}
 	return amt
 }
+
+// AmountIn is the amount words say ("6,000", "5k", "paanch hazaar"), read by code; 0 when none.
+func AmountIn(text string) int64 {
+	p, _, _ := findAmount(normalise(text))
+	return p
+}
