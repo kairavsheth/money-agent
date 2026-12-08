@@ -6,11 +6,9 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.location.Geocoder
 import android.location.Location
-import android.location.LocationListener
 import android.location.LocationManager
 import android.os.Build
 import android.os.CancellationSignal
-import android.os.Looper
 import android.util.Log
 import androidx.core.content.ContextCompat
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -35,8 +33,8 @@ import kotlin.math.abs
 /**
  * Where the phone is, kept cheaply so payments can say where they happened.
  *
- * Battery: no GPS. It listens to the passive provider (fixes other apps already asked for, at no
- * cost), asks the network provider (Wi-Fi and cell towers) once when an alert arrives without a
+ * Battery: no GPS and no standing listener. It reads the last fix any app already asked for (free),
+ * asks the network provider (Wi-Fi and cell towers) once when an alert arrives without a
  * recent fix, and once every [LocationWorker] run (about every 30 minutes, skipped when a recent
  * fix exists). Fixes are named by the phone's own geocoder (area and city) and kept here for
  * [KEEP_HOURS]; the backend clusters them into places and drops the raw fixes after 30 days.
@@ -46,7 +44,6 @@ import kotlin.math.abs
 class LocationTracker @Inject constructor(@ApplicationContext private val context: Context) {
     private val prefs = context.getSharedPreferences("locations", Context.MODE_PRIVATE)
     private val lock = Any()
-    private var passiveOn = false
 
     @Serializable
     data class Stored(
@@ -70,22 +67,23 @@ class LocationTracker @Inject constructor(@ApplicationContext private val contex
 
     private val manager: LocationManager? get() = context.getSystemService(LocationManager::class.java)
 
-    /** Free fixes: whatever other apps already asked for. Safe to call again. */
+    /**
+     * Free fix: the last one any app on the phone asked for, read without registering a listener,
+     * so nothing keeps this app running. Kept when it is newer than the newest stored fix.
+     */
     @SuppressLint("MissingPermission")
-    fun startPassive() {
-        if (!permitted() || passiveOn) return
-        val lm = manager ?: return
-        runCatching {
-            lm.requestLocationUpdates(LocationManager.PASSIVE_PROVIDER, PASSIVE_MIN_MS, PASSIVE_MIN_M, passive, Looper.getMainLooper())
-            passiveOn = true
-        }.onFailure { Log.w(TAG, "passive location", it) }
+    private fun lastKnown(): Stored? {
+        if (!permitted()) return null
+        val loc = runCatching { manager?.getLastKnownLocation(LocationManager.PASSIVE_PROVIDER) }.getOrNull() ?: return null
+        val newest = all().lastOrNull()
+        if (newest != null && loc.time <= newest.at) return newest
+        return keep(loc, geocode = false)
     }
-
-    private val passive = LocationListener { loc -> keep(loc, geocode = false) }
 
     /** The stored fix nearest [at] within [NEAR_MS], asking for a fresh one when [at] is just now. */
     suspend fun fixFor(at: Instant): LocationFix? {
         if (!permitted()) return null
+        lastKnown()
         nearest(at)?.let { return it }
         if (abs(System.currentTimeMillis() - at.toEpochMilli()) > FRESH_MS) return null
         return current()?.let { nearest(at) }
@@ -94,6 +92,7 @@ class LocationTracker @Inject constructor(@ApplicationContext private val contex
     /** A fresh low-power fix, unless one from the last [RECENT_MS] is kept. Null without permission. */
     suspend fun refresh(): Stored? {
         if (!permitted()) return null
+        lastKnown()
         all().lastOrNull()?.takeIf { System.currentTimeMillis() - it.at < RECENT_MS }?.let { return it }
         return current()
     }
@@ -193,8 +192,6 @@ class LocationTracker @Inject constructor(@ApplicationContext private val contex
         private const val KEY = "fixes"
         private const val KEEP_HOURS = 48
         private const val MAX_KEPT = 400
-        private const val PASSIVE_MIN_MS = 5 * 60_000L
-        private const val PASSIVE_MIN_M = 100f
         private const val NEAR_MS = 15 * 60_000L
         private const val FRESH_MS = 10 * 60_000L
         private const val RECENT_MS = 20 * 60_000L

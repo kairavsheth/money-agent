@@ -25,7 +25,6 @@ class LocationWorker @AssistedInject constructor(
 ) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
         if (!tracker.permitted()) return Result.success()
-        tracker.startPassive()
         tracker.refresh()
         val api = engine.api() ?: return Result.success()
         return runCatching { tracker.upload(api) }.fold({ Result.success() }, { Result.retry() })

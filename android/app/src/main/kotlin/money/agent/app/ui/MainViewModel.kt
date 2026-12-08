@@ -16,7 +16,6 @@ import money.agent.app.data.AnswerDao
 import money.agent.app.data.CaptureDao
 import money.agent.app.data.Settings
 import money.agent.app.security.DeviceKey
-import money.agent.app.service.KeepAliveService
 import money.agent.app.sync.SyncEngine
 import money.agent.app.sync.SyncScheduler
 import money.agent.app.update.Updater
@@ -124,7 +123,6 @@ class MainViewModel @Inject constructor(
         )
         settings.saveRegistration(Settings.Registration(url, res.deviceId, res.memberId, res.householdId))
         SyncScheduler.schedulePeriodic(app)
-        KeepAliveService.start(app)
         engine.refreshTemplates()
         "Registered as device ${res.deviceId}"
     }

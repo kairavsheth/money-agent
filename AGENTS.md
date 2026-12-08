@@ -319,7 +319,7 @@ Deferred until the app is shared beyond this household: scam watch for older mem
 
 - On Android 13 and later, open App info, choose "Allow restricted settings", then grant notification access and the SMS permissions.
 - Exempt the app from battery optimisation and enable autostart on phones from makers that kill background apps.
-- Run a foreground service for the listener. Send a heartbeat to the backend every 6 hours. The backend alerts the owner if heartbeats stop.
+- Do not run a foreground service (Kairav, 2026-12-08: the app must work passively, never show as active in the background). Send a heartbeat to the backend every 6 hours. The backend alerts the owner if heartbeats stop.
 
 ## Cost guardrails
 

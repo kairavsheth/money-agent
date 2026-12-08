@@ -354,7 +354,6 @@ private fun SetupScreen(vm: MainViewModel) {
                 "Wi-Fi and cell location only, no GPS. Places each payment (area and city) and spots trips.",
                 style = MaterialTheme.typography.bodySmall,
             )
-            LaunchedEffect(tick) { if (locations.permitted()) locations.startPassive() }
         }
         item {
             Check("Not stopped by battery saving", tick.let { Health.batteryUnrestricted(context) }) {

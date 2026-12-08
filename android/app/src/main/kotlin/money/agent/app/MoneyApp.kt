@@ -18,7 +18,5 @@ class MoneyApp : Application(), Configuration.Provider {
     override fun onCreate() {
         super.onCreate()
         Channels.create(this)
-        // Free fixes other apps already asked for, while the process lives (KeepAliveService).
-        locations.startPassive()
     }
 }

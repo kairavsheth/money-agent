@@ -1,6 +1,7 @@
 package money.agent.app.capture
 
 import android.app.Notification
+import android.content.ComponentName
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import dagger.hilt.android.AndroidEntryPoint
@@ -20,6 +21,12 @@ class TxnNotificationListener : NotificationListenerService() {
     @Inject lateinit var processor: CaptureProcessor
     @Inject lateinit var registry: TemplateRegistry
     @Inject @AppScope lateinit var scope: CoroutineScope
+
+    // The system binds this listener itself, so no foreground service is needed to keep it. If a
+    // battery saver unbinds it, ask to be bound again (Android rebinds when it can).
+    override fun onListenerDisconnected() {
+        requestRebind(ComponentName(this, TxnNotificationListener::class.java))
+    }
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
         if (sbn.packageName !in registry.notificationPackages) return
