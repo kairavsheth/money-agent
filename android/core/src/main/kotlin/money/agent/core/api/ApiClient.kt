@@ -237,6 +237,19 @@ class ApiClient(
 
     fun dismissStaff(id: Long): StaffMember = call("POST", "/staff/$id/dismiss", null, null, StaffMember.serializer())
 
+    /** Loans and gifts with people outside the household. */
+    fun peopleLedger(): PeopleLedger = call("GET", "/people/ledger", null, null, PeopleLedger.serializer())
+
+    fun recordLoan(l: NewLoan): LedgerEvent = call("POST", "/people/loans", l, NewLoan.serializer(), LedgerEvent.serializer())
+
+    fun forgiveLoan(f: ForgiveLoan): LedgerEvent = call("POST", "/people/forgive", f, ForgiveLoan.serializer(), LedgerEvent.serializer())
+
+    fun addGift(g: NewGift): LedgerEvent = call("POST", "/people/gifts", g, NewGift.serializer(), LedgerEvent.serializer())
+
+    fun deleteGift(id: Long) {
+        call<Unit, Unit>("DELETE", "/people/gifts/$id", null, null, null)
+    }
+
     /** The weekly two-minute review. */
     fun weekReview(): WeekReview = call("GET", "/review/week", null, null, WeekReview.serializer())
 

@@ -112,6 +112,7 @@ func (s *Server) Handler() http.Handler {
 	s.foundRoutes(mux)
 	s.n3Routes(mux)
 	s.allowanceRoutes(mux)
+	s.peopleRoutes(mux)
 	s.splitwiseRoutes(mux)
 	s.homeRoutes(mux)
 	s.sourceRoutes(mux)

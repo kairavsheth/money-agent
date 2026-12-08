@@ -17,6 +17,7 @@ import (
 	"github.com/kairavsheth/money-agent/backend/db"
 	"github.com/kairavsheth/money-agent/backend/inbox"
 	"github.com/kairavsheth/money-agent/backend/ledger"
+	"github.com/kairavsheth/money-agent/backend/people"
 	"github.com/kairavsheth/money-agent/backend/splitwise"
 )
 
@@ -200,7 +201,10 @@ func Apply(ctx context.Context, q db.Q, c Caller, a Answer, now time.Time) (Answ
 		if pr.entryID != nil {
 			return res, fmt.Errorf("%w: this transaction is already in the books; change its category instead", ErrInvalid)
 		}
-		return res, finish("rejected")
+		if err := finish("rejected"); err != nil {
+			return res, err
+		}
+		return res, people.Sync(ctx, q, a.ProposalID)
 	case "confirm", "change":
 	default:
 		return res, fmt.Errorf("%w: action must be confirm, change, reject or who", ErrInvalid)
@@ -226,7 +230,8 @@ func Apply(ctx context.Context, q db.Q, c Caller, a Answer, now time.Time) (Answ
 		}
 	} else {
 		cat := strings.TrimSpace(a.Category)
-		if !categoryName.MatchString(cat) {
+		loan := people.IsLoan(cat)
+		if !categoryName.MatchString(cat) && !loan {
 			return res, fmt.Errorf("%w: category must look like Expenses:Food:Dining or Income:Salary", ErrInvalid)
 		}
 		// A refund (credit) may go back to an expense account; a debit is never income.
@@ -237,7 +242,12 @@ func Apply(ctx context.Context, q db.Q, c Caller, a Answer, now time.Time) (Answ
 		if strings.HasPrefix(cat, "Income:") {
 			kind = "income"
 		}
-		if catID, err = ledger.EnsureAccount(ctx, q, c.HouseholdID, cat, kind, nil); err != nil {
+		if loan {
+			// Money lent to or borrowed from a person: the payer's own loan account for them.
+			if catID, err = people.AccountForCategory(ctx, q, c.HouseholdID, member, cat, deref(pr.counterparty)); err != nil {
+				return res, fmt.Errorf("%w: %v", ErrInvalid, err)
+			}
+		} else if catID, err = ledger.EnsureAccount(ctx, q, c.HouseholdID, cat, kind, nil); err != nil {
 			return res, err
 		}
 		guess := sugg
@@ -255,10 +265,23 @@ func Apply(ctx context.Context, q db.Q, c Caller, a Answer, now time.Time) (Answ
 	if err := splitwise.Recategorized(ctx, q, c.HouseholdID, *res.EntryID); err != nil {
 		return res, err
 	}
-	if err := Remember(ctx, q, c.HouseholdID, pr.merchant, catID, newStatus == "confirmed", now); err != nil {
+	// A loan is never learned as the payee's usual category (it would be auto-posted next time); the
+	// card offers it from the open loan instead.
+	var catName string
+	if err := q.QueryRow(ctx, `SELECT name FROM account WHERE id = $1`, catID).Scan(&catName); err != nil {
 		return res, err
 	}
-	return res, finish(newStatus)
+	if !people.IsLoan(catName) {
+		if err := Remember(ctx, q, c.HouseholdID, pr.merchant, catID, newStatus == "confirmed", now); err != nil {
+			return res, err
+		}
+	}
+	if err := finish(newStatus); err != nil {
+		return res, err
+	}
+	// Filed to a loan account or a gift category: the people ledger records it (any other filing
+	// drops a row it had).
+	return res, people.Sync(ctx, q, a.ProposalID)
 }
 
 // proposalRow is what posting a proposal needs.
@@ -597,4 +620,11 @@ func sharedAnswered(ctx context.Context, q db.Q, c Caller, a Answer, payer int64
 	_, err = inbox.Open(ctx, q, inbox.Item{HouseholdID: c.HouseholdID, MemberID: &to, Kind: "shared_answer",
 		DedupeKey: fmt.Sprintf("shared_answer:%d:%d:%d", a.ProposalID, c.MemberID, now.Unix()), Title: title, Payload: payload})
 	return err
+}
+
+func deref(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
 }

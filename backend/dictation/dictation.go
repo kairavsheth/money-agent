@@ -24,6 +24,7 @@ import (
 	"github.com/kairavsheth/money-agent/backend/ingest"
 	"github.com/kairavsheth/money-agent/backend/ledger"
 	"github.com/kairavsheth/money-agent/backend/oblig"
+	"github.com/kairavsheth/money-agent/backend/people"
 	"github.com/kairavsheth/money-agent/backend/splitwise"
 	"github.com/kairavsheth/money-agent/backend/staff"
 	"github.com/kairavsheth/money-agent/backend/storage"
@@ -78,6 +79,7 @@ const (
 	OutLinkedCapture = "linked_capture"
 	OutFloat         = "float"
 	OutStaff         = "staff"
+	OutPeople        = "people"
 	OutObligation    = "obligation"
 	OutReminder      = "reminder"
 	OutAnswer        = "answer"
@@ -370,6 +372,10 @@ func (s *Service) decide(ctx context.Context, tx pgx.Tx, c capture.Caller, id in
 		return s.float(ctx, tx, c, id, transcript, in, by, at, ask)
 	case Staff:
 		return s.staffEvent(ctx, tx, c, id, transcript, in, by, at, ask)
+	case Loan:
+		return s.loan(ctx, tx, c, id, transcript, in, by, at, ask)
+	case Gift:
+		return s.gift(ctx, tx, c, id, transcript, in, by, at, ask)
 	case Reminder:
 		return s.reminder(ctx, tx, c, id, transcript, in, by, at, ask)
 	case Context:
@@ -989,4 +995,104 @@ func (s *Service) context(ctx context.Context, tx pgx.Tx, c capture.Caller, id i
 	}
 	return save(ctx, tx, id, transcript, in, by, "done", OutContext, map[string]any{"context_id": cid,
 		"message": msg + ". Confirm it on the Contexts screen."})
+}
+
+// ---------------------------------------------------------------------------
+// Loans and gifts with people (backend/people)
+
+func personTitle(p string) string {
+	words := strings.Fields(p)
+	for i, w := range words {
+		words[i] = strings.ToUpper(w[:1]) + w[1:]
+	}
+	return strings.Join(words, " ")
+}
+
+// loan: the member's own words record it. A UPI or bank payment already captured is filed from its
+// card (the words pick the loan for it); cash moves from or into their wallet; "owes me" opens it
+// against opening balances.
+func (s *Service) loan(ctx context.Context, tx pgx.Tx, c capture.Caller, id int64, transcript string, in Intent, by string, at time.Time, ask askFn) (Response, error) {
+	if in.AmountPaise <= 0 {
+		return ask("How much?", nil)
+	}
+	if in.Person == "" {
+		return ask("With whom?", nil)
+	}
+	person := personTitle(in.Person)
+	ms, err := members(ctx, tx, c.HouseholdID)
+	if err != nil {
+		return Response{}, err
+	}
+	if resolvePerson(in.Person, ms) != nil {
+		return ask(person+" is in the household: money between members is a transfer or a cash float, not a loan.", nil)
+	}
+	result := map[string]any{"person": person, "kind": in.LoanKind}
+	if in.PaidWith == "" && !in.LoanEarlier && (in.LoanKind == people.Lent || in.LoanKind == people.RepaidByMe) {
+		// The payment may already have come in by SMS or notification: put the loan on it.
+		pid, err := findCapture(ctx, tx, c, in.AmountPaise, at)
+		if err != nil {
+			return Response{}, err
+		}
+		if pid != nil {
+			dir := people.DirLent
+			if in.LoanKind == people.RepaidByMe {
+				dir = people.DirBorrowed
+			}
+			acc, _, err := people.EnsureLoanAccount(ctx, tx, c.HouseholdID, c.MemberID, person, dir)
+			if err != nil {
+				return ask("Couldn't record this: "+err.Error(), nil)
+			}
+			if _, err := tx.Exec(ctx, `UPDATE txn_proposal SET suggested_account_id = $2 WHERE id = $1 AND status = 'pending'`, *pid, acc); err != nil {
+				return Response{}, err
+			}
+			if _, err := tx.Exec(ctx, `UPDATE dictation SET proposal_id = $2 WHERE id = $1`, id, *pid); err != nil {
+				return Response{}, err
+			}
+			result["proposal_id"] = *pid
+			result["message"] = "Already captured from your bank alert: its card now suggests the loan."
+			return save(ctx, tx, id, transcript, in, by, "done", OutLinkedCapture, result)
+		}
+	}
+	how := "cash"
+	if in.LoanEarlier {
+		how = "earlier"
+	}
+	e, err := people.RecordLoan(ctx, tx, c.HouseholdID, c.MemberID, people.LoanInput{Person: person, Kind: in.LoanKind,
+		AmountPaise: in.AmountPaise, How: how}, "member", at)
+	if err != nil {
+		if errors.Is(err, people.ErrInvalid) {
+			return ask(strings.TrimPrefix(err.Error(), "invalid: "), nil)
+		}
+		return Response{}, err
+	}
+	result["event_id"] = e.ID
+	result["entry_id"] = e.EntryID
+	result["message"] = "Recorded"
+	return save(ctx, tx, id, transcript, in, by, "done", OutPeople, result)
+}
+
+// gift: a gift given in cash goes through the usual card (filed as a gift, from the wallet); one
+// given by bank shows up from the bank; one received is noted (an envelope or a thing).
+func (s *Service) gift(ctx context.Context, tx pgx.Tx, c capture.Caller, id int64, transcript string, in Intent, by string, at time.Time, ask askFn) (Response, error) {
+	if in.Person == "" {
+		return ask("Who was the gift for, or from?", nil)
+	}
+	person := personTitle(in.Person)
+	if in.GiftDir == "given" {
+		in.Intent, in.Category, in.Counterparty = Expense, people.GiftsExpense, person
+		if in.What == "" && in.Occasion != "" {
+			in.What = in.Occasion + " gift"
+		}
+		return s.expense(ctx, tx, c, id, transcript, in, by, at, ask)
+	}
+	e, err := people.AddGift(ctx, tx, c.HouseholdID, c.MemberID, people.GiftInput{Person: person, Direction: "received",
+		AmountPaise: in.AmountPaise, Occasion: in.Occasion, On: at.In(IST).Format("2006-01-02")}, "member", at)
+	if err != nil {
+		if errors.Is(err, people.ErrInvalid) {
+			return ask(strings.TrimPrefix(err.Error(), "invalid: "), nil)
+		}
+		return Response{}, err
+	}
+	return save(ctx, tx, id, transcript, in, by, "done", OutPeople, map[string]any{"person": person, "event_id": e.ID,
+		"message": "Noted: " + person + " gave " + splitwise.Rupees(in.AmountPaise)})
 }

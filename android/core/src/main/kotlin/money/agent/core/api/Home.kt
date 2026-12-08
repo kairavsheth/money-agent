@@ -182,6 +182,8 @@ data class CardAsk(
     val chips: List<CardChip> = emptyList(),
     val steps: List<CardStep> = emptyList(),
     val p1: Double = 0.0,
+    /** A line about the person on the other side ("Ravi owes you ₹5,000 from loans"). */
+    val note: String? = null,
 ) {
     /** The answers with every sure step filled on the way, and the next question (null: file it). */
     fun next(fills: Map<String, String>): Pair<Map<String, String>, CardStep?> {
@@ -280,6 +282,8 @@ data class CardAction(
          * from. Nothing is sent until the member presses send there.
          */
         const val EMAIL = "email"
+        /** Opens the share sheet with [text]: a message the member sends themselves (a loan reminder). */
+        const val SHARE = "share"
     }
 }
 

@@ -10,6 +10,7 @@ import (
 
 	"github.com/kairavsheth/money-agent/backend/capture"
 	"github.com/kairavsheth/money-agent/backend/categorize"
+	"github.com/kairavsheth/money-agent/backend/people"
 )
 
 // A payment card asks for a few slots: what it was (category), who it was for, who it was split
@@ -69,6 +70,9 @@ type Ask struct {
 	Steps []Step `json:"steps"`
 	// P1: how likely the top answer is (0 for a payee never filed), for ordering cards.
 	P1 float64 `json:"p1"`
+	// Note: a line about the person on the other side ("Ravi owes you ₹5,000", "Ravi gave you
+	// ₹5,100 at the wedding, Feb 2025"), shown under the question.
+	Note string `json:"note,omitempty"`
 }
 
 // Past is one earlier filed answer for the same payee (newest first).
@@ -266,6 +270,14 @@ func buildAsk(p capture.Proposal, t *Txn, env Env) Ask {
 		}
 	}
 
+	h, person := env.People[p.ID]
+	if person {
+		a.Note = personNote(p, h)
+		if !filed {
+			mergePersonChips(&a, p, h, spend, ranked, total, len(hist))
+		}
+	}
+
 	// Step 1: what it was.
 	cat := Step{Slot: SlotCategory, Question: "What was it?", Search: true}
 	if !spend {
@@ -293,6 +305,29 @@ func buildAsk(p capture.Proposal, t *Txn, env Env) Ask {
 		for _, o := range cats {
 			addCat(o.Key)
 		}
+		if person {
+			// Money with a person: the loan and gift answers, first for a payee never filed before,
+			// else after this payee's usual categories.
+			po := personOptions(p, h, spend)
+			at := 0
+			if len(hist) > 0 {
+				at = len(catRanked)
+				if at > len(order) {
+					at = len(order)
+				}
+			}
+			var keep []Option
+			for _, o := range order {
+				dup := false
+				for _, x := range po {
+					dup = dup || x.Key == o.Key
+				}
+				if !dup {
+					keep = append(keep, o)
+				}
+			}
+			order = append(append(append([]Option{}, keep[:min(at, len(keep))]...), po...), keep[min(at, len(keep)):]...)
+		}
 		for i, o := range order {
 			c := Chip{Label: o.Label, Fills: Fills{SlotCategory: o.Key}, Primary: i == 0 && (len(hist) > 0 || p.Suggested != nil)}
 			if i < maxChips {
@@ -304,6 +339,16 @@ func buildAsk(p capture.Proposal, t *Txn, env Env) Ask {
 	}
 	a.Steps = append(a.Steps, cat)
 
+	if spend && person {
+		// A loan is the member's own and never part of a plan or a split: nothing more to ask.
+		for _, k := range []string{h.LentKey, h.BorrowKey} {
+			a.Steps = append(a.Steps,
+				Step{Slot: SlotFor, Question: "Who was it for?", When: Fills{SlotCategory: k}, Sure: true,
+					Chips: []Chip{{Label: "Just me", Fills: Fills{SlotFor: "me"}, Primary: true}}},
+				Step{Slot: SlotContext, Question: "Part of a plan?", When: Fills{SlotCategory: k}, Sure: true,
+					Chips: []Chip{{Label: "Not part of a plan", Fills: Fills{SlotContext: "none"}, Primary: true}}})
+		}
+	}
 	if spend {
 		a.Steps = append(a.Steps, forSteps(p, hist, list, cat, env)...)
 		// "Split with who?" for each category it may be, from who the member splits that with.
@@ -710,4 +755,111 @@ func groupPeople(env Env, key string) []string {
 		}
 	}
 	return nil
+}
+
+// personOptions: the loan and gift answers for a payment with a person, most likely first.
+func personOptions(p capture.Proposal, h people.Hint, spend bool) []Option {
+	first := strings.Fields(h.Person + " ")[0]
+	var out []Option
+	if spend {
+		if h.OwePaise > 0 && p.AmountPaise <= h.OwePaise {
+			out = append(out, Option{Key: h.BorrowKey, Label: "Paid " + first + " back"})
+		}
+		out = append(out, Option{Key: h.LentKey, Label: "Lent to " + first}, Option{Key: people.GiftsExpense, Label: "Gift to " + first})
+		if h.Signal == "gift" {
+			out[len(out)-1], out[len(out)-2] = out[len(out)-2], out[len(out)-1]
+		}
+		return out
+	}
+	if h.LentPaise > 0 && p.AmountPaise <= h.LentPaise {
+		out = append(out, Option{Key: h.LentKey, Label: first + " paid back"})
+	}
+	out = append(out, Option{Key: h.BorrowKey, Label: "Borrowed from " + first}, Option{Key: people.GiftsIncome, Label: "Gift from " + first})
+	if h.Signal == "gift" {
+		out[len(out)-1], out[len(out)-2] = out[len(out)-2], out[len(out)-1]
+	}
+	return out
+}
+
+// mergePersonChips puts the loan answer a payment almost certainly is in front of the payee's usual
+// answers: paying back an open loan (the amount fits what is open), or loan or gift words in what
+// the payment said. Nothing is added on a guess alone, so a shop paid by a person's UPI ID still
+// gets its usual chips.
+func mergePersonChips(a *Ask, p capture.Proposal, h people.Hint, spend bool, ranked []cand, total float64, n int) {
+	first := strings.Fields(h.Person + " ")[0]
+	var c *Chip
+	sure := false
+	switch {
+	case spend && h.OwePaise > 0 && p.AmountPaise <= h.OwePaise && h.Signal != "gift":
+		c = &Chip{Label: "Paid " + first + " back", Fills: Fills{SlotCategory: h.BorrowKey, SlotFor: "me"}}
+		sure = h.SplitwisePaise == 0
+		a.Question = "Paying " + first + " back?"
+	case !spend && h.LentPaise > 0 && p.AmountPaise <= h.LentPaise && h.Signal != "gift":
+		c = &Chip{Label: first + " paid back", Fills: Fills{SlotCategory: h.LentKey}}
+		// With a Splitwise balance too, it may be a settle-up: not sure.
+		sure = h.SplitwisePaise == 0
+		a.Question = first + " paying you back?"
+	case h.Signal == "loan" && spend:
+		c = &Chip{Label: "Lent to " + first, Fills: Fills{SlotCategory: h.LentKey, SlotFor: "me"}}
+	case h.Signal == "loan":
+		c = &Chip{Label: "Borrowed from " + first, Fills: Fills{SlotCategory: h.BorrowKey}}
+	case h.Signal == "gift" && spend:
+		c = &Chip{Label: "Gift to " + first, Fills: Fills{SlotCategory: people.GiftsExpense}}
+	case h.Signal == "gift":
+		c = &Chip{Label: "Gift from " + first, Fills: Fills{SlotCategory: people.GiftsIncome}}
+	}
+	if c == nil {
+		return
+	}
+	if spend && contains(a.Slots, SlotContext) && c.Fills[SlotFor] == "me" {
+		c.Fills[SlotContext] = "none"
+	}
+	c.Primary = true
+	// The history agrees (or there is none): one chip. Otherwise it leads the usual ones.
+	histSure := total > 0 && n >= sureMin && ranked[0].w/total >= sureP
+	agrees := total > 0 && ranked[0].fills[SlotCategory] == c.Fills[SlotCategory]
+	if (sure || h.Signal != "") && (total == 0 || agrees) || histSure && agrees {
+		c.Label = "Yes, " + c.Label
+		a.Chips = []Chip{*c}
+		if a.Question == "" || a.Question == "Which was it?" || a.Question == "Same as usual?" {
+			a.Question = "Is it this?"
+		}
+		return
+	}
+	out := []Chip{*c}
+	for _, x := range a.Chips {
+		if x.Fills[SlotCategory] == c.Fills[SlotCategory] || len(out) == maxChips {
+			continue
+		}
+		x.Primary = false
+		x.Label = strings.TrimPrefix(x.Label, "Yes, ")
+		out = append(out, x)
+	}
+	a.Chips = out
+	if a.Question == "" || a.Question == "Same as usual?" {
+		a.Question = "Which was it?"
+	}
+}
+
+func contains(xs []string, x string) bool {
+	for _, y := range xs {
+		if y == x {
+			return true
+		}
+	}
+	return false
+}
+
+// personNote: what is open with the person, or what they gave last (so a gift back can match it).
+func personNote(p capture.Proposal, h people.Hint) string {
+	first := strings.Fields(h.Person + " ")[0]
+	switch {
+	case h.LentPaise > 0:
+		return first + " owes you " + Rupees(h.LentPaise) + " from loans"
+	case h.OwePaise > 0:
+		return "You owe " + first + " " + Rupees(h.OwePaise) + " from loans"
+	case p.Direction == "debit" && h.TheyGave != "":
+		return first + " gave you " + h.TheyGave
+	}
+	return ""
 }

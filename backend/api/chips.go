@@ -139,9 +139,9 @@ func splitPrior(ctx context.Context, q db.Q, hh, me int64, now time.Time) (map[s
 	return out, rows.Err()
 }
 
-// people: everyone the member can name on a split: household members, Splitwise friends and the
+// nameable: everyone the member can name on a split: household members, Splitwise friends and the
 // contacts imported from their phone (with nicknames).
-func people(ctx context.Context, q db.Q, c capture.Caller, env home.Env) ([]contacts.Person, error) {
+func nameable(ctx context.Context, q db.Q, c capture.Caller, env home.Env) ([]contacts.Person, error) {
 	var out []contacts.Person
 	for _, m := range env.Members {
 		if m.ID != c.MemberID {
@@ -240,7 +240,7 @@ func (s *Server) replyStep(ctx context.Context, tx pgx.Tx, c capture.Caller, p c
 			merged[home.SlotFor] = f.For
 		}
 		if len(f.SplitWith) > 0 {
-			everyone, err := people(ctx, tx, c, env)
+			everyone, err := nameable(ctx, tx, c, env)
 			if err != nil {
 				return 0, nil, err
 			}

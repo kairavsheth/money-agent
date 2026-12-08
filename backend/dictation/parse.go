@@ -31,6 +31,8 @@ const (
 	Question = "question"
 	Context  = "context"
 	Staff    = "staff"
+	Loan     = "loan"
+	Gift     = "gift"
 	Unknown  = "unknown"
 )
 
@@ -58,6 +60,14 @@ type Intent struct {
 	// Staff: pay or leave for someone who works for the household (Person: a name or a role word).
 	StaffKind string  `json:"staff_kind,omitempty"` // salary | advance | bonus | leave | "" (pay: salary when it fits, else asked)
 	Days      float64 `json:"days,omitempty"`
+
+	// Loan with a person outside the household (Person): lent | borrowed | repaid_to_me | repaid_by_me,
+	// and whether it is from before the app (LoanEarlier: "Ravi owes me 10,000").
+	LoanKind    string `json:"loan_kind,omitempty"`
+	LoanEarlier bool   `json:"loan_earlier,omitempty"`
+	// Gift to or from a person (Person): given | received, at an occasion.
+	GiftDir  string `json:"gift_dir,omitempty"`
+	Occasion string `json:"occasion,omitempty"`
 
 	// Reminder.
 	ReminderKind string `json:"reminder_kind,omitempty"` // refund | todo
@@ -128,6 +138,12 @@ func Parse(transcript string, now time.Time) Intent {
 	case amt > 0 && isBudgetContext(t):
 		in.Intent = Context
 		parseBudgetContext(t, amtText, today, &in)
+	case amt > 0 && isLoan(t):
+		in.Intent = Loan
+		parseLoan(t, &in)
+	case amt > 0 && isGift(t):
+		in.Intent = Gift
+		parseGift(t, &in)
 	case isStaff(t, amt):
 		in.Intent = Staff
 		in.AmountPaise = parseStaff(t, amt, &in)
@@ -155,7 +171,7 @@ func Parse(transcript string, now time.Time) Intent {
 		in.Confidence = 0.2
 		in.Unsure = append(in.Unsure, "no amount or known phrase")
 	}
-	if (in.Intent == Expense || in.Intent == Split || in.Intent == Float || in.Intent == Staff && in.StaffKind != "leave") && in.AmountPaise <= 0 {
+	if (in.Intent == Expense || in.Intent == Split || in.Intent == Float || in.Intent == Loan || in.Intent == Gift || in.Intent == Staff && in.StaffKind != "leave") && in.AmountPaise <= 0 {
 		in.unsure("no amount", 0.3)
 	}
 	return in
@@ -171,6 +187,9 @@ var (
 	months   = `(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*`
 	monthRe  = regexp.MustCompile(`^\s*` + months + `\b`)
 	monthEnd = regexp.MustCompile(months + `\s*$`)
+	// A bare 20xx is a year only where a year goes ("in 2025", "since 2024", "march 2025"); otherwise
+	// "lent Ravi 2000" is ₹2,000.
+	yearLead = regexp.MustCompile(`\b(in|since|year|of|till|until|by|fy|ay|before|after|from|during)\s*$`)
 	acctLead = regexp.MustCompile(`(ending|ending in|card|a/c|acct|account|xx|no\.?|number|ending with|last)\s*$`)
 )
 
@@ -200,7 +219,7 @@ func findAmount(t string) (int64, string, int) {
 		if m[2] < 0 && m[6] < 0 && m[8] < 0 {
 			// A bare number: skip dates, times, ordinals and account numbers.
 			if ordinal.MatchString(t[numE:]) || monthRe.MatchString(after) || monthEnd.MatchString(before) ||
-				acctLead.MatchString(before) || (len(num) == 4 && !strings.ContainsAny(num, ",.") && strings.HasPrefix(num, "20")) {
+				acctLead.MatchString(before) || (len(num) == 4 && !strings.ContainsAny(num, ",.") && strings.HasPrefix(num, "20") && yearLead.MatchString(before)) {
 				continue
 			}
 		}
@@ -1035,6 +1054,95 @@ func parseStaff(t string, amt int64, in *Intent) int64 {
 		in.What = cleanWhat(m[1])
 	}
 	return amt
+}
+
+// ---------------------------------------------------------------------------
+// Loans and gifts with people outside the household: "lent Ravi 2000 cash", "borrowed 5k from
+// Ravi", "Ravi paid me back 2000", "Ravi owes me 10000 from March", "gave Priya 2100 shagun",
+// "the Mehtas gave 5100 at the wedding".
+
+var (
+	loanRepaidToMe = regexp.MustCompile(`\b([a-z]+)\s+(?:paid|gave|returned|sent)\s+(?:me\s+)?(?:back|(?:.*\bback\b))|\bgot\b.*\bback\s+from\s+([a-z]+)|\b([a-z]+)\s+(?:ne\s+)?(?:.*\s)?(?:wapas|vapas|lauta)\s+(?:kiye|kiya|diye|diya|de diye)`)
+	loanRepaidByMe = regexp.MustCompile(`\b(?:paid|gave|returned|sent)\s+([a-z]+)\s+(?:.*\s)?back\b|\b(?:paid|gave|returned)\s+(?:.*\s)?back\s+to\s+([a-z]+)|\breturned\s+(?:.*\s)?to\s+([a-z]+)`)
+	loanLent       = regexp.MustCompile(`\blent\s+(?:to\s+)?([a-z]+)|\blend\s+([a-z]+)|\bloan(?:ed)?\s+to\s+([a-z]+)|\b(?:gave|given)\s+([a-z]+)\b.*\b(?:loan|udhaa?r)\b|\b(?:gave|given)\b.*\b(?:loan|udhaa?r)\s+to\s+([a-z]+)|\b([a-z]+)\s+ko\b.*\budhaa?r\s+(?:diya|diye|de diya|di)`)
+	loanBorrowed   = regexp.MustCompile(`\bborrowed\b.*\bfrom\s+([a-z]+)|\bloan\s+from\s+([a-z]+)|\b([a-z]+)\s+se\b.*\budhaa?r\s+(?:liya|liye|li|le liya)`)
+	loanOwesMe     = regexp.MustCompile(`\b([a-z]+)\s+owes\s+(?:me|us)\b`)
+	loanIOwe       = regexp.MustCompile(`\b(?:i|we)\s+owe\s+([a-z]+)\b`)
+	giftReceived   = regexp.MustCompile(`\b(?:the\s+)?([a-z]+)\s+(?:gave|sent|gifted)\s+(?:us|me)?\b|\bgot\b.*\bfrom\s+(?:the\s+)?([a-z]+)|\breceived\b.*\bfrom\s+(?:the\s+)?([a-z]+)`)
+	giftGiven      = regexp.MustCompile(`\b(?:gave|given|gifted|sent)\s+(?:to\s+)?([a-z]+)\b|\bgift\s+(?:to|for)\s+([a-z]+)|\b([a-z]+)\s+ko\b`)
+	giftWord       = regexp.MustCompile(`\b(gift|gifted|shagun|shagan|blessings|envelope|lifafa|eidi|wedding|birthday|anniversary|rakhi|diwali)\b`)
+	occasionRe     = regexp.MustCompile(`\b(wedding|marriage|shaadi|engagement|birthday|anniversary|diwali|rakhi|holi|eid|christmas|housewarming|naming ceremony|baby shower|graduation|mundan)\b`)
+)
+
+func firstGroup(m []string) string {
+	for _, g := range m[1:] {
+		if g != "" && !notPeople[g] && g != "i" && g != "we" && g != "you" && g != "back" && g != "loan" {
+			return g
+		}
+	}
+	return ""
+}
+
+func isLoan(t string) bool {
+	return loanLent.MatchString(t) || loanBorrowed.MatchString(t) || loanOwesMe.MatchString(t) || loanIOwe.MatchString(t) ||
+		hasAnyWord(t, "back", "wapas", "vapas", "returned") && (loanRepaidToMe.MatchString(t) || loanRepaidByMe.MatchString(t))
+}
+
+func parseLoan(t string, in *Intent) {
+	switch {
+	case loanOwesMe.MatchString(t):
+		in.LoanKind, in.LoanEarlier, in.Person = "lent", true, firstGroup(loanOwesMe.FindStringSubmatch(t))
+	case loanIOwe.MatchString(t):
+		in.LoanKind, in.LoanEarlier, in.Person = "borrowed", true, firstGroup(loanIOwe.FindStringSubmatch(t))
+	case loanBorrowed.MatchString(t):
+		in.LoanKind, in.Person = "borrowed", firstGroup(loanBorrowed.FindStringSubmatch(t))
+	case loanLent.MatchString(t):
+		in.LoanKind, in.Person = "lent", firstGroup(loanLent.FindStringSubmatch(t))
+	case loanRepaidByMe.MatchString(t) && !strings.Contains(t, " me back") && !strings.Contains(t, "back from"):
+		in.LoanKind, in.Person = "repaid_by_me", firstGroup(loanRepaidByMe.FindStringSubmatch(t))
+	case loanRepaidToMe.MatchString(t):
+		in.LoanKind, in.Person = "repaid_to_me", firstGroup(loanRepaidToMe.FindStringSubmatch(t))
+	}
+	if in.Person == "" {
+		in.unsure("with whom?", 0.5)
+	}
+	if hasAnyWord(t, "cash", "naqad", "nakad", "notes") {
+		in.PaidWith = "cash"
+	} else if !in.LoanEarlier {
+		// Without "cash" it may be a UPI transfer that shows up from the bank.
+		in.unsure("cash?", 0.7)
+	}
+}
+
+var strongGift = regexp.MustCompile(`\b(gift|gifted|shagun|shagan|blessings|envelope|lifafa|eidi)\b`)
+
+// isGift: a gift word, or an occasion with someone giving ("the Mehtas gave 5100 at the wedding");
+// "paid 5000 for the birthday dinner" stays a spend.
+func isGift(t string) bool {
+	return strongGift.MatchString(t) || giftWord.MatchString(t) && strings.Contains(" "+t+" ", " gave ")
+}
+
+func parseGift(t string, in *Intent) {
+	switch {
+	case giftReceived.MatchString(t) && !strings.HasPrefix(t, "gave") && !strings.HasPrefix(t, "i "):
+		in.GiftDir, in.Person = "received", firstGroup(giftReceived.FindStringSubmatch(t))
+	case giftGiven.MatchString(t):
+		in.GiftDir, in.Person = "given", firstGroup(giftGiven.FindStringSubmatch(t))
+	default:
+		in.GiftDir = "given"
+	}
+	if in.Person == "" {
+		in.unsure("who was the gift for?", 0.5)
+	}
+	if m := occasionRe.FindString(t); m != "" {
+		if m == "marriage" || m == "shaadi" {
+			m = "wedding"
+		}
+		in.Occasion = m
+	}
+	if hasAnyWord(t, "cash", "naqad", "nakad", "envelope", "lifafa", "shagun", "shagan") {
+		in.PaidWith = "cash"
+	}
 }
 
 // AmountIn is the amount words say ("6,000", "5k", "paanch hazaar"), read by code; 0 when none.
