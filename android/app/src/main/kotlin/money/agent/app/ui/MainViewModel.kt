@@ -23,6 +23,10 @@ import money.agent.core.QuietHours
 import money.agent.core.api.Answer
 import money.agent.core.api.Balances
 import money.agent.core.api.Contact
+import money.agent.core.api.ForgiveLoan
+import money.agent.core.api.LedgerPerson
+import money.agent.core.api.NewGift
+import money.agent.core.api.NewLoan
 import money.agent.core.api.ContactIn
 import money.agent.core.api.InboxItem
 import money.agent.core.api.Members
@@ -176,6 +180,8 @@ class MainViewModel @Inject constructor(
         val contacts: List<Contact> = emptyList(),
         /** Null: unknown (not loaded, or the server has no Splitwise linking set up). */
         val splitwise: SplitwiseLink? = null,
+        /** Loans and gifts with people outside the household. */
+        val ledger: List<LedgerPerson> = emptyList(),
     ) {
         fun name(id: Long): String = when (id) {
             0L -> "Family pool"
@@ -192,8 +198,43 @@ class MainViewModel @Inject constructor(
         val members = api.members().also { settings.members = it }
         // The status check also finishes a link the member just allowed in the browser.
         val sw = runCatching { api.splitwiseLink() }.getOrNull()
-        _people.value = People(members, api.balances(), api.inbox().items.filter { it.kind !in PLANS_KINDS }, api.contacts().contacts, sw)
+        val ledger = runCatching { api.peopleLedger().people }.getOrDefault(emptyList())
+        _people.value = People(members, api.balances(), api.inbox().items.filter { it.kind !in PLANS_KINDS }, api.contacts().contacts, sw, ledger)
         null
+    }
+
+    private fun reloadLedger(api: money.agent.core.api.ApiClient) {
+        _people.value = _people.value.copy(ledger = api.peopleLedger().people)
+    }
+
+    /** A loan or repayment in cash, or one from before the app. */
+    fun recordLoan(l: NewLoan) = work {
+        val api = engine.api() ?: return@work "Register this phone first"
+        api.recordLoan(l)
+        reloadLedger(api)
+        "Recorded"
+    }
+
+    /** Lets what is left of a person's loans go (counted as a gift). */
+    fun forgiveLoan(person: String) = work {
+        val api = engine.api() ?: return@work "Register this phone first"
+        api.forgiveLoan(ForgiveLoan(person))
+        reloadLedger(api)
+        "Let go: counted as a gift to $person"
+    }
+
+    fun addGift(g: NewGift) = work {
+        val api = engine.api() ?: return@work "Register this phone first"
+        api.addGift(g)
+        reloadLedger(api)
+        "Gift noted"
+    }
+
+    fun deleteGift(id: Long) = work {
+        val api = engine.api() ?: return@work "Register this phone first"
+        api.deleteGift(id)
+        reloadLedger(api)
+        "Deleted"
     }
 
     /** Starts linking the member's own Splitwise and opens Composio's consent page in the browser. */

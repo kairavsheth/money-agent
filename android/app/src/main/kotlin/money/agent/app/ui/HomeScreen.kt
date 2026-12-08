@@ -187,6 +187,10 @@ fun HomeScreen(vm: MainViewModel, openPage: (Page) -> Unit, openTxn: (entryId: L
                 context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText(card.title, a.text.orEmpty()))
                 vm.toast.value = a.done ?: "Copied"
             }
+            CardAction.SHARE -> a.text?.let { t ->
+                val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, t)
+                if (runCatching { context.startActivity(Intent.createChooser(send, a.label)) }.isFailure) vm.toast.value = "No app to send it with"
+            }
             CardAction.EDIT_ACCOUNT -> { vm.refreshAccounts(); editingAccount = a.accountId ?: 0L }
             CardAction.CALENDAR -> a.date?.let { d ->
                 if (!addToCalendar(context, a.text ?: card.title, d, a.note)) vm.toast.value = "No calendar app on this phone"
