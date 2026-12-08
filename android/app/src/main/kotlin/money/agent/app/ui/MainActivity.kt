@@ -131,6 +131,7 @@ private fun App(vm: MainViewModel) {
                         when (p) {
                             Page.ACCOUNTS -> AccountsScreen(vm)
                             Page.PLANS -> PlansScreen(vm)
+                            Page.AHEAD -> AheadScreen(vm)
                             Page.SUBSCRIPTIONS -> SubscriptionsScreen(vm)
                             Page.INVEST -> InvestScreen(vm)
                             Page.STAFF -> StaffScreen(vm)
