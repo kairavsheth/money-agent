@@ -200,8 +200,12 @@ func (a *Agent) answerFlag(ctx context.Context, hh, member, itemID int64, title 
 		var done string
 		err := db.InTx(ctx, a.Sys, func(tx pgx.Tx) error {
 			_, due, err := s.expectRefund(ctx, tx, f.Merchant, f.ExpectPaise, c.why, "flag:"+card.Key, f.EntryIDs)
-			done = fmt.Sprintf("I'll watch for %s back from %s by %s, and draft a follow-up if it's late.",
-				Rupees(f.ExpectPaise), display(f.Merchant), due.Format("2 Jan"))
+			if err != nil {
+				return err
+			}
+			done = fmt.Sprintf("I'll watch for %s back from %s by %s.", Rupees(f.ExpectPaise), display(f.Merchant), due.Format("2 Jan"))
+			w, err := postChargeDraft(ctx, tx, hh, member, f.Merchant, c.why, f.ExpectPaise, f.EntryIDs, "flag:"+card.Key)
+			done += w
 			return err
 		})
 		if err != nil {

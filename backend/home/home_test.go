@@ -56,7 +56,8 @@ func TestCards(t *testing.T) {
 		t.Fatalf("question: %+v", q)
 	}
 	r := cards[4]
-	if r.Actions[0].Type != Copy || r.Actions[0].Text != "Refund\n\nPlease refund" || r.Actions[1].Path != "/inbox/11/dismiss" {
+	if r.Actions[0].Type != Email || r.Actions[0].Subject != "Refund" || r.Actions[0].Text != "Please refund" ||
+		r.Actions[1].Type != Copy || r.Actions[1].Text != "Refund\n\nPlease refund" || r.Actions[2].Path != "/inbox/11/dismiss" {
 		t.Fatalf("refund: %+v", r)
 	}
 }

@@ -516,7 +516,12 @@ func (r *Runner) runOne(ctx context.Context, c *claimed) (any, error) {
 		}
 		// Return windows closing, warranties ending, orders paid for that never came.
 		buys, err := agent.ReviewPurchases(ctx, r.Sys, *c.hh, r.now())
-		return map[string]any{"obligations": res, "flags": flags, "subscriptions": subs, "purchases": buys}, err
+		if err != nil {
+			return map[string]any{"obligations": res, "flags": flags, "subscriptions": subs, "purchases": buys}, err
+		}
+		// Accounts whose statements stopped coming: a card with a request to the bank.
+		stmts, err := agent.ReviewStatements(ctx, r.Sys, *c.hh, r.now())
+		return map[string]any{"obligations": res, "flags": flags, "subscriptions": subs, "purchases": buys, "statements": stmts}, err
 
 	case KindFamily:
 		var low int

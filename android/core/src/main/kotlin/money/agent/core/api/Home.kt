@@ -252,6 +252,9 @@ data class CardAction(
     val date: String? = null,
     /** For [OPEN]: which screen ("invest"). */
     val page: String? = null,
+    /** For [EMAIL]: the recipient (may be empty: the member fills it in) and the subject; [text] is the body. */
+    val to: String? = null,
+    val subject: String? = null,
     /** What to show once it worked. */
     val done: String? = null,
     /** The card goes away once it worked. */
@@ -272,6 +275,11 @@ data class CardAction(
         const val CALENDAR = "calendar"
         /** Opens one of the phone's screens: [page]. */
         const val OPEN = "open"
+        /**
+         * Opens the phone's mail app on a new email ([to], [subject], [text]). [note] names the address to send it
+         * from. Nothing is sent until the member presses send there.
+         */
+        const val EMAIL = "email"
     }
 }
 

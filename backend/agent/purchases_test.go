@@ -93,6 +93,19 @@ func TestIntegrationPurchaseCards(t *testing.T) {
 	if n := e.count(`SELECT count(*) FROM purchase WHERE verdict IN ('returning', 'not_arrived')`); n != 2 {
 		t.Fatal("verdicts")
 	}
+	// Each comes with an email: Amazon only wrote from no-reply addresses, so To is left to the member.
+	_, title, d := e.draft("chase_order:" + itoa(ids["Phone Case"]))
+	if title != "Chase Phone Case" || d.To != "" || d.From != "k@example.com" || !strings.Contains(d.Body, "order 408-7654321-1234567 (Phone Case)") {
+		t.Fatalf("%q %+v", title, d)
+	}
+	if _, _, d := e.draft("return_request:" + itoa(ids["Boat Headphones"])); !strings.Contains(d.Body, "return window, which ends on 8 December 2026") {
+		t.Fatalf("%+v", d)
+	}
+	var claim string
+	e.must(e.d.Sys.QueryRow(e.ctx, `SELECT payload->'draft'->>'subject' FROM inbox_item WHERE id = $1`, war).Scan(&claim))
+	if claim != "Warranty claim: order OD1234567890" {
+		t.Fatal(claim)
+	}
 	// Words go to the model, which reads list_purchases.
 	e.s.play = func(ctx context.Context, c router.Converse, call func(string, string) string) string {
 		if out := call("list_purchases", `{}`); !strings.Contains(out, `"warranty_until":"2026-12-25"`) || !strings.Contains(out, `"member_said":"returning"`) {

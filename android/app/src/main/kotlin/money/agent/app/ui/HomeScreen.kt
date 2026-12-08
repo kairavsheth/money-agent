@@ -191,6 +191,13 @@ fun HomeScreen(vm: MainViewModel, openPage: (Page) -> Unit, openTxn: (entryId: L
             CardAction.CALENDAR -> a.date?.let { d ->
                 if (!addToCalendar(context, a.text ?: card.title, d, a.note)) vm.toast.value = "No calendar app on this phone"
             }
+            CardAction.EMAIL -> if (composeEmail(context, a.to.orEmpty(), a.subject.orEmpty(), a.text.orEmpty())) {
+                vm.toast.value = a.done ?: "Opened in your mail app"
+            } else {
+                val all = listOfNotNull(a.to?.takeIf { it.isNotBlank() }?.let { "To: $it" }, a.subject, a.text).joinToString("\n\n")
+                context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText(card.title, all))
+                vm.toast.value = "No mail app on this phone. The email is copied"
+            }
             CardAction.OPEN -> when (a.page) {
                 "invest" -> openPage(Page.INVEST)
                 "ahead" -> openPage(Page.AHEAD)
@@ -689,6 +696,21 @@ internal fun dayLabel(date: String): String {
 
 internal fun openUrl(context: Context, url: String): Boolean =
     runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }.isSuccess
+
+/**
+ * Opens the phone's mail app on a new email with [to], [subject] and [body] filled in. Only mail apps answer a
+ * mailto: link; the member reads, edits and sends it there, so nothing leaves the phone without them. The fields go
+ * both in the link and as extras, since mail apps differ in which they read.
+ */
+internal fun composeEmail(context: Context, to: String, subject: String, body: String): Boolean {
+    val uri = Uri.parse("mailto:" + Uri.encode(to, "@+") + "?subject=" + Uri.encode(subject) + "&body=" + Uri.encode(body))
+    val intent = Intent(Intent.ACTION_SENDTO, uri).apply {
+        if (to.isNotBlank()) putExtra(Intent.EXTRA_EMAIL, arrayOf(to))
+        putExtra(Intent.EXTRA_SUBJECT, subject)
+        putExtra(Intent.EXTRA_TEXT, body)
+    }
+    return runCatching { context.startActivity(intent) }.isSuccess
+}
 
 /**
  * Opens the phone's calendar app on a new all-day event for [date] (YYYY-MM-DD). Nothing is written

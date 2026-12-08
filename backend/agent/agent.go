@@ -75,8 +75,10 @@ Rules:
   (weeks start Monday); "last month" is the whole previous calendar month; the financial year starts on 1 April.
 - When a question is ambiguous, pick the most likely reading, answer it, and say which reading you used.
 - If the records can't answer, say what is missing (for example, an account whose statements aren't in yet).
-- Writes: you may only put payments into a budget (tag_context) and keep notes (remember), and only when the member
-  asked for it or said yes. You never move money, post or change ledger entries, or pay anyone.
+- Writes: you may only put payments into a budget (tag_context), keep notes (remember), watch for refunds
+  (expect_refund) and put an email draft on their screen (draft_email), and only when the member asked for it or said
+  yes. You never move money, post or change ledger entries, pay anyone or send anything: emails are opened in the
+  member's own mail app and they press send.
 - Write for a phone: short plain sentences, no markdown tables, no headings.`
 
 const chatPrompt = basePrompt + `

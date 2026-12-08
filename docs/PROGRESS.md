@@ -781,3 +781,23 @@ Migrations 093 (`staff`, `staff_event`, dictation intent `staff`) and 094 (inbox
 
 Not yet: notices inside PDF attachments (only the email text is read); a bill's cadence is assumed monthly
 until changed.
+
+## N4: email drafts for money actions
+
+- `backend/drafts` writes the email behind each action from the records (templates, no model): dispute a
+  charge (charged twice, overcharged, charged after cancelling) to the merchant, report a charge the member
+  doesn't know to their bank, cancel a subscription, request a missing statement, chase an order that never
+  came, ask for a return, claim a warranty. Each has the steps if the email doesn't work.
+- To is an address seen in the household's own mail from that merchant or bank (support/care/help first;
+  no-reply, alerts and order-update senders never), else empty for the member to fill in. Nothing is guessed.
+  From is the address the sender already writes to (the member's alias on a shared mailbox), shown as
+  "Send it from ...".
+- Where they appear: the tap that opens a refund ("Charged twice", "Overcharged", "Not mine", "Refund due",
+  "Returning it", "Never came") and "Cancel" on a subscription card post a card with the draft; warranty
+  cards carry the claim; overdue refund and reimbursement cards open their follow-up; accounts that had
+  statements but none for 45 days while still in use get a "No statement since ..." card (obligations job).
+  The agent has a `draft_email` tool (logged, undo dismisses the card).
+- The phone's new `email` action opens the mail app (mailto: plus extras) with everything filled in; the
+  member edits and presses send there. Gmail stays read-only; the server never sends mail. No migration.
+  App 0.19.0.
+- Splitwise writes after confirmation were already built in #59.

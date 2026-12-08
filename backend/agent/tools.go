@@ -137,6 +137,7 @@ var writeTools = []router.Tool{
   "note": {"type": "string", "minLength": 3, "maxLength": 300},
   "entry_ids": {"type": "array", "maxItems": 20, "items": {"type": "integer"}}}}`)},
 	expectRefundTool,
+	draftTool,
 }
 
 var cardTool = router.Tool{Name: "post_card", Description: "Put a card on the member's home screen. kind insight: " +
@@ -281,6 +282,8 @@ func (s *session) run(ctx context.Context, c router.ToolCall) (string, error) {
 		return s.result(s.updateSubscriptionCall(ctx, c.Input))
 	case "expect_refund":
 		out, err = s.expectRefundCall(ctx, c.Input)
+	case "draft_email":
+		out, err = s.draftCall(ctx, c.Input)
 	case "post_card":
 		if !s.cards {
 			return "", errors.New("cards can't be posted here; answer in words")
