@@ -12,6 +12,7 @@ import (
 	"github.com/kairavsheth/money-agent/backend/allow"
 	"github.com/kairavsheth/money-agent/backend/db"
 	"github.com/kairavsheth/money-agent/backend/oblig"
+	"github.com/kairavsheth/money-agent/backend/people"
 	"github.com/kairavsheth/money-agent/backend/router"
 )
 
@@ -226,6 +227,8 @@ func (a *Agent) Undo(ctx context.Context, hh, member, actionID int64) (Action, e
 			Cancel  *int64 `json:"cancel_obligation"`
 			// Withdraw: a money request the agent made for the member.
 			Withdraw *int64 `json:"withdraw_request"`
+			// DeleteGift: a gift the agent noted.
+			DeleteGift *int64 `json:"delete_gift"`
 			Restore  *struct {
 				ObligationID int64         `json:"obligation_id"`
 				Before       oblig.SubInfo `json:"before"`
@@ -247,6 +250,10 @@ func (a *Agent) Undo(ctx context.Context, hh, member, actionID int64) (Action, e
 		case u.Dismiss != nil:
 			if _, err := tx.Exec(ctx, `UPDATE inbox_item SET status = 'dismissed', resolved_at = now()
 				WHERE id = $1 AND household_id = $2 AND status = 'open'`, *u.Dismiss, hh); err != nil {
+				return err
+			}
+		case u.DeleteGift != nil:
+			if err := people.DeleteNote(ctx, tx, hh, member, *u.DeleteGift); err != nil && !errors.Is(err, people.ErrNotFound) {
 				return err
 			}
 		case u.Cancel != nil:

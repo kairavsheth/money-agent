@@ -12,10 +12,26 @@ func Pickable(name string) bool {
 	if strings.HasSuffix(name, ":Uncategorized") || name == "Expenses:Uncategorized" {
 		return false
 	}
+	if IsLoan(name) {
+		return false // offered only for a payment with that person (backend/people)
+	}
 	return name != "Expenses:Splitwise" && !strings.HasPrefix(name, "Expenses:Splitwise:")
 }
 
+// IsLoan: a member's loan account with one person (Assets:Loans:<member>:<person>, or Liabilities:
+// for money borrowed).
+func IsLoan(name string) bool {
+	return (strings.HasPrefix(name, "Assets:Loans:") || strings.HasPrefix(name, "Liabilities:Loans:")) && strings.Count(name, ":") == 3
+}
+
 func Label(name string) string {
+	if IsLoan(name) {
+		person := strings.ReplaceAll(name[strings.LastIndex(name, ":")+1:], "-", " ")
+		if strings.HasPrefix(name, "Liabilities:") {
+			return "Borrowed from " + person
+		}
+		return "Loan to " + person
+	}
 	parts := strings.Split(name, ":")
 	if len(parts) > 1 && (parts[0] == "Expenses" || parts[0] == "Income") {
 		parts = parts[1:]

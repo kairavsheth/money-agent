@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/kairavsheth/money-agent/backend/capture"
+	"github.com/kairavsheth/money-agent/backend/people"
 	"github.com/kairavsheth/money-agent/backend/splitwise"
 )
 
@@ -124,6 +125,9 @@ type Env struct {
 	ForPrior map[string][]ForCount
 	// Plans: the running plans with their dates (Contexts lists the same plans for older apps).
 	Plans []Plan
+	// People: for payments with a person (not a business), who they are, open loans with them and
+	// what they gave last (backend/people).
+	People map[int64]people.Hint
 }
 
 // InboxItem is an open inbox row the member can see.
@@ -425,6 +429,8 @@ func inboxCards(it InboxItem, env Env) []Card {
 		return []Card{c}
 	case "staff_found", "staff_payday", "staff_payment", "staff_bonus":
 		return []Card{staffCard(c, it, p)}
+	case "loan_reminder", "loan_owed", "loan_found", "loan_confirm":
+		return []Card{peopleCard(c, it, p)}
 	case "splitwise_relink":
 		c.Actions = []Action{{Label: "Link Splitwise", Primary: true, Type: LinkSplitwise}, dismiss(it.ID, "Not now", false)}
 		return []Card{c}
@@ -526,6 +532,10 @@ func tagFor(kind string) (string, int) {
 		return "Cash", 3
 	case "staff_payday":
 		return "Staff pay", 2
+	case "loan_reminder", "loan_owed":
+		return "Loan", 3
+	case "loan_found", "loan_confirm":
+		return "Loan?", 2
 	case "staff_found", "staff_payment", "staff_bonus":
 		return "Staff", 3
 	case "dictation_reminder":

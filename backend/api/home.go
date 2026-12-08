@@ -20,6 +20,7 @@ import (
 	"github.com/kairavsheth/money-agent/backend/dictation"
 	"github.com/kairavsheth/money-agent/backend/home"
 	"github.com/kairavsheth/money-agent/backend/household"
+	"github.com/kairavsheth/money-agent/backend/people"
 	"github.com/kairavsheth/money-agent/backend/settle"
 	"github.com/kairavsheth/money-agent/backend/sources"
 	"github.com/kairavsheth/money-agent/backend/splitwise"
@@ -52,6 +53,7 @@ func (s *Server) homeFeed(w http.ResponseWriter, r *http.Request) {
 	var net int64
 	var hist map[int64][]home.Past
 	var prior map[string][]home.ForCount
+	var hints map[int64]people.Hint
 	var splits map[string][]home.Past
 	err = db.InTx(ctx, s.Sys, func(tx pgx.Tx) error {
 		cc := capture.Caller{HouseholdID: c.HouseholdID, MemberID: c.MemberID, DeviceID: c.DeviceID}
@@ -75,6 +77,9 @@ func (s *Server) homeFeed(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		if prior, err = forPrior(ctx, tx, c.HouseholdID, c.MemberID, now); err != nil {
+			return err
+		}
+		if hints, err = people.Hints(ctx, tx, c.HouseholdID, c.MemberID, ids); err != nil {
 			return err
 		}
 		if splits, err = splitPrior(ctx, tx, c.HouseholdID, c.MemberID, now); err != nil {
@@ -104,7 +109,7 @@ func (s *Server) homeFeed(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		env := home.Env{Members: members, Me: c.MemberID, History: hist, ForPrior: prior, SplitPrior: splits}
+		env := home.Env{Members: members, Me: c.MemberID, History: hist, ForPrior: prior, SplitPrior: splits, People: hints}
 		running, err := contexts.List(ctx, tx, c.HouseholdID, c.MemberID, "active", contexts.Today(now))
 		if err != nil {
 			return err
@@ -381,6 +386,9 @@ func (s *Server) cardEnv(ctx context.Context, tx pgx.Tx, c capture.Caller, pid i
 	if env.ForPrior, err = forPrior(ctx, tx, c.HouseholdID, c.MemberID, s.now()); err != nil {
 		return env, err
 	}
+	if env.People, err = people.Hints(ctx, tx, c.HouseholdID, c.MemberID, []int64{pid}); err != nil {
+		return env, err
+	}
 	if env.SplitPrior, err = splitPrior(ctx, tx, c.HouseholdID, c.MemberID, s.now()); err != nil {
 		return env, err
 	}
@@ -452,6 +460,9 @@ func (s *Server) readCardReq(ctx context.Context, tx pgx.Tx, c capture.Caller, r
 	}
 	f, err = s.dictationService().ReadCard(ctx, tx, c.HouseholdID, c.MemberID, req.Text, merchant, rs)
 	if err != nil {
+		return p, f, req, err
+	}
+	if err := personCategory(ctx, tx, c, p, req.Text, &f); err != nil {
 		return p, f, req, err
 	}
 	if p.Direction != "debit" {
