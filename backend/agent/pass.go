@@ -229,7 +229,7 @@ func (a *Agent) Undo(ctx context.Context, hh, member, actionID int64) (Action, e
 			Withdraw *int64 `json:"withdraw_request"`
 			// DeleteGift: a gift the agent noted.
 			DeleteGift *int64 `json:"delete_gift"`
-			Restore  *struct {
+			Restore    *struct {
 				ObligationID int64         `json:"obligation_id"`
 				Before       oblig.SubInfo `json:"before"`
 			} `json:"restore_subscription"`

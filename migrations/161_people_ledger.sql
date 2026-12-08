@@ -8,6 +8,7 @@
 --  * inbox kinds: loan_reminder (to the lender), loan_owed (to the borrower), loan_found (a payment
 --    and a matching one back that look like a loan), loan_confirm (a loan the agent heard about,
 --    to record on the member's tap).
+--  * dictation intents loan and gift.
 
 BEGIN;
 
@@ -72,6 +73,11 @@ GRANT SELECT ON person_money TO money_app;
 ALTER TABLE loan_nudge ENABLE ROW LEVEL SECURITY;
 CREATE POLICY loan_nudge_own ON loan_nudge FOR SELECT USING (household_id = app_household() AND member_id = app_member());
 GRANT SELECT ON loan_nudge TO money_app;
+
+-- Dictation reads loans and gifts with people ("lent Ravi 2,500 cash", "the Mehtas gave 5,100").
+ALTER TABLE dictation DROP CONSTRAINT IF EXISTS dictation_intent_check;
+ALTER TABLE dictation ADD CONSTRAINT dictation_intent_check
+  CHECK (intent IN ('expense','split','float','context','reminder','question','unknown','staff','loan','gift'));
 
 DO $$
 DECLARE

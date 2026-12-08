@@ -80,4 +80,3 @@ func peopleCard(c Card, it InboxItem, p map[string]any) Card {
 	}
 	return c
 }
-
