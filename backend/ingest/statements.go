@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/kairavsheth/money-agent/backend/cardpay"
 	"github.com/kairavsheth/money-agent/backend/db"
 	"github.com/kairavsheth/money-agent/backend/ingest/statement"
 	"github.com/kairavsheth/money-agent/backend/ledger"
@@ -272,6 +273,7 @@ func ImportStatement(ctx context.Context, q db.Q, req ImportRequest) (ImportResu
 	}
 
 	seen := map[string]int{}
+	var clearing int64
 	for _, r := range rows {
 		key := lineKey(r, seen)
 		ks := sha256.Sum256([]byte(key))
@@ -296,6 +298,16 @@ func ImportStatement(ctx context.Context, q db.Q, req ImportRequest) (ImportResu
 		counter := expAcc
 		if r.Paise > 0 {
 			counter = incAcc
+			// A payment into a credit card is a transfer from a household account, never income: it
+			// waits in the clearing account until settle.PairTransfers finds the bank's debit.
+			if kind == "card" && cardpay.Looks(r.Description) {
+				if clearing == 0 {
+					if clearing, err = ledger.SystemAccount(ctx, q, req.HouseholdID, ledger.KeyTransfers); err != nil {
+						return res, err
+					}
+				}
+				counter = clearing
+			}
 		}
 		narr := Redact(r.Description)
 		if narr == "" {

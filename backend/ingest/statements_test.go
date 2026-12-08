@@ -129,6 +129,10 @@ func TestImportStatement(t *testing.T) {
 	if bals["Assets:Bank:Synthetic-Bank-2210"] != 21130150 || bals["Liabilities:Card:Synthetic-Card-4417"] != -249750 {
 		t.Fatalf("balances: %v", bals)
 	}
+	// The card's "PAYMENT RECEIVED - THANK YOU" is a transfer waiting for the bank's debit, not income.
+	if bals["Assets:Clearing:Household-Transfers"] != -1000000 {
+		t.Fatalf("card payment booked as income: %v", bals)
+	}
 
 	// A statement whose balance skips a transaction opens a missing-transaction item for Kairav.
 	imp(bank.ID, "bank_gap.csv", nil)

@@ -64,6 +64,19 @@ func (s *Server) events(ctx context.Context, tx pgx.Tx, c capture.Caller, r *htt
 	if err != nil {
 		return 0, nil, err
 	}
+	// A card bill payment waiting for its bank debit: pair it now if this batch brought that debit
+	// (or the card side), so the debit isn't asked about as spending.
+	var waiting bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM card_payment cp JOIN txn_proposal p ON p.id = cp.proposal_id
+		WHERE cp.household_id = $1 AND NOT EXISTS (SELECT 1 FROM household_transfer t WHERE p.entry_id IN (t.out_entry_id, t.in_entry_id)))`,
+		c.HouseholdID).Scan(&waiting); err != nil {
+		return 0, nil, err
+	}
+	if waiting {
+		if _, err := settle.PairTransfers(ctx, tx, c.HouseholdID, s.now()); err != nil {
+			return 0, nil, err
+		}
+	}
 	return 200, map[string]any{"results": res}, nil
 }
 
