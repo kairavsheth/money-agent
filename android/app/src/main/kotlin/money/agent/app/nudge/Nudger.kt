@@ -31,7 +31,6 @@ import javax.inject.Singleton
 object Channels {
     const val NUDGE = "nudge"
     const val NUDGE_QUIET = "nudge_quiet"
-    const val STATUS = "status"
 
     fun create(context: Context) {
         val nm = context.getSystemService(NotificationManager::class.java)
@@ -43,12 +42,10 @@ object Channels {
                 NotificationChannel(NUDGE_QUIET, "Quiet-hours nudges", NotificationManager.IMPORTANCE_LOW).apply {
                     description = "The same questions during quiet hours, without sound"
                 },
-                NotificationChannel(STATUS, "Capture status", NotificationManager.IMPORTANCE_MIN).apply {
-                    description = "Shown while capture is running"
-                    setShowBadge(false)
-                },
             ),
         )
+        // Older versions kept an always-on "Watching for bank alerts" notification here.
+        nm.deleteNotificationChannel("status")
     }
 }
 

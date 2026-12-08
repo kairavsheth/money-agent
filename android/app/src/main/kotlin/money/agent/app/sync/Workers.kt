@@ -1,26 +1,21 @@
 package money.agent.app.sync
 
 import android.content.Context
-import androidx.core.app.NotificationCompat
 import androidx.hilt.work.HiltWorker
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.ExistingWorkPolicy
-import androidx.work.ForegroundInfo
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
-import androidx.work.OutOfQuotaPolicy
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
 import money.agent.app.BuildConfig
-import money.agent.app.R
 import money.agent.app.capture.Health
-import money.agent.app.nudge.Channels
 import money.agent.core.api.ApiException
 import money.agent.core.api.Heartbeat
 import java.io.IOException
@@ -41,21 +36,6 @@ class SyncWorker @AssistedInject constructor(
             SyncEngine.Outcome.RETRY -> Result.retry()
             SyncEngine.Outcome.AUTH_FAILED -> Result.failure()
         }
-    }
-
-    // Expedited work on Android 11 and older runs as a short foreground service.
-    override suspend fun getForegroundInfo(): ForegroundInfo {
-        val n = NotificationCompat.Builder(applicationContext, Channels.STATUS)
-            .setSmallIcon(R.drawable.ic_notify)
-            .setContentTitle("Syncing transactions")
-            .setPriority(NotificationCompat.PRIORITY_MIN)
-            .build()
-        // Only called below Android 12, where a foreground service needs no declared type.
-        return ForegroundInfo(SYNC_NOTIFICATION_ID, n)
-    }
-
-    companion object {
-        const val SYNC_NOTIFICATION_ID = 2
     }
 }
 
@@ -104,11 +84,13 @@ class TemplatesWorker @AssistedInject constructor(
 object SyncScheduler {
     private val network = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
 
-    /** Sends whatever is queued as soon as there is a network. */
+    /**
+     * Sends whatever is queued once there is a network. Plain (not expedited) work: expedited work
+     * runs as a foreground service on older Android, which shows the app as running.
+     */
     fun syncSoon(context: Context) {
         val req = OneTimeWorkRequestBuilder<SyncWorker>()
             .setConstraints(network)
-            .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
             .build()
         WorkManager.getInstance(context).enqueueUniqueWork("sync", ExistingWorkPolicy.APPEND_OR_REPLACE, req)

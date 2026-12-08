@@ -31,7 +31,7 @@ debit within 5 seconds.
    picker (cached `GET /categories`, a typed new category becomes `Expenses:Foo:Bar`). Answers are
    queued and sent by the same sync; an answer the backend refuses (for example, the account isn't in
    the registry yet) stays queued, is retried each sync, and is shown on the home screen.
-7. `SyncWorker` drains the queue whenever there is a network (expedited, plus every 15 minutes);
+7. `SyncWorker` drains the queue whenever there is a network (a plain one-off job, plus every 15 minutes);
    batches are at most 200; a 400 is bisected so one bad event can't block the queue.
    `HeartbeatWorker` posts `/heartbeat` every 6 hours.
 
@@ -77,7 +77,6 @@ To add a template: write the pattern (named groups `amount`, `last4`, `ref`, `pa
 | Notification listener | Bank and UPI app alerts that never arrive as SMS |
 | `POST_NOTIFICATIONS` | Nudges |
 | `INTERNET` | The backend, over HTTPS only (cleartext is blocked) |
-| `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_SPECIAL_USE` | A minimal service that keeps capture alive on phones that kill background apps |
 | `RECEIVE_BOOT_COMPLETED` | Restart that service and the periodic sync after a reboot |
 | `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` | The Setup tab's "Fix" button for battery optimisation |
 | `RECORD_AUDIO` | Dictation, asked the first time the "Say it" button is held |
@@ -87,10 +86,19 @@ To add a template: write the pattern (named groups `amount`, `last4`, `ref`, `pa
 
 Backups and device transfer are disabled: the database key lives in this phone's Keystore.
 
+## Running in the background
+
+The app never runs a foreground service, so Android never lists it as "active" in the background.
+Everything is woken by the system and then exits: the manifest SMS receiver (live SMS), the
+notification listener (bound by Android itself; it asks to be rebound if a battery saver drops it),
+and plain WorkManager jobs (sync every 15 minutes, location every 30, heartbeat every 6 hours,
+templates daily). No location listener stays registered. Phones that kill background apps still need
+the battery optimisation exemption and autostart from Setup.
+
 ## Location (where a payment happened)
 
-`location/LocationTracker` keeps recent fixes on the phone (48 hours) without GPS: the passive
-provider (fixes other apps asked for, free), one network-provider fix (Wi-Fi and cell) when an alert
+`location/LocationTracker` keeps recent fixes on the phone (48 hours) without GPS and without a
+standing listener: the last fix any app already asked for (read on demand, free), one network-provider fix (Wi-Fi and cell) when an alert
 arrives with no fix in the last 15 minutes, and `LocationWorker` about every 30 minutes (skipped when
 a fix from the last 20 minutes exists). The phone's geocoder names the area and city. Each captured
 alert carries the fix nearest its time (`location` on `POST /events`); the rest go to

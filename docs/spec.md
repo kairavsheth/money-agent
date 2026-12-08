@@ -522,7 +522,7 @@ Capture and nudges come first because every later feature depends on complete da
 **Risks**
 
 - **UPI apps blocking person-to-person payments opened from another app.** Test each app in P3 and keep the fallbacks ready.
-- **Phone makers' battery savers killing the notification listener.** Run a foreground service, request the autostart permission, and send a daily heartbeat to the backend so silence gets noticed.
+- **Phone makers' battery savers killing the notification listener.** Stay passive (no foreground service; the system wakes the SMS receiver, listener and jobs), request the autostart permission, and send a heartbeat to the backend so silence gets noticed.
 - **Banks changing SMS formats or moving alerts to app notifications only.** The notification listener and monthly statement reconciliation cover this.
 - **Too many nudges.** Measure response time per kind and auto-silence any kind you consistently ignore.
 - **Misreading tax law.** Use golden tests, an AIS cross-check, and a yearly CA review of the rule set before filing.
