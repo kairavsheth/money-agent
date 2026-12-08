@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/kairavsheth/money-agent/backend/capture"
+	"github.com/kairavsheth/money-agent/backend/cardpay"
 	"github.com/kairavsheth/money-agent/backend/db"
 	"github.com/kairavsheth/money-agent/backend/ledger"
 )
@@ -21,12 +22,15 @@ type side struct {
 	proposal *int64
 	entry    *int64
 	reg      int64
+	card     bool  // the account is a credit card: its payments can take days to reach it
 	amount   int64 // positive
 	out      bool  // money left the account
 	date     time.Time
 	// filed: a member already said it was a transfer, so it sits in the clearing account and
 	// only waits for its other side.
 	filed bool
+	// reclass: the entry that already moved a filed statement line to the clearing account.
+	reclass *int64
 }
 
 // MarkTransfer files proposal pid as money moved between the household's own accounts: it goes to
@@ -66,7 +70,11 @@ func PairTransfers(ctx context.Context, q db.Q, hh int64, now time.Time) (int, e
 	}
 	match := func(a, b side) bool {
 		d := a.date.Sub(b.date)
-		return a.out != b.out && a.reg != b.reg && a.amount == b.amount && d <= pairWindow && d >= -pairWindow
+		w := pairWindow
+		if a.card || b.card {
+			w = cardpay.Window
+		}
+		return a.out != b.out && a.reg != b.reg && a.amount == b.amount && d <= w && d >= -w
 	}
 	n := 0
 	for i, o := range sides {
@@ -109,11 +117,11 @@ func candidates(ctx context.Context, q db.Q, hh, clearing int64, now time.Time) 
 	since := now.AddDate(0, 0, -90)
 	var out []side
 	// Phone proposals nobody has answered yet (a transfer shouldn't need a question).
-	rows, err := q.Query(ctx, `SELECT p.id, p.entry_id, p.registry_id, p.amount_paise, p.direction = 'debit',
+	rows, err := q.Query(ctx, `SELECT p.id, p.entry_id, p.registry_id, ar.kind = 'card', p.amount_paise, p.direction = 'debit',
 		COALESCE(p.occurred_at, p.occurred_on::timestamptz), p.status <> 'pending'
-		FROM txn_proposal p
+		FROM txn_proposal p JOIN account_registry ar ON ar.id = p.registry_id
 		WHERE p.household_id = $1 AND p.registry_id IS NOT NULL AND p.occurred_on >= $2
-		  AND (p.status = 'pending' OR (p.status IN ('confirmed','edited') AND p.category_account_id = $3 AND p.entry_id IS NOT NULL))
+		  AND (p.status = 'pending' OR (p.status IN ('confirmed','edited','auto_posted') AND p.category_account_id = $3 AND p.entry_id IS NOT NULL))
 		  AND NOT EXISTS (SELECT 1 FROM household_transfer t WHERE p.entry_id IN (t.out_entry_id, t.in_entry_id))`, hh, since, clearing)
 	if err != nil {
 		return nil, err
@@ -121,7 +129,7 @@ func candidates(ctx context.Context, q db.Q, hh, clearing int64, now time.Time) 
 	for rows.Next() {
 		var s side
 		var pid int64
-		if err := rows.Scan(&pid, &s.entry, &s.reg, &s.amount, &s.out, &s.date, &s.filed); err != nil {
+		if err := rows.Scan(&pid, &s.entry, &s.reg, &s.card, &s.amount, &s.out, &s.date, &s.filed); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -133,9 +141,13 @@ func candidates(ctx context.Context, q db.Q, hh, clearing int64, now time.Time) 
 		return nil, err
 	}
 	// Posted entries (statement lines) of one registry account against one other, non-registry
-	// account, that no phone proposal, transfer or Splitwise match explains already.
-	rows, err = q.Query(ctx, `SELECT e.id, r.id, abs(p.amount_paise), p.amount_paise < 0, e.entry_date::timestamptz
+	// account, that no phone proposal, transfer or Splitwise match explains already. A card payment's
+	// line is already filed: posted against the clearing account, or moved there (card_payment).
+	rows, err = q.Query(ctx, `SELECT e.id, r.id, r.kind = 'card', abs(p.amount_paise), p.amount_paise < 0, e.entry_date::timestamptz,
+		EXISTS (SELECT 1 FROM posting x WHERE x.entry_id = e.id AND x.account_id = $3) OR cp.reclass_entry_id IS NOT NULL,
+		cp.reclass_entry_id
 		FROM journal_entry e
+		LEFT JOIN card_payment cp ON cp.entry_id = e.id
 		JOIN posting p ON p.entry_id = e.id
 		JOIN account_registry r ON r.account_id = p.account_id
 		WHERE e.household_id = $1 AND e.entry_date >= $2 AND e.reverses_id IS NULL
@@ -147,7 +159,7 @@ func candidates(ctx context.Context, q db.Q, hh, clearing int64, now time.Time) 
 		  AND NOT EXISTS (SELECT 1 FROM household_transfer t WHERE e.id IN (t.out_entry_id, t.in_entry_id))
 		  AND NOT EXISTS (SELECT 1 FROM investment_settlement inv WHERE inv.entry_id = e.id)
 		  AND NOT EXISTS (SELECT 1 FROM splitwise_match m WHERE m.bank_entry_id = e.id)
-		  AND NOT EXISTS (SELECT 1 FROM raw_event re WHERE re.id = e.raw_event_id AND re.source = 'splitwise')`, hh, since)
+		  AND NOT EXISTS (SELECT 1 FROM raw_event re WHERE re.id = e.raw_event_id AND re.source = 'splitwise')`, hh, since, clearing)
 	if err != nil {
 		return nil, err
 	}
@@ -155,7 +167,7 @@ func candidates(ctx context.Context, q db.Q, hh, clearing int64, now time.Time) 
 	for rows.Next() {
 		var s side
 		var eid int64
-		if err := rows.Scan(&eid, &s.reg, &s.amount, &s.out, &s.date); err != nil {
+		if err := rows.Scan(&eid, &s.reg, &s.card, &s.amount, &s.out, &s.date, &s.filed, &s.reclass); err != nil {
 			return nil, err
 		}
 		s.entry = &eid
@@ -168,7 +180,7 @@ func candidates(ctx context.Context, q db.Q, hh, clearing int64, now time.Time) 
 func book(ctx context.Context, q db.Q, hh, clearing int64, o, in side, now time.Time) error {
 	post := func(s side) (entry, reclass *int64, err error) {
 		if s.filed {
-			return s.entry, nil, nil
+			return s.entry, s.reclass, nil
 		}
 		if s.proposal != nil {
 			e, err := capture.PostTransfer(ctx, q, *s.proposal, clearing, now)

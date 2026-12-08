@@ -460,10 +460,14 @@ func (r *Runner) runOne(ctx context.Context, c *claimed) (any, error) {
 	case KindPeople:
 		// Transfers first (with brokers and fund houses too), so a transfer is never attributed as
 		// spending.
-		var paired, attributed, suggested int
+		var paired, attributed, suggested, cardPaid int
 		var funds *invest.FundsResult
 		err := db.InTx(ctx, r.Sys, func(tx pgx.Tx) (err error) {
 			if funds, err = invest.BookFunds(ctx, tx, *c.hh, r.now()); err != nil {
+				return
+			}
+			// Payments into credit cards are transfers waiting for the bank's debit, not income.
+			if cardPaid, err = settle.CardPayments(ctx, tx, *c.hh, r.now()); err != nil {
 				return
 			}
 			if paired, err = settle.PairTransfers(ctx, tx, *c.hh, r.now()); err != nil {
@@ -475,7 +479,7 @@ func (r *Runner) runOne(ctx context.Context, c *claimed) (any, error) {
 			suggested, err = settle.Suggest(ctx, tx, *c.hh)
 			return
 		})
-		return map[string]any{"transfers_paired": paired, "investment_settlements": funds, "entries_attributed": attributed,
+		return map[string]any{"transfers_paired": paired, "card_payments_filed": cardPaid, "investment_settlements": funds, "entries_attributed": attributed,
 			"settle_ups": suggested}, err
 
 	case KindOblig:

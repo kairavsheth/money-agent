@@ -389,6 +389,29 @@ func Propose(ctx context.Context, q db.Q, c Caller, src Source, p Parsed, confid
 		return res, suggestJoint(ctx, q, c.HouseholdID, regID, c.MemberID)
 	}
 
+	// A payment into a credit card is money moved from a household account, never income; the bank
+	// tells it twice (when made, and a day later when processed), so a second message is the same one.
+	var text string
+	if evID != 0 {
+		if err := q.QueryRow(ctx, `SELECT body_redacted FROM raw_event WHERE id = $1`, evID).Scan(&text); err != nil {
+			return res, err
+		}
+	}
+	cardPay, err := IsCardPayment(ctx, q, regID, p.Direction, counterparty(p), text)
+	if err != nil {
+		return res, err
+	}
+	if cardPay {
+		first, err := sameCardPayment(ctx, q, c.HouseholdID, *regID, p.AmountPaise, occurred.In(IST), 0)
+		if err != nil {
+			return res, err
+		}
+		if first != nil {
+			res.Status, res.ProposalID = "duplicate", first
+			return res, noteSource(ctx, q, c.HouseholdID, evID, *first)
+		}
+	}
+
 	key := dedupeKey(ref, regID, p, occurred)
 	merchant := MerchantKey(p.Counterparty, p.VPA)
 	var suggested *int64
@@ -456,6 +479,15 @@ func Propose(ctx context.Context, q db.Q, c Caller, src Source, p Parsed, confid
 			WHERE id = $1`, pid, c.HouseholdID, *accID, signed(p), occurred.In(IST).Format("2006-01-02")); err != nil {
 			return res, err
 		}
+	}
+
+	if cardPay {
+		// Filed as a transfer into the card, waiting for the bank's debit: nothing to ask.
+		if _, err := FileCardPayment(ctx, q, c.HouseholdID, pid, now); err != nil {
+			return res, err
+		}
+		res.Message = "card bill payment: filed as a transfer from a household account"
+		return res, nil
 	}
 
 	// The three facts: who paid is the account; who spent and for whom are inferred where a signal
