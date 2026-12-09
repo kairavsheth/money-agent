@@ -150,3 +150,12 @@ func TestJointAccountCard(t *testing.T) {
 		t.Fatalf("mine, I manage: %s", b)
 	}
 }
+
+func TestAmountPaise(t *testing.T) {
+	for in, want := range map[string]int64{"2199": 219900, "2,199": 219900, "₹2,199.5": 219950, "Rs. 2199.05": 219905,
+		" inr 40 ": 4000, "swiggy": 0, "2199 swiggy": 0, "1.2.3": 0, "": 0, "₹": 0} {
+		if got := AmountPaise(in); got != want {
+			t.Errorf("AmountPaise(%q) = %d, want %d", in, got, want)
+		}
+	}
+}

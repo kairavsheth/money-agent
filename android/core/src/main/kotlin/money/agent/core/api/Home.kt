@@ -317,7 +317,14 @@ data class TimelineRow(
     val comments: Int = 0,
     /** Others' shares that went to Splitwise (positive), or a settle-up received (negative). */
     @SerialName("splitwise_paise") val splitwisePaise: Long = 0,
-)
+) {
+    /**
+     * The amount History shows: what left the account. A split payment's [amountPaise] is only the
+     * member's own share, so others' shares on Splitwise are added back (₹2,199 paid, not ₹365.66).
+     */
+    val paidPaise: Long get() =
+        if (kind == "spend" && splitwisePaise > 0) kotlin.math.abs(amountPaise) + splitwisePaise else kotlin.math.abs(amountPaise)
+}
 
 /** A comment on a transaction; [note] marks the note said or typed when it was filed. */
 @Serializable

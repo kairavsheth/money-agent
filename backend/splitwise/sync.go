@@ -145,6 +145,16 @@ func Sync(ctx context.Context, tx pgx.Tx, c Connection, api API, now time.Time) 
 	if !since.IsZero() {
 		since = since.Add(-overlap)
 	}
+	// Expenses synced before splitwise_link kept who was on them have no people, so "isn't split the
+	// way you said" could never be checked: read everything once more to fill them in.
+	var refill bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM splitwise_link WHERE member_id = $1 AND people IS NULL)`,
+		c.MemberID).Scan(&refill); err != nil {
+		return res, err
+	}
+	if refill {
+		since = time.Time{}
+	}
 	exps, err := api.Expenses(ctx, since)
 	if err != nil {
 		return res, err
@@ -161,6 +171,13 @@ func Sync(ctx context.Context, tx pgx.Tx, c Connection, api API, now time.Time) 
 		}
 		if !changed {
 			res.Skipped++
+		}
+	}
+	if refill {
+		// Ones Splitwise no longer lists stay empty rather than being read for again and again.
+		if _, err := tx.Exec(ctx, `UPDATE splitwise_link SET people = '[]' WHERE member_id = $1 AND people IS NULL`,
+			c.MemberID); err != nil {
+			return res, err
 		}
 	}
 	if !maxSeen.IsZero() {
@@ -188,7 +205,10 @@ func applyExpense(ctx context.Context, tx pgx.Tx, c Connection, e Expense, now t
 		return false, err
 	}
 	if found && !e.UpdatedAt.After(prevUpdated) {
-		return false, nil
+		// Unchanged, but kept before people were: fill them in (last_synced_at tells Expect to look again).
+		_, err := tx.Exec(ctx, `UPDATE splitwise_link SET people = $2, last_synced_at = now() WHERE id = $1 AND people IS NULL`,
+			linkID, peopleOf(e))
+		return false, err
 	}
 	deleted := e.DeletedAt != nil
 	if !found && deleted {

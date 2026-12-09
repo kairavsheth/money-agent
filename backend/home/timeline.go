@@ -2,6 +2,8 @@ package home
 
 import (
 	"context"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -46,7 +48,9 @@ const groupOf = `COALESCE((SELECT COALESCE('r' || be.raw_event_id, 'e' || be.id)
 const swPart = `EXISTS (SELECT 1 FROM splitwise_link sl WHERE e.raw_event_id IS NOT NULL AND sl.raw_event_id = e.raw_event_id)`
 
 // timelineSQL runs as the member: row-level security leaves only entries they may see.
-// $1, $2: the date window [from, to); $3: words to look for (empty for all); $4: a context id (0 for all).
+// $1, $2: the date window [from, to); $3: words to look for (empty for all); $4: a context id (0 for all);
+// $6: the words read as an amount in paise (0 when they aren't one), which finds a row by what was
+// paid, the member's share, or what came in.
 const timelineSQL = `WITH e AS (
 	SELECT e.id, e.entry_date, e.narration, ` + groupOf + ` AS grp, ` + swPart + ` AS sw
 	FROM journal_entry e WHERE e.entry_date >= $1::date AND e.entry_date < $2::date),
@@ -78,14 +82,15 @@ WHERE moved <> 0
   AND EXISTS (SELECT 1 FROM p WHERE p.grp = rows.grp AND p.name NOT LIKE 'Assets:Splitwise:%')
   AND ($4 = 0 OR in_ctx)
   AND ($3 = '' OR narration ILIKE '%' || $3 || '%' OR cat ILIKE '%' || $3 || '%' OR acct ILIKE '%' || $3 || '%'
-       OR EXISTS (SELECT 1 FROM unnest(ctxs) n WHERE n ILIKE '%' || $3 || '%'))
+       OR EXISTS (SELECT 1 FROM unnest(ctxs) n WHERE n ILIKE '%' || $3 || '%')
+       OR ($6 <> 0 AND $6 IN (spend, income, moved, spend + swamt)))
 ORDER BY entry_date DESC, id DESC LIMIT $5`
 
 // MaxRows caps one page of History.
 const MaxRows = 400
 
-// entriesHead replaces the window in timelineSQL: every entry folded with one of the ids in $6.
-const entriesHead = `WITH sel AS (SELECT ` + groupOf + ` AS grp FROM journal_entry e WHERE e.id = ANY($6::bigint[])),
+// entriesHead replaces the window in timelineSQL: every entry folded with one of the ids in $7.
+const entriesHead = `WITH sel AS (SELECT ` + groupOf + ` AS grp FROM journal_entry e WHERE e.id = ANY($7::bigint[])),
 e AS (
 	SELECT e.id, e.entry_date, e.narration, ` + groupOf + ` AS grp, ` + swPart + ` AS sw
 	FROM journal_entry e WHERE ` + groupOf + ` IN (SELECT grp FROM sel)
@@ -93,7 +98,7 @@ e AS (
 
 // Timeline lists the member's transactions in [from, to), newest first. tx must run as the member.
 func Timeline(ctx context.Context, tx pgx.Tx, from, to time.Time, words string, contextID int64) ([]Row, error) {
-	rows, err := tx.Query(ctx, timelineSQL, from.Format("2006-01-02"), to.Format("2006-01-02"), words, contextID, MaxRows)
+	rows, err := tx.Query(ctx, timelineSQL, from.Format("2006-01-02"), to.Format("2006-01-02"), words, contextID, MaxRows, AmountPaise(words))
 	if err != nil {
 		return nil, err
 	}
@@ -108,7 +113,7 @@ func Entries(ctx context.Context, tx pgx.Tx, ids []int64) ([]Row, error) {
 	}
 	head := strings.Index(timelineSQL, "\np AS (") + 1
 	q := entriesHead + "\n" + timelineSQL[head:]
-	rows, err := tx.Query(ctx, q, "", "", "", int64(0), MaxRows, ids)
+	rows, err := tx.Query(ctx, q, "", "", "", int64(0), MaxRows, int64(0), ids)
 	if err != nil {
 		return nil, err
 	}
@@ -136,6 +141,36 @@ func Entries(ctx context.Context, tx pgx.Tx, ids []int64) ([]Row, error) {
 	}
 	return out, nil
 }
+
+// AmountPaise reads search words as a rupee amount ("2199", "2,199", "₹2,199.50", "rs 2199"), in
+// paise; 0 when they are anything else.
+func AmountPaise(words string) int64 {
+	w := strings.ToLower(strings.TrimSpace(words))
+	w = strings.TrimPrefix(w, "₹")
+	w = strings.TrimPrefix(w, "rs.")
+	w = strings.TrimPrefix(w, "rs")
+	w = strings.TrimPrefix(w, "inr")
+	w = strings.ReplaceAll(strings.ReplaceAll(strings.TrimSpace(w), ",", ""), " ", "")
+	if !amountRe.MatchString(w) {
+		return 0
+	}
+	whole, frac, _ := strings.Cut(w, ".")
+	r, err := strconv.ParseInt(whole, 10, 64)
+	if err != nil || r > 1e12 {
+		return 0
+	}
+	p := r * 100
+	if frac != "" {
+		if len(frac) == 1 {
+			frac += "0"
+		}
+		f, _ := strconv.ParseInt(frac, 10, 64)
+		p += f
+	}
+	return p
+}
+
+var amountRe = regexp.MustCompile(`^[0-9]+(\.[0-9]{1,2})?$`)
 
 func entryKeys(ctx context.Context, tx pgx.Tx, ids []int64) (map[int64]string, error) {
 	rows, err := tx.Query(ctx, `SELECT e.id, `+groupOf+` FROM journal_entry e WHERE e.id = ANY($1::bigint[])`, ids)

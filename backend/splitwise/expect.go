@@ -140,9 +140,13 @@ func Expect(ctx context.Context, q db.Q, hh int64, now time.Time) (ExpectResult,
 	}
 	res.Dropped = len(dropped)
 
-	// The open ones: matched now, or still waiting.
+	// The open ones: matched now, or still waiting. Also matched ones checked before Splitwise told
+	// who was on the expense (people filled in since), so a split that differs still gets its card.
 	rows, err = q.Query(ctx, `SELECT `+expectCols+` FROM splitwise_expect x
-		WHERE x.household_id = $1 AND x.status IN ('waiting','created') ORDER BY x.id`, hh)
+		WHERE x.household_id = $1 AND (x.status IN ('waiting','created')
+		  OR (x.status = 'matched' AND x.differs IS NULL AND EXISTS (SELECT 1 FROM splitwise_link l
+		    WHERE l.id = x.link_id AND l.last_synced_at > x.updated_at AND jsonb_array_length(COALESCE(l.people, '[]')) > 0)))
+		ORDER BY x.id`, hh)
 	if err != nil {
 		return res, err
 	}
