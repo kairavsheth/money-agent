@@ -380,3 +380,144 @@ func TestNewExpenseValidate(t *testing.T) {
 		}
 	}
 }
+
+// TestExpectRefillsPeople: Splitwise expenses kept before splitwise_link stored who was on them
+// have no people, so a matched split was never compared. Sync reads them once more to fill the
+// people in, and Expect then checks the match again and asks when the split differs.
+func TestExpectRefillsPeople(t *testing.T) {
+	ist := time.FixedZone("IST", 5*3600+1800)
+	// Kairav said Priya and Rohan; Splitwise has only Priya, half each.
+	pizza := map[string]any{"id": 32, "description": "Pizza", "cost": "900.0", "currency_code": "INR", "payment": false,
+		"date": "2026-11-19T15:00:00Z", "updated_at": "2026-11-20T10:00:00Z",
+		"users":      []any{u(me, "Kairav", "900.0", "450.0"), u(priya, "Priya", "0.0", "450.0")},
+		"repayments": []any{rp(priya, me, "450.0")}}
+	fake := &fakeSplitwise{expenses: [][]map[string]any{{pizza}, {pizza}}}
+	srv := httptest.NewServer(fake)
+	defer srv.Close()
+	api := &splitwise.Client{BaseURL: srv.URL, Token: "test-key"}
+
+	d := testdb.New(t)
+	ctx := context.Background()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	sys := func(f func(tx pgx.Tx) error) { t.Helper(); must(db.InTx(ctx, d.Sys, f)) }
+	var hh, kairav, bankAcc, food int64
+	sys(func(tx pgx.Tx) (err error) {
+		if hh, kairav, err = household.Create(ctx, tx, "Sheth", "Kairav"); err != nil {
+			return err
+		}
+		return splitwise.Link(ctx, tx, hh, kairav, me, "SPLITWISE_TOKEN_KAIRAV")
+	})
+	last4 := "2210"
+	var bank household.Account
+	must(db.AsMember(ctx, d.App, hh, kairav, func(tx pgx.Tx) (err error) {
+		bank, err = household.CreateAccount(ctx, tx, hh, kairav, household.Account{Kind: "bank", Institution: "Synthetic Bank", Last4: &last4})
+		return
+	}))
+	var pizzaEntry int64
+	sys(func(tx pgx.Tx) (err error) {
+		if err = tx.QueryRow(ctx, `SELECT account_id FROM account_registry WHERE id = $1`, bank.ID).Scan(&bankAcc); err != nil {
+			return err
+		}
+		if food, err = ledger.EnsureAccount(ctx, tx, hh, "Expenses:Food:Dining", "expense", nil); err != nil {
+			return err
+		}
+		var ev int64
+		if err = tx.QueryRow(ctx, `INSERT INTO raw_event (household_id, member_id, source, source_ref, received_at, sender, body_redacted, content_sha256)
+			VALUES ($1, $2, 'sms', 'sms-1', now(), 'VM-SYNBNK', 'redacted', 'x') RETURNING id`, hh, kairav).Scan(&ev); err != nil {
+			return err
+		}
+		date := time.Date(2026, 11, 19, 0, 0, 0, 0, time.UTC)
+		if pizzaEntry, err = ledger.Post(ctx, tx, ledger.Entry{HouseholdID: hh, Date: date, Narration: "Pizza Express", RawEventID: &ev, CreatedBy: "user",
+			Postings: []ledger.Posting{{AccountID: bankAcc, Paise: -90000}, {AccountID: food, Paise: 90000}}}); err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `INSERT INTO txn_proposal (household_id, member_id, raw_event_id, dedupe_key, occurred_on, amount_paise,
+			direction, counterparty, confidence, status, entry_id, category_account_id, registry_id, split_with)
+			VALUES ($1, $2, $3, 'k-1', $4, 90000, 'debit', 'Pizza Express', 0.9, 'confirmed', $5, $6, $7, $8)`,
+			hh, kairav, ev, date, pizzaEntry, food, bank.ID, []string{"Priya", "Rohan"})
+		return err
+	})
+	conn := splitwise.Connection{HouseholdID: hh, MemberID: kairav, MemberName: "Kairav", SplitwiseUserID: me}
+	differs := func() (open int, saved *string) {
+		t.Helper()
+		sys(func(tx pgx.Tx) error {
+			if err := tx.QueryRow(ctx, `SELECT count(*) FROM inbox_item WHERE kind = 'splitwise_split_differs' AND status = 'open'`).Scan(&open); err != nil {
+				return err
+			}
+			return tx.QueryRow(ctx, `SELECT differs FROM splitwise_expect`).Scan(&saved)
+		})
+		return
+	}
+
+	// As in prod before the fix: synced, then the people forgotten, then matched without them.
+	now := time.Date(2026, 11, 20, 12, 0, 0, 0, ist)
+	sys(func(tx pgx.Tx) error {
+		if _, err := splitwise.Sync(ctx, tx, conn, api, now); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE splitwise_link SET people = NULL, last_synced_at = now() - interval '1 day'`); err != nil {
+			return err
+		}
+		if _, err := splitwise.Match(ctx, tx, hh, now); err != nil {
+			return err
+		}
+		er, err := splitwise.Expect(ctx, tx, hh, now)
+		if err == nil && (er.Matched != 1 || er.Differs != 0) {
+			t.Fatalf("matched without people: %+v", er)
+		}
+		return err
+	})
+	if open, saved := differs(); open != 0 || saved != nil {
+		t.Fatalf("before refill: %d cards, differs %v", open, saved)
+	}
+
+	// The next tick refills the people and the match is checked again.
+	fake.round = 1
+	var er splitwise.ExpectResult
+	sys(func(tx pgx.Tx) (err error) {
+		if _, err = splitwise.Sync(ctx, tx, conn, api, now.Add(time.Hour)); err != nil {
+			return err
+		}
+		if _, err = splitwise.Match(ctx, tx, hh, now.Add(time.Hour)); err != nil {
+			return err
+		}
+		er, err = splitwise.Expect(ctx, tx, hh, now.Add(time.Hour))
+		return
+	})
+	open, saved := differs()
+	if er.Differs != 1 || open != 1 || saved == nil || !strings.Contains(*saved, "Rohan is not on it") {
+		t.Fatalf("after refill: %+v, %d cards, differs %v", er, open, saved)
+	}
+	var nulls int
+	sys(func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT count(*) FROM splitwise_link WHERE people IS NULL`).Scan(&nulls)
+	})
+	if nulls != 0 {
+		t.Fatalf("%d links still without people", nulls)
+	}
+
+	// History finds the folded row by what was paid and by Kairav's share.
+	for _, words := range []string{"900", "₹450"} {
+		must(db.AsMember(ctx, d.App, hh, kairav, func(tx pgx.Tx) error {
+			rows, err := home.Timeline(ctx, tx, time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC), time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), words, 0)
+			if err == nil && (len(rows) != 1 || rows[0].EntryID != pizzaEntry || rows[0].AmountPaise != -45000 || rows[0].SplitwisePaise != 45000) {
+				t.Errorf("search %q: %+v", words, rows)
+			}
+			return err
+		}))
+	}
+
+	// Checked once: a later tick doesn't ask again.
+	sys(func(tx pgx.Tx) (err error) {
+		er, err = splitwise.Expect(ctx, tx, hh, now.Add(2*time.Hour))
+		return
+	})
+	if er.Matched != 0 || er.Differs != 0 {
+		t.Fatalf("checked again: %+v", er)
+	}
+}

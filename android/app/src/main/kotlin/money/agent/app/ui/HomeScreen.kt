@@ -572,7 +572,10 @@ internal fun TxnRow(r: TimelineRow, onSources: () -> Unit, compact: Boolean = fa
         Row(Modifier.padding(horizontal = if (compact) 12.dp else 14.dp, vertical = if (compact) 9.dp else 12.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(r.narration, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                // A split payment shows what left the account (what the bank and the card SMS say);
+                // the member's own share, what counts in their spending, goes with it.
                 val split = when {
+                    r.splitwisePaise > 0 && r.kind == "spend" -> "your share " + rupees(kotlin.math.abs(r.amountPaise)) + " · " + rupees(r.splitwisePaise) + " on Splitwise"
                     r.splitwisePaise > 0 -> rupees(r.splitwisePaise) + " on Splitwise"
                     r.splitwisePaise < 0 -> "Splitwise settle-up"
                     else -> null
@@ -589,7 +592,7 @@ internal fun TxnRow(r: TimelineRow, onSources: () -> Unit, compact: Boolean = fa
                 }
             }
             val sign = when { r.amountPaise < 0 -> "−"; r.kind == "income" -> "+"; else -> "" }
-            Text(sign + rupees(kotlin.math.abs(r.amountPaise)), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold,
+            Text(sign + rupees(r.paidPaise), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold,
                 color = if (r.kind == "income") Color(0xFF1B6B3A) else HomeColors.Ink)
         }
     }

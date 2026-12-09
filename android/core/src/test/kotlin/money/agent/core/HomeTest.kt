@@ -69,4 +69,13 @@ class QuestionsTest {
         kotlin.test.assertFalse(looksLikeQuestion("goa trip"))
         kotlin.test.assertFalse(looksLikeQuestion("how"))
     }
+
+    @Test fun splitPaymentShowsWhatLeftTheAccount() {
+        val split = money.agent.core.api.TimelineRow("r1", 1, "2026-11-28", "CAS*Swiggy", kind = "spend", amountPaise = -36566, splitwisePaise = 183334)
+        assertEquals(219900, split.paidPaise)
+        val plain = money.agent.core.api.TimelineRow("r2", 2, "2026-11-28", "RAZ*Swiggy", kind = "spend", amountPaise = -193700)
+        assertEquals(193700, plain.paidPaise)
+        val settle = money.agent.core.api.TimelineRow("r3", 3, "2026-11-28", "UPI", kind = "transfer", amountPaise = 50000, splitwisePaise = -50000)
+        assertEquals(50000, settle.paidPaise)
+    }
 }
