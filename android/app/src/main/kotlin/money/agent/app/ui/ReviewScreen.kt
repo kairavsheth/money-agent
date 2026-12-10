@@ -143,7 +143,7 @@ fun ReviewScreen(vm: MainViewModel, openTxn: (Long?, Long?) -> Unit, onAsk: (Str
             if (w.biggest.isNotEmpty()) {
                 item { Heading("Biggest payments", null) }
                 items(w.biggest, key = { "b" + it.key }) { r ->
-                    TxnRow(r, onSources = { openTxn(r.entryId, null) }) { r.proposalId?.let { vm.openTxn(it) } ?: openTxn(r.entryId, null) }
+                    TxnRow(r, onSources = { openTxn(r.entryId, null) }) { openTxn(r.entryId, r.proposalId) }
                 }
             }
             item {

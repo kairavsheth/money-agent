@@ -1,0 +1,82 @@
+package home
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+	"testing"
+)
+
+func types(bs []Block) string {
+	var out []string
+	for _, b := range bs {
+		out = append(out, b.Type)
+	}
+	return strings.Join(out, ",")
+}
+
+func TestCardJSONIsBlocks(t *testing.T) {
+	c := Card{ID: "i:1", Kind: "refund_overdue", Title: "Refund", Body: "Drafted.\n\nIf that doesn't work:\n• Call\n• Write", Txn: &Txn{ProposalID: 7}}
+	c.Blocks = []Block{{Type: "countdown", Date: "2026-12-12"}}
+	raw, err := json.Marshal(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	_ = json.Unmarshal(raw, &m)
+	if _, ok := m["body"]; ok {
+		t.Fatal("body sent as a field")
+	}
+	if _, ok := m["txn"]; ok {
+		t.Fatal("txn sent as a field")
+	}
+	if got := types(c.AllBlocks()); got != "payment,text,bullets,countdown" {
+		t.Fatalf("blocks %s", got)
+	}
+	if b := c.AllBlocks()[2]; len(b.Items) != 2 || b.Items[1].Label != "Write" {
+		t.Fatalf("bullets %+v", b)
+	}
+	if a, ok := m["actions"].([]any); !ok || len(a) != 0 {
+		t.Fatalf("actions %v", m["actions"])
+	}
+}
+
+func TestAddBlocks(t *testing.T) {
+	c := Card{}
+	addBlocks(&c, "card_bill_due", map[string]any{"due_by": "2026-12-15", "total_due_paise": 4500000.0, "minimum_due_paise": 225000.0, "paid_paise": 0.0})
+	if types(c.Blocks) != "countdown,amounts" || len(c.Blocks[1].Items) != 2 || *c.Blocks[1].Items[0].Paise != 4500000 {
+		t.Fatalf("%+v", c.Blocks)
+	}
+	c = Card{}
+	addBlocks(&c, "reward_points_expiring", map[string]any{"expires_on": "2026-12-31", "expiring_points": 12500.0})
+	if types(c.Blocks) != "countdown,facts" || c.Blocks[1].Items[0].Value != "12,500 pts" {
+		t.Fatalf("%+v", c.Blocks)
+	}
+	c = Card{}
+	addBlocks(&c, "goal_checkin", map[string]any{"target_paise": 100.0, "saved_paise": 40.0})
+	if types(c.Blocks) != "progress" || c.Blocks[0].ValuePaise != 40 {
+		t.Fatalf("%+v", c.Blocks)
+	}
+}
+
+func TestTxnPageOrder(t *testing.T) {
+	for _, tc := range []struct {
+		f    PageFacts
+		want string
+	}{
+		{PageFacts{ProposalID: 3, Pending: true}, "payment,people,comments,facts,sources"},
+		{PageFacts{EntryID: 9, ProposalID: 3}, "payment,plan,people,comments,facts,sources"},
+		{PageFacts{EntryID: 9, ProposalID: 3, SplitStatus: "waiting"}, "splitwise,payment,plan,people,comments,facts,sources"},
+		{PageFacts{EntryID: 9, ProposalID: 3, SplitStatus: "matched"}, "payment,plan,splitwise,people,comments,facts,sources"},
+		{PageFacts{EntryID: 9, SplitwiseShare: true, Row: &Row{MySharePaise: 25000, OthersSharePaise: 75000, Person: "Rohan",
+			Payer: &Payer{Kind: "person", Name: "Rohan"}}}, "share_bar,category,plan,comments,facts,sources"},
+	} {
+		if got := types(TxnPage(tc.f)); got != tc.want {
+			t.Errorf("%+v: %s, want %s", tc.f, got, tc.want)
+		}
+	}
+	b := TxnPage(PageFacts{EntryID: 1, Row: &Row{MySharePaise: 25000, OthersSharePaise: 75000, Person: "Rohan", Payer: &Payer{Name: "Rohan"}}})[0]
+	if b.TotalPaise != 100000 || b.Label != "Rohan paid" || fmt.Sprint(*b.Items[1].Paise) != "75000" || b.Items[1].Label != "Rohan" {
+		t.Fatalf("%+v", b)
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -241,4 +242,28 @@ func kid0(t *testing.T, d *testdb.DB, hh, dad int64) int64 {
 		t.Fatal(err)
 	}
 	return id
+}
+
+// cardTxn is a card's payment block's txn, nil when it has none.
+func cardTxn(card map[string]any) map[string]any {
+	bs, _ := card["blocks"].([]any)
+	for _, b := range bs {
+		if m, _ := b.(map[string]any); m["type"] == "payment" {
+			t, _ := m["txn"].(map[string]any)
+			return t
+		}
+	}
+	return nil
+}
+
+// cardText is a card's text blocks, joined.
+func cardText(card map[string]any) string {
+	var out []string
+	bs, _ := card["blocks"].([]any)
+	for _, b := range bs {
+		if m, _ := b.(map[string]any); m["type"] == "text" {
+			out = append(out, fmt.Sprint(m["text"]))
+		}
+	}
+	return strings.Join(out, "\n")
 }

@@ -376,6 +376,11 @@ class ApiClient(
     fun proposalSources(proposalId: Long): TxnSources =
         call("GET", "/proposals/$proposalId/sources", null, null, TxnSources.serializer())
 
+    /** A transaction as one page of blocks, in the order the server picked: by entry, or by proposal. */
+    fun txnPage(entryId: Long?, proposalId: Long?): TxnPage =
+        if (entryId != null) call("GET", "/txn/$entryId/page", null, null, TxnPage.serializer())
+        else call("GET", "/proposals/${proposalId ?: error("nothing to open")}/page", null, null, TxnPage.serializer())
+
     /** Comments on a posted transaction (any entry of its History row), oldest first. */
     fun txnComments(entryId: Long): TxnComments = call("GET", "/txn/$entryId/comments", null, null, TxnComments.serializer())
 

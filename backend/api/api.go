@@ -116,6 +116,7 @@ func (s *Server) Handler() http.Handler {
 	s.splitwiseRoutes(mux)
 	s.homeRoutes(mux)
 	s.sourceRoutes(mux)
+	s.pageRoutes(mux)
 	s.txnRoutes(mux)
 	s.splitRoutes(mux)
 	s.accountRoutes(mux)

@@ -30,14 +30,19 @@ data class HomeCard(
     val kind: String = "",
     val tag: String = "",
     val title: String,
-    val body: String? = null,
     val at: String? = null,
+    /** What the card is drawn from, in order (see [Block]). */
+    val blocks: List<Block> = emptyList(),
     val actions: List<CardAction> = emptyList(),
-    /** Set on a transaction card: the payment, and the choices that fit it. */
-    val txn: CardTxn? = null,
     /** The card also takes an answer in words: {"text": "..."} goes to [CardReplyTarget.path]. */
     val reply: CardReplyTarget? = null,
 ) {
+    /** The payment on a transaction card (its payment block). */
+    val txn: CardTxn? get() = blocks.firstOrNull { it.type == Block.PAYMENT }?.txn
+
+    /** The card's text blocks, for places that show it as one line. */
+    val body: String? get() = blocks.filter { it.type == Block.TEXT }.mapNotNull { it.text }.joinToString("\n").ifBlank { null }
+
     /** The registry account an account card is about (from its edit action). */
     val accountId: Long? get() = actions.firstOrNull { it.type == CardAction.EDIT_ACCOUNT && (it.accountId ?: 0) > 0 }?.accountId
 }
@@ -515,3 +520,80 @@ data class CardEvents(val events: List<CardEvent>)
 
 @Serializable
 data class CardEventsResult(val recorded: Int = 0)
+
+/**
+ * One piece of a card. Figures are raw paise and dates ISO (YYYY-MM-DD); the phone formats them.
+ * A type this app doesn't know is drawn as a "This needs a newer app" strip (see [known]).
+ */
+@Serializable
+data class Block(
+    val type: String,
+    val text: String? = null,
+    val label: String? = null,
+    val tone: String? = null,
+    val items: List<BlockItem> = emptyList(),
+    @SerialName("value_paise") val valuePaise: Long = 0,
+    @SerialName("total_paise") val totalPaise: Long = 0,
+    val date: String? = null,
+    val points: List<Long> = emptyList(),
+    val txn: CardTxn? = null,
+    @SerialName("entry_id") val entryId: Long? = null,
+    @SerialName("proposal_id") val proposalId: Long? = null,
+) {
+    /** This app can draw it. */
+    val known: Boolean get() = type in DISPLAY || type in EDITORS
+
+    companion object {
+        const val TEXT = "text"
+        const val BULLETS = "bullets"
+        const val AMOUNTS = "amounts"
+        const val SHARE_BAR = "share_bar"
+        const val PROGRESS = "progress"
+        const val COMPARE = "compare"
+        const val COUNTDOWN = "countdown"
+        const val FACTS = "facts"
+        const val ROWS = "rows"
+        const val SPARKLINE = "sparkline"
+        const val PEOPLE = "people"
+        const val PAYMENT = "payment"
+        const val CATEGORY = "category"
+        const val PLAN = "plan"
+        const val SPLITWISE = "splitwise"
+        const val SPLIT_AMOUNTS = "split_amounts"
+        const val COMMENTS = "comments"
+        const val SOURCES = "sources"
+
+        val DISPLAY = setOf(TEXT, BULLETS, AMOUNTS, SHARE_BAR, PROGRESS, COMPARE, COUNTDOWN, FACTS, ROWS, SPARKLINE, PEOPLE)
+        val EDITORS = setOf(PAYMENT, CATEGORY, PLAN, SPLITWISE, SPLIT_AMOUNTS, COMMENTS, SOURCES, PEOPLE, FACTS)
+
+        /** "in 3 days", "tomorrow", "today", "yesterday", "2 days ago" from [date] to [today]. */
+        fun countdown(date: String, today: java.time.LocalDate): String? = runCatching {
+            val days = java.time.temporal.ChronoUnit.DAYS.between(today, java.time.LocalDate.parse(date))
+            when {
+                days == 0L -> "today"
+                days == 1L -> "tomorrow"
+                days == -1L -> "yesterday"
+                days > 1 -> "in $days days"
+                else -> "${-days} days ago"
+            }
+        }.getOrNull()
+    }
+}
+
+@Serializable
+data class BlockItem(
+    val label: String,
+    val value: String? = null,
+    val paise: Long? = null,
+    val tone: String? = null,
+    val date: String? = null,
+    @SerialName("entry_id") val entryId: Long? = null,
+)
+
+/** A transaction page: the blocks in the order the server picked. */
+@Serializable
+data class TxnPage(
+    @SerialName("entry_id") val entryId: Long = 0,
+    @SerialName("proposal_id") val proposalId: Long = 0,
+    val blocks: List<Block> = emptyList(),
+)

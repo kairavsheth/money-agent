@@ -124,7 +124,7 @@ private fun App(vm: MainViewModel) {
                 var sourcesOf by remember { mutableStateOf<Pair<Long?, Long?>?>(null) }
                 if (p == null) {
                     HomeScreen(vm, openPage = { page = it }, openTxn = { entry, proposal -> sourcesOf = entry to proposal })
-                    sourcesOf?.let { (entry, proposal) -> TxnSourcesSheet(entry, proposal, onDismiss = { sourcesOf = null }) }
+                    sourcesOf?.let { (entry, proposal) -> TxnPageScreen(entry, proposal, vm, onClose = { sourcesOf = null }) }
                 } else {
                     BackHandler { page = null }
                     PageFrame(p.title, onBack = { page = null }) {

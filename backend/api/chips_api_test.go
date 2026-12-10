@@ -71,7 +71,7 @@ func TestCardChipsFromHistory(t *testing.T) {
 	if card == nil {
 		t.Fatalf("no card for %d: %v", pid, out["cards"])
 	}
-	ask, _ := card["txn"].(map[string]any)["ask"].(map[string]any)
+	ask, _ := cardTxn(card)["ask"].(map[string]any)
 	if ask == nil {
 		t.Fatalf("no ask: %v", card)
 	}
