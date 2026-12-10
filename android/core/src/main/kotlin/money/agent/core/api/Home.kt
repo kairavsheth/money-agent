@@ -3,6 +3,7 @@ package money.agent.core.api
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
+import money.agent.core.Money
 
 /** GET /home: the one screen. The server decides the cards and their buttons; the phone draws them. */
 @Serializable
@@ -287,11 +288,24 @@ data class CardAction(
     }
 }
 
-/** GET /timeline: History and search. */
+/**
+ * GET /timeline: one page of History. [days] is what the member spent each day (their share),
+ * worked out on the server over the whole day; [nextCursor] starts the next page (null at the end).
+ */
 @Serializable
 data class Timeline(
     val items: List<TimelineRow> = emptyList(),
-    @SerialName("next_before") val nextBefore: String? = null,
+    val days: Map<String, Long> = emptyMap(),
+    @SerialName("next_cursor") val nextCursor: String? = null,
+)
+
+/** Who paid a row the member didn't pay. */
+@Serializable
+data class RowPayer(
+    /** member | person */
+    val kind: String,
+    val name: String = "",
+    @SerialName("paid_paise") val paidPaise: Long = 0,
 )
 
 @Serializable
@@ -317,13 +331,59 @@ data class TimelineRow(
     val comments: Int = 0,
     /** Others' shares that went to Splitwise (positive), or a settle-up received (negative). */
     @SerialName("splitwise_paise") val splitwisePaise: Long = 0,
+    /** The payee as a person reads it ("CAS*SWIGGY 4021" is "Swiggy"). */
+    val name: String = "",
+    /** What left the member's own accounts (0 when someone else paid). */
+    @SerialName("paid_by_me_paise") val paidByMePaise: Long = 0,
+    /** What counts as the member's spending (negative for a refund). */
+    @SerialName("my_share_paise") val mySharePaise: Long = 0,
+    @SerialName("others_share_paise") val othersSharePaise: Long = 0,
+    /** Who paid, when the member didn't. */
+    val payer: RowPayer? = null,
+    /** final | expected | none */
+    @SerialName("share_status") val shareStatus: String = "none",
+    /** settle_up | loan | for_member | by_member | paid_for_you | refund | card_bill, or null. */
+    val relation: String? = null,
+    /** Who the relation is with. */
+    val person: String? = null,
 ) {
-    /**
-     * The amount History shows: what left the account. A split payment's [amountPaise] is only the
-     * member's own share, so others' shares on Splitwise are added back (₹2,199 paid, not ₹365.66).
-     */
-    val paidPaise: Long get() =
-        if (kind == "spend" && splitwisePaise > 0) kotlin.math.abs(amountPaise) + splitwisePaise else kotlin.math.abs(amountPaise)
+    val title: String get() = name.ifBlank { narration }
+
+    /** The row's two figures, worked out on the server: what History shows big and beneath it. */
+    val figures: RowFigures get() = RowFigures.of(this)
+}
+
+/**
+ * How a History row reads at a glance (Kairav, 2026-12-10). [main] is the big figure, [sign] its
+ * sign ("−", "+" or none), [under] the small figure under it, [tone] how the big one is coloured
+ * (spend, income, neutral) and [line] what line two says instead of the account when the row is
+ * about someone ("Rohan paid ₹250 · on Splitwise").
+ */
+data class RowFigures(val main: Long, val sign: String, val under: String?, val tone: String, val line: String?) {
+    companion object {
+        fun of(r: TimelineRow): RowFigures {
+            val paid = r.paidByMePaise
+            val mine = r.mySharePaise
+            return when {
+                r.relation == "refund" -> RowFigures(kotlin.math.abs(r.amountPaise), "+", null, "income", "refund")
+                r.kind == "income" -> RowFigures(r.amountPaise, "+", null, "income", null)
+                r.relation == "settle_up" -> RowFigures(kotlin.math.abs(r.amountPaise), "", null, "neutral",
+                    "Settled with " + (r.person ?: "someone") + " · Transfer")
+                r.relation == "loan" -> RowFigures(kotlin.math.abs(r.amountPaise), "", null, "neutral", "Loan with " + (r.person ?: "someone"))
+                r.relation == "card_bill" -> RowFigures(kotlin.math.abs(r.amountPaise), "", null, "neutral", "Card bill · Transfer")
+                r.kind == "transfer" -> RowFigures(kotlin.math.abs(r.amountPaise), "", null, "neutral", null)
+                // Someone else paid: the member's share, neutral, with who paid.
+                paid == 0L && r.payer != null -> RowFigures(mine, "", "yours", "neutral",
+                    r.payer.name + " paid " + Money.display(r.payer.paidPaise).removeSuffix(".00") +
+                        if (r.payer.kind == "person") " · on Splitwise" else "")
+                r.relation == "for_member" -> RowFigures(paid, "−", "for " + (r.person ?: "them"), "spend", null)
+                r.relation == "by_member" -> RowFigures(paid, "−", "by " + (r.person ?: "them"), "spend", null)
+                r.shareStatus == "expected" -> RowFigures(paid, "−", "≈ yours " + Money.display(mine).removeSuffix(".00"), "spend", null)
+                r.shareStatus == "final" && mine != paid -> RowFigures(paid, "−", "yours " + Money.display(mine).removeSuffix(".00"), "spend", null)
+                else -> RowFigures(if (paid > 0) paid else kotlin.math.abs(r.amountPaise), "−", null, "spend", null)
+            }
+        }
+    }
 }
 
 /** A comment on a transaction; [note] marks the note said or typed when it was filed. */
@@ -434,3 +494,24 @@ data class CategoryChoice(val category: String)
 
 @Serializable
 data class CategorySet(val category: String = "", @SerialName("category_label") val categoryLabel: String = "", val done: String = "")
+
+/** One thing the member did with a card: shown, tap, chip, dismiss, snooze, hide, not_useful, reply. */
+@Serializable
+data class CardEvent(
+    @SerialName("client_id") val clientId: String,
+    @SerialName("card_id") val cardId: String,
+    @SerialName("card_kind") val cardKind: String = "",
+    val event: String,
+    val detail: String? = null,
+    /** A snooze's end (RFC 3339). */
+    val until: String? = null,
+    @SerialName("ms_to_act") val msToAct: Long? = null,
+    /** When it happened (RFC 3339). */
+    val at: String,
+)
+
+@Serializable
+data class CardEvents(val events: List<CardEvent>)
+
+@Serializable
+data class CardEventsResult(val recorded: Int = 0)

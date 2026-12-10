@@ -179,10 +179,40 @@ interface AnswerDao {
     fun lastError(): Flow<String?>
 }
 
-@Database(entities = [CaptureRow::class, AnswerRow::class], version = 4, exportSchema = true)
+/**
+ * What the member did with a card (shown, tap, chip, dismiss, snooze, hide, not_useful, reply),
+ * queued until it reaches POST /cards/events. It is the data a later ranker learns from.
+ */
+@Entity(tableName = "card_event")
+data class CardEventRow(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val clientId: String,
+    val cardId: String,
+    val cardKind: String,
+    val event: String,
+    val detail: String? = null,
+    val untilMillis: Long? = null,
+    val msToAct: Long? = null,
+    val atMillis: Long,
+)
+
+@Dao
+interface CardEventDao {
+    @Insert
+    suspend fun insert(row: CardEventRow): Long
+
+    @Query("SELECT * FROM card_event ORDER BY id LIMIT :limit")
+    suspend fun pending(limit: Int): List<CardEventRow>
+
+    @Query("DELETE FROM card_event WHERE id IN (:ids)")
+    suspend fun delete(ids: List<Long>)
+}
+
+@Database(entities = [CaptureRow::class, AnswerRow::class, CardEventRow::class], version = 5, exportSchema = true)
 abstract class AppDb : RoomDatabase() {
     abstract fun captures(): CaptureDao
     abstract fun answers(): AnswerDao
+    abstract fun cardEvents(): CardEventDao
 
     companion object {
         /** P3: nudge kinds and attribution answers. */
@@ -199,6 +229,17 @@ abstract class AppDb : RoomDatabase() {
         val MIGRATION_2_3 = object : Migration(2, 3) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE capture ADD COLUMN contextId INTEGER")
+            }
+        }
+
+        /** Card events queued for POST /cards/events (app 0.20.0). */
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `card_event` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `clientId` TEXT NOT NULL, " +
+                        "`cardId` TEXT NOT NULL, `cardKind` TEXT NOT NULL, `event` TEXT NOT NULL, `detail` TEXT, `untilMillis` INTEGER, " +
+                        "`msToAct` INTEGER, `atMillis` INTEGER NOT NULL)",
+                )
             }
         }
 

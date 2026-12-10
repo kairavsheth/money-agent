@@ -33,13 +33,15 @@ object AppModule {
         System.loadLibrary("sqlcipher")
         return Room.databaseBuilder(context, AppDb::class.java, "capture.db")
             .openHelperFactory(SupportOpenHelperFactory(DbPassphrase.get(context)))
-            .addMigrations(AppDb.MIGRATION_1_2, AppDb.MIGRATION_2_3, AppDb.MIGRATION_3_4)
+            .addMigrations(AppDb.MIGRATION_1_2, AppDb.MIGRATION_2_3, AppDb.MIGRATION_3_4, AppDb.MIGRATION_4_5)
             .build()
     }
 
     @Provides fun captures(db: AppDb) = db.captures()
 
     @Provides fun answers(db: AppDb) = db.answers()
+
+    @Provides fun cardEvents(db: AppDb) = db.cardEvents()
 
     @Provides @Singleton
     fun registry(): TemplateRegistry = TemplateRegistry.DEFAULT

@@ -35,6 +35,7 @@ class SyncEngine @Inject constructor(
     private val settings: Settings,
     private val captures: CaptureDao,
     private val answers: AnswerDao,
+    private val cardEvents: money.agent.app.data.CardEventDao,
     private val nudger: Nudger,
     private val policy: CapturePolicy,
     private val locations: money.agent.app.location.LocationTracker,
@@ -54,6 +55,8 @@ class SyncEngine @Inject constructor(
             refreshMembersIfStale(api)
             sendEvents(api)
             sendAnswers(api)
+            // Card events are only for learning: a failure waits for the next sync and never fails this one.
+            runCatching { sendCardEvents(api) }.onFailure { Log.w(TAG, "card events", it) }
             nudgeServerProposals(api)
             // Location is extra: a failed upload is retried next time and never fails the sync.
             runCatching { locations.upload(api) }.onFailure { Log.w(TAG, "location upload", it) }
@@ -107,6 +110,26 @@ class SyncEngine @Inject constructor(
             val synced = captures.byId(row.id) ?: continue
             // Read back from the inbox: it waits on the pending list, never a notification.
             if (!synced.backfill) nudger.onSynced(synced, r)
+        }
+    }
+
+    /** Card events, oldest first. One the server refuses as it stands is dropped, so it can't block the queue. */
+    private suspend fun sendCardEvents(api: ApiClient) {
+        repeat(20) {
+            val batch = cardEvents.pending(200)
+            if (batch.isEmpty()) return
+            try {
+                api.cardEvents(batch.map { r ->
+                    money.agent.core.api.CardEvent(
+                        clientId = r.clientId, cardId = r.cardId, cardKind = r.cardKind, event = r.event, detail = r.detail,
+                        until = r.untilMillis?.let { java.time.Instant.ofEpochMilli(it).toString() }, msToAct = r.msToAct,
+                        at = java.time.Instant.ofEpochMilli(r.atMillis).toString(),
+                    )
+                })
+            } catch (e: ApiException) {
+                if (e.retryable || e.unauthorized || e.status !in 400..499) throw e
+            }
+            cardEvents.delete(batch.map { it.id })
         }
     }
 

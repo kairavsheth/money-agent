@@ -122,10 +122,10 @@ enum class Page(val title: String) {
     ACCOUNTS("Accounts and cards"), PLANS("Plans, budgets and bills"), AHEAD("Money ahead and goals"), SUBSCRIPTIONS("Subscriptions and autopay"), INVEST("Investments and tax"), STAFF("Staff: cook, driver, help"), PEOPLE("People and Splitwise"), EMAIL("Email"), CAPTURED("Captured messages"), BACKFILL("Read past history"), SETUP("Settings")
 }
 
-private enum class Sheet { SEARCH, HISTORY, PENDING }
+private enum class Sheet { PENDING }
 
-/** Full screens drawn over home: Ask and the weekly review. */
-private enum class Overlay { ASK, REVIEW }
+/** Full screens drawn over home: Ask, the weekly review and History (opened on search or not). */
+private enum class Overlay { ASK, REVIEW, HISTORY, SEARCH }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -258,8 +258,8 @@ fun HomeScreen(vm: MainViewModel, openPage: (Page) -> Unit, openTxn: (entryId: L
                     pending = vm.pendingCount,
                     onMenu = { scope.launch { drawer.open() } },
                     onAsk = { askSeed = null; overlay = Overlay.ASK },
-                    onSearch = { historyContext = null; sheet = Sheet.SEARCH },
-                    onHistory = { historyContext = null; sheet = Sheet.HISTORY },
+                    onSearch = { historyContext = null; overlay = Overlay.SEARCH },
+                    onHistory = { historyContext = null; overlay = Overlay.HISTORY },
                     onPending = { sheet = Sheet.PENDING },
                 )
                 PullToRefreshBox(isRefreshing = ui.loading && ui.home != null, onRefresh = { vm.refreshHome() }, modifier = Modifier.weight(1f)) {
@@ -272,8 +272,8 @@ fun HomeScreen(vm: MainViewModel, openPage: (Page) -> Unit, openTxn: (entryId: L
                             GlanceRow(ui.home?.glance.orEmpty()) { g ->
                                 when (g.key) {
                                     "people" -> openPage(Page.PEOPLE)
-                                    "context" -> { historyContext = g.contextId; sheet = Sheet.HISTORY }
-                                    else -> { historyContext = null; sheet = Sheet.HISTORY }
+                                    "context" -> { historyContext = g.contextId; overlay = Overlay.HISTORY }
+                                    else -> { historyContext = null; overlay = Overlay.HISTORY }
                                 }
                             }
                         }
@@ -323,14 +323,14 @@ fun HomeScreen(vm: MainViewModel, openPage: (Page) -> Unit, openTxn: (entryId: L
                     onDecisions = { overlay = null },
                     onClose = { overlay = null },
                 )
+                Overlay.HISTORY, Overlay.SEARCH -> HistoryScreen(vm, focusSearch = overlay == Overlay.SEARCH, contextId = historyContext, contexts = plans.contexts,
+                    openTxn = openTxn, onAsk = { q -> askSeed = q; overlay = Overlay.ASK }) { overlay = null }
                 null -> {}
             }
         }
     }
 
     when (sheet) {
-        Sheet.SEARCH, Sheet.HISTORY -> HistorySheet(vm, focusSearch = sheet == Sheet.SEARCH, contextId = historyContext, contexts = plans.contexts, openTxn = openTxn,
-            onAsk = { q -> sheet = null; askSeed = q; overlay = Overlay.ASK }) { sheet = null }
         Sheet.PENDING -> PendingSheet(vm, plans, openPage = { sheet = null; openPage(it) }) { sheet = null }
         null -> {}
     }
@@ -492,108 +492,6 @@ private fun MicDock(modifier: Modifier, onTap: () -> Unit) {
                     Text("“600 cash for the auto, split with Rohan”", color = Color(0xFFDCE3FF), style = MaterialTheme.typography.labelMedium, maxLines = 1)
                 }
             }
-        }
-    }
-}
-
-// ---- Search and History ----
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun HistorySheet(vm: MainViewModel, focusSearch: Boolean, contextId: Long?, contexts: List<MoneyContext>, openTxn: (Long?, Long?) -> Unit, onAsk: (String) -> Unit, onClose: () -> Unit) {
-    val h by vm.history.collectAsStateWithLifecycle()
-    var text by remember { mutableStateOf("") }
-    var ctx by remember { mutableStateOf(contextId) }
-    var kind by remember { mutableStateOf<String?>(null) }
-    val focus = remember { FocusRequester() }
-    LaunchedEffect(Unit) {
-        vm.search("", ctx)
-        if (focusSearch) runCatching { focus.requestFocus() }
-    }
-    val rows = h.rows.filter { kind == null || it.kind == kind }
-    ModalBottomSheet(onDismissRequest = onClose, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = HomeColors.Ground) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
-            Text(if (focusSearch) "Search or ask" else "History", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(10.dp))
-            OutlinedTextField(
-                value = text,
-                onValueChange = { text = it },
-                singleLine = true,
-                placeholder = { Text("Swiggy, Goa trip, or “how much on food this month?”") },
-                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                trailingIcon = { if (text.isNotEmpty()) IconButton(onClick = { text = ""; vm.search("", ctx) }) { Icon(Icons.Default.Close, contentDescription = "Clear") } },
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { if (looksLikeQuestion(text)) onAsk(text.trim()) else vm.search(text, ctx) }),
-                modifier = Modifier.fillMaxWidth().focusRequester(focus),
-            )
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(vertical = 8.dp)) {
-                item { FilterChip(selected = kind == null && ctx == null, onClick = { kind = null; if (ctx != null) { ctx = null; vm.search(text, null) } }, label = { Text("All") }) }
-                item { FilterChip(selected = kind == "spend", onClick = { kind = if (kind == "spend") null else "spend" }, label = { Text("Spent") }) }
-                item { FilterChip(selected = kind == "income", onClick = { kind = if (kind == "income") null else "income" }, label = { Text("Money in") }) }
-                items(contexts.filter { it.status == MoneyContext.ACTIVE }, key = { it.id }) { c ->
-                    FilterChip(selected = ctx == c.id, onClick = { ctx = if (ctx == c.id) null else c.id; vm.search(text, ctx) }, label = { Text(c.name) })
-                }
-            }
-        }
-        LazyColumn(
-            Modifier.fillMaxWidth(),
-            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 32.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            h.error?.let { e -> item { Text(e, color = MaterialTheme.colorScheme.error) } }
-            if (h.loading && h.rows.isEmpty()) item { CircularProgressIndicator(Modifier.padding(16.dp)) }
-            if (!h.loading && rows.isEmpty() && h.error == null) {
-                item { Text(if (h.query.isEmpty()) "No transactions yet in this period." else "Nothing matches “${h.query}”.", color = HomeColors.Muted) }
-            }
-            var lastDate = ""
-            rows.forEach { r ->
-                if (r.date != lastDate) {
-                    lastDate = r.date
-                    item(key = "d" + r.date) { Text(dayLabel(r.date), style = MaterialTheme.typography.labelLarge, color = HomeColors.Muted, modifier = Modifier.padding(top = 8.dp)) }
-                }
-                item(key = r.key) { TxnRow(r, onSources = { openTxn(r.entryId, null) }) { r.proposalId?.let { vm.openTxn(it) } } }
-            }
-            if (h.nextBefore != null && h.rows.isNotEmpty()) {
-                item {
-                    TextButton(onClick = { vm.loadOlder() }, enabled = !h.loading, modifier = Modifier.fillMaxWidth()) {
-                        Text(if (h.loading) "Loading…" else "Show older")
-                    }
-                }
-            }
-        }
-    }
-}
-
-/** One transaction; [compact] sits inside another card (Ask's citations, the weekly review). */
-@Composable
-internal fun TxnRow(r: TimelineRow, onSources: () -> Unit, compact: Boolean = false, onOpen: () -> Unit) {
-    // A payment the member can't edit opens where it came from instead.
-    Surface(shape = RoundedCornerShape(14.dp), color = if (compact) Color.Transparent else Color.White, modifier = Modifier.fillMaxWidth(), onClick = if (r.proposalId != null) onOpen else onSources) {
-        Row(Modifier.padding(horizontal = if (compact) 12.dp else 14.dp, vertical = if (compact) 9.dp else 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text(r.narration, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                // A split payment shows what left the account (what the bank and the card SMS say);
-                // the member's own share, what counts in their spending, goes with it.
-                val split = when {
-                    r.splitwisePaise > 0 && r.kind == "spend" -> "your share " + rupees(kotlin.math.abs(r.amountPaise)) + " · " + rupees(r.splitwisePaise) + " on Splitwise"
-                    r.splitwisePaise > 0 -> rupees(r.splitwisePaise) + " on Splitwise"
-                    r.splitwisePaise < 0 -> "Splitwise settle-up"
-                    else -> null
-                }
-                val meta = listOfNotNull(if (compact) dayLabel(r.date) else null, r.category.ifEmpty { if (r.kind == "transfer") "Transfer" else "" }, r.account, split) + r.contexts
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(meta.filter { it.isNotBlank() }.joinToString(" · "), style = MaterialTheme.typography.labelMedium, color = HomeColors.Muted,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-                    SourceIcons(r.sources, r.place, onClick = onSources)
-                    if (r.comments > 0) {
-                        Text("💬 ${r.comments}", style = MaterialTheme.typography.labelSmall, color = HomeColors.Muted,
-                            modifier = Modifier.clickable(onClick = onSources))
-                    }
-                }
-            }
-            val sign = when { r.amountPaise < 0 -> "−"; r.kind == "income" -> "+"; else -> "" }
-            Text(sign + rupees(r.paidPaise), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold,
-                color = if (r.kind == "income") Color(0xFF1B6B3A) else HomeColors.Ink)
         }
     }
 }

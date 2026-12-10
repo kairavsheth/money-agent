@@ -40,12 +40,14 @@ class HomeTest {
     }
 
     @Test fun timelineEncodesTheQuery() {
-        val t = Fixed("""{"items":[{"key":"r1","entry_id":5,"date":"2026-12-03","narration":"Swiggy","category":"Food","amount_paise":-45000,"kind":"spend","contexts":["Goa trip"]}],"next_before":"2026-09-04"}""")
+        val t = Fixed("""{"items":[{"key":"r1","entry_id":5,"date":"2026-12-03","narration":"Swiggy","category":"Food","amount_paise":-45000,"kind":"spend","contexts":["Goa trip"]}],"days":{"2026-12-03":45000},"next_cursor":"2026-12-03.5"}""")
         var signed = ""
-        val tl = client(t) { signed = it }.timeline("goa trip", contextId = 4, before = "2026-12-05")
-        assertEquals("https://x.example/timeline?q=goa%20trip&context_id=4&before=2026-12-05", t.url)
-        assertEquals(Signing.signingString("GET", "/timeline?q=goa%20trip&context_id=4&before=2026-12-05", 9, ByteArray(0)), signed)
+        val tl = client(t) { signed = it }.timeline("goa trip", contextId = 4, kind = "split", cursor = "2026-12-05.12")
+        assertEquals("https://x.example/timeline?q=goa%20trip&context_id=4&kind=split&cursor=2026-12-05.12", t.url)
+        assertEquals(Signing.signingString("GET", "/timeline?q=goa%20trip&context_id=4&kind=split&cursor=2026-12-05.12", 9, ByteArray(0)), signed)
         assertEquals(-45000L, tl.items[0].amountPaise)
+        assertEquals(45000L, tl.days["2026-12-03"])
+        assertEquals("2026-12-03.5", tl.nextCursor)
     }
 
     @Test fun sendRunsACardsCall() {
@@ -71,11 +73,19 @@ class QuestionsTest {
     }
 
     @Test fun splitPaymentShowsWhatLeftTheAccount() {
-        val split = money.agent.core.api.TimelineRow("r1", 1, "2026-11-28", "CAS*Swiggy", kind = "spend", amountPaise = -36566, splitwisePaise = 183334)
-        assertEquals(219900, split.paidPaise)
-        val plain = money.agent.core.api.TimelineRow("r2", 2, "2026-11-28", "RAZ*Swiggy", kind = "spend", amountPaise = -193700)
-        assertEquals(193700, plain.paidPaise)
-        val settle = money.agent.core.api.TimelineRow("r3", 3, "2026-11-28", "UPI", kind = "transfer", amountPaise = 50000, splitwisePaise = -50000)
-        assertEquals(50000, settle.paidPaise)
+        val split = money.agent.core.api.TimelineRow("e1", 1, "2026-11-28", "CAS*Swiggy", kind = "spend", amountPaise = -54976,
+            splitwisePaise = 164924, name = "Swiggy", paidByMePaise = 219900, mySharePaise = 54976, othersSharePaise = 164924, shareStatus = "final")
+        assertEquals(money.agent.core.api.RowFigures(219900, "−", "yours ₹549.76", "spend", null), split.figures)
+        val expected = split.copy(shareStatus = "expected", splitwisePaise = 0, mySharePaise = 110000)
+        assertEquals("≈ yours ₹1,100", expected.figures.under)
+        val theyPaid = money.agent.core.api.TimelineRow("e2", 2, "2026-11-28", "Splitwise: Blinkit", kind = "spend", amountPaise = -6250,
+            mySharePaise = 6250, payer = money.agent.core.api.RowPayer("person", "Rohan", 25000))
+        assertEquals(money.agent.core.api.RowFigures(6250, "", "yours", "neutral", "Rohan paid ₹250 · on Splitwise"), theyPaid.figures)
+        val settle = money.agent.core.api.TimelineRow("e3", 3, "2026-11-28", "UPI", kind = "transfer", amountPaise = 50000,
+            splitwisePaise = -50000, relation = "settle_up", person = "Rohan Mehta")
+        assertEquals("Settled with Rohan Mehta · Transfer", settle.figures.line)
+        assertEquals(50000, settle.figures.main)
+        val plain = money.agent.core.api.TimelineRow("e4", 4, "2026-11-28", "RAZ*Swiggy", kind = "spend", amountPaise = -193700, paidByMePaise = 193700, mySharePaise = 193700)
+        assertEquals(money.agent.core.api.RowFigures(193700, "−", null, "spend", null), plain.figures)
     }
 }
