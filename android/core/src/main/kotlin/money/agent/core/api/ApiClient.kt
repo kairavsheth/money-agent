@@ -352,16 +352,22 @@ class ApiClient(
         call<BackfillReport, Unit>("POST", "/backfill/$runId/device", r, BackfillReport.serializer(), null)
     }
 
-    fun timeline(query: String? = null, contextId: Long? = null, before: String? = null, days: Int? = null): Timeline {
+    /** One page of History; [kind]: spend | income | transfer | split; [cursor]: the last page's next_cursor. */
+    fun timeline(query: String? = null, contextId: Long? = null, kind: String? = null, cursor: String? = null, limit: Int? = null): Timeline {
         val params = buildList {
             query?.trim()?.takeIf { it.isNotEmpty() }?.let { add("q=" + java.net.URLEncoder.encode(it, "UTF-8").replace("+", "%20")) }
             contextId?.let { add("context_id=$it") }
-            before?.let { add("before=$it") }
-            days?.let { add("days=$it") }
+            kind?.let { add("kind=$it") }
+            cursor?.let { add("cursor=" + java.net.URLEncoder.encode(it, "UTF-8")) }
+            limit?.let { add("limit=$it") }
         }
         val path = "/timeline" + if (params.isEmpty()) "" else "?" + params.joinToString("&")
         return call("GET", path, null, null, Timeline.serializer())
     }
+
+    /** What the member did with their cards, queued on the phone (POST /cards/events). */
+    fun cardEvents(events: List<CardEvent>): CardEventsResult =
+        call("POST", "/cards/events", CardEvents(events), CardEvents.serializer(), CardEventsResult.serializer())
 
     /** Everything a posted transaction was read from (History rows carry the entry id). */
     fun txnSources(entryId: Long): TxnSources = call("GET", "/txn/$entryId/sources", null, null, TxnSources.serializer())

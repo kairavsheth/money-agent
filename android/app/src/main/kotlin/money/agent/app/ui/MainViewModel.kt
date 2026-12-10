@@ -104,6 +104,7 @@ class MainViewModel @Inject constructor(
     val settings: Settings,
     captures: CaptureDao,
     answers: AnswerDao,
+    private val cardLog: money.agent.app.data.CardEventDao,
     private val engine: SyncEngine,
     val updater: Updater,
 ) : AndroidViewModel(app) {
@@ -896,6 +897,7 @@ class MainViewModel @Inject constructor(
                     // Hidden cards the server no longer sends can be forgotten; snoozes are re-read.
                     val hidden = _home.value.hidden.filter { it in ids }.toSet() + settings.snoozedCards()
                     runCatching { refreshPlansInner() }
+                    h.cards.filter { it.id !in hidden }.forEach { logCard(it, "shown") }
                     HomeUi(home = h, hidden = hidden)
                 } catch (e: ApiException) {
                     _home.value.copy(loading = false, error = friendly(e))
@@ -911,13 +913,16 @@ class MainViewModel @Inject constructor(
     fun runAction(card: HomeCard, a: CardAction) {
         when (a.type) {
             CardAction.SNOOZE -> {
-                settings.snoozeCard(card.id, System.currentTimeMillis() + (a.hours ?: 24) * 3_600_000L)
+                val until = System.currentTimeMillis() + (a.hours ?: 24) * 3_600_000L
+                logCard(card, "snooze", a.label, until)
+                settings.snoozeCard(card.id, until)
                 _home.value = _home.value.copy(hidden = _home.value.hidden + card.id)
                 toast.value = a.done
             }
             CardAction.CALL -> {
                 val method = a.method ?: return
                 val path = a.path ?: return
+                logCard(card, if (path.endsWith("/dismiss")) "dismiss" else "tap", a.label)
                 _home.value = _home.value.copy(running = "${card.id}/${a.label}")
                 viewModelScope.launch {
                     val msg = withContext(Dispatchers.IO) {
@@ -964,6 +969,7 @@ class MainViewModel @Inject constructor(
      * seconds, so Undo can take it back.
      */
     fun fileCard(card: HomeCard, a: Answer, done: String) {
+        logCard(card, "chip", done)
         hide(card.id)
         pendingFiles.remove(card.id)?.first?.cancel()
         val job = viewModelScope.launch {
@@ -1018,6 +1024,8 @@ class MainViewModel @Inject constructor(
      * tapped so far) the server answers with the card's next question, passed to [onNext].
      */
     fun replyToCard(card: HomeCard, proposalId: Long, text: String, fills: Map<String, String>? = null, onNext: ((CardReply) -> Unit)? = null) {
+        // A tapped step sends fills (a chip); words are a reply. The words themselves stay off the log.
+        logCard(card, if (fills != null && text.isBlank()) "chip" else "reply", fills?.entries?.joinToString(",") { it.key + "=" + it.value })
         _home.value = _home.value.copy(running = "${card.id}/reply")
         viewModelScope.launch {
             val res = withContext(Dispatchers.IO) {
@@ -1046,6 +1054,7 @@ class MainViewModel @Inject constructor(
     /** The member answered a card that takes words ([HomeCard.reply]): an account, an agent question. */
     fun replyTo(card: HomeCard, text: String) {
         val target = card.reply ?: return
+        logCard(card, "reply")
         _home.value = _home.value.copy(running = "${card.id}/reply")
         viewModelScope.launch {
             val res = withContext(Dispatchers.IO) {
@@ -1211,8 +1220,12 @@ class MainViewModel @Inject constructor(
     data class HistoryUi(
         val query: String = "",
         val contextId: Long? = null,
+        /** spend | income | split, or null for all: filtered on the server. */
+        val kind: String? = null,
         val rows: List<TimelineRow> = emptyList(),
-        val nextBefore: String? = null,
+        /** What the member spent each day (their share), over the whole day. */
+        val days: Map<String, Long> = emptyMap(),
+        val nextCursor: String? = null,
         val loading: Boolean = false,
         val error: String? = null,
     )
@@ -1220,46 +1233,72 @@ class MainViewModel @Inject constructor(
     private val _history = MutableStateFlow(HistoryUi())
     val history: StateFlow<HistoryUi> = _history
 
-    /** Loads History from the start for [query] and [contextId]; a question also gets an answer. */
-    fun search(query: String, contextId: Long?) {
+    /** Loads History from the start for [query], [contextId] and [kind]. */
+    fun search(query: String, contextId: Long?, kind: String? = _history.value.kind) {
         val q = query.trim()
-        _history.value = HistoryUi(query = q, contextId = contextId, loading = true)
+        _history.value = HistoryUi(query = q, contextId = contextId, kind = kind, loading = true)
         viewModelScope.launch {
             val next = withContext(Dispatchers.IO) {
                 val api = engine.api() ?: return@withContext HistoryUi(error = "Register this phone first")
                 try {
-                    // Questions go to Ask; History searches words.
-                    val tl = api.timeline(q, contextId, days = if (q.isEmpty()) 60 else 365)
-                    HistoryUi(q, contextId, tl.items, tl.nextBefore)
+                    val tl = api.timeline(q, contextId, kind = kind)
+                    HistoryUi(q, contextId, kind, tl.items, tl.days, tl.nextCursor)
                 } catch (e: ApiException) {
-                    HistoryUi(q, contextId, error = friendly(e))
+                    HistoryUi(q, contextId, kind, error = friendly(e))
                 } catch (e: IOException) {
-                    HistoryUi(q, contextId, error = "Couldn't reach the server")
+                    HistoryUi(q, contextId, kind, error = "Couldn't reach the server")
                 }
             }
-            if (_history.value.query == q && _history.value.contextId == contextId) _history.value = next
+            val cur = _history.value
+            if (cur.query == q && cur.contextId == contextId && cur.kind == kind) _history.value = next
         }
     }
 
+    /** The next page, from where the last one ended. Called as the list nears its end. */
     fun loadOlder() {
         val cur = _history.value
-        val before = cur.nextBefore ?: return
+        val cursor = cur.nextCursor ?: return
         if (cur.loading) return
         _history.value = cur.copy(loading = true)
         viewModelScope.launch {
             val next = withContext(Dispatchers.IO) {
                 val api = engine.api() ?: return@withContext cur
                 try {
-                    val tl = api.timeline(cur.query, cur.contextId, before = before, days = if (cur.query.isEmpty()) 60 else 365)
-                    // An empty window further back: that's the start of the records.
-                    cur.copy(rows = cur.rows + tl.items, nextBefore = tl.nextBefore.takeIf { tl.items.isNotEmpty() }, loading = false)
+                    val tl = api.timeline(cur.query, cur.contextId, kind = cur.kind, cursor = cursor)
+                    // A row already shown (a page boundary on a busy day) is kept once.
+                    val seen = cur.rows.mapTo(HashSet()) { it.key }
+                    cur.copy(rows = cur.rows + tl.items.filter { it.key !in seen }, days = cur.days + tl.days, nextCursor = tl.nextCursor, loading = false)
                 } catch (e: Exception) {
                     cur.copy(loading = false, error = (e as? ApiException)?.let(::friendly) ?: "Couldn't reach the server")
                 }
             }
-            _history.value = next
+            val now = _history.value
+            if (now.query == cur.query && now.contextId == cur.contextId && now.kind == cur.kind) _history.value = next
         }
     }
+
+    // ---- Card events: what the member did with each card, for learning ----
+
+    /** When each card was first shown on this phone (this run), for time-to-act. */
+    private val firstShown = mutableMapOf<String, Long>()
+
+    /** Queues one card event; it goes up with the next sync. Never fails what the member did. */
+    fun logCard(cardId: String, kind: String, event: String, detail: String? = null, untilMillis: Long? = null) {
+        val now = System.currentTimeMillis()
+        val shown = firstShown[cardId]
+        if (event == "shown") {
+            if (shown != null) return
+            firstShown[cardId] = now
+        }
+        val row = money.agent.app.data.CardEventRow(
+            clientId = "ce-" + UUID.randomUUID(), cardId = cardId, cardKind = kind, event = event,
+            detail = detail?.take(200), untilMillis = untilMillis, msToAct = if (event == "shown") null else shown?.let { now - it }, atMillis = now,
+        )
+        viewModelScope.launch(Dispatchers.IO) { runCatching { cardLog.insert(row) } }
+    }
+
+    private fun logCard(card: HomeCard, event: String, detail: String? = null, untilMillis: Long? = null) =
+        logCard(card.id, card.kind, event, detail, untilMillis)
 
     // ---- Ask ----
 

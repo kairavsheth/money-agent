@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"regexp"
 	"sort"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/kairavsheth/money-agent/backend/auth"
 	"github.com/kairavsheth/money-agent/backend/capture"
+	"github.com/kairavsheth/money-agent/backend/cards"
 	"github.com/kairavsheth/money-agent/backend/categorize"
 	"github.com/kairavsheth/money-agent/backend/contexts"
 	"github.com/kairavsheth/money-agent/backend/db"
@@ -31,6 +33,7 @@ func (s *Server) homeRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /home", s.homeFeed)
 	mux.HandleFunc("GET /timeline", s.member(s.timeline))
 	mux.HandleFunc("POST /inbox/{id}/dismiss", s.member(s.dismissInbox))
+	mux.HandleFunc("POST /cards/events", s.member(s.cardEvents))
 	mux.HandleFunc("GET /proposals/{id}/card", s.system(s.proposalCard))
 	mux.HandleFunc("POST /proposals/{id}/say", s.system(s.sayToCard))
 	mux.HandleFunc("POST /proposals/{id}/reply", s.system(s.replyToCard))
@@ -125,6 +128,9 @@ func (s *Server) homeFeed(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		out.Cards = home.CardsFor(props, items, env)
+		if out.Cards, err = cards.Visible(ctx, tx, out.Cards, now); err != nil {
+			return err
+		}
 		if c.IsAdmin {
 			y, m, d := now.In(dictation.IST).Date()
 			n, blocking, err := taxview.Pending(ctx, s.Sys, time.Date(y, m, d, 0, 0, 0, 0, time.UTC))
@@ -260,58 +266,53 @@ func openInbox(ctx context.Context, tx pgx.Tx) ([]home.InboxItem, error) {
 	})
 }
 
-// timeline: History and search. ?q= words, ?context_id=, ?before=YYYY-MM-DD (exclusive, default
-// tomorrow), ?days= window length (default 90, at most 400). next_before pages further back.
+// timeline: History and search, one page at a time. ?q= words, ?context_id=, ?kind= (spend |
+// income | transfer | split), ?cursor= (the last page's next_cursor), ?limit= (default 100, at
+// most 400). Filters and each day's spending ("days": date -> the member's share) are worked out on
+// the server over every row, never over the rows the phone has loaded.
 func (s *Server) timeline(ctx context.Context, tx pgx.Tx, c auth.Caller, r *http.Request) (int, any, error) {
 	q := r.URL.Query()
-	to := contexts.Today(s.now()).AddDate(0, 0, 1)
-	if b := q.Get("before"); b != "" {
-		t, err := time.Parse("2006-01-02", b)
-		if err != nil {
-			return 0, nil, bad("before must be YYYY-MM-DD")
+	hq := home.Query{BeforeDate: contexts.Today(s.now()).AddDate(0, 0, 1)}
+	if v := q.Get("cursor"); v != "" {
+		d, id, ok := home.ParseCursor(v)
+		if !ok {
+			return 0, nil, bad("cursor must be YYYY-MM-DD.id")
 		}
-		to = t
+		hq.BeforeDate, hq.BeforeID = d, id
 	}
-	days := 90
-	if d := q.Get("days"); d != "" {
-		n, err := strconv.Atoi(d)
-		if err != nil || n < 1 || n > 400 {
-			return 0, nil, bad("days must be 1 to 400")
+	if v := q.Get("limit"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 || n > home.MaxRows {
+			return 0, nil, bad("limit must be 1 to 400")
 		}
-		days = n
+		hq.Limit = n
 	}
-	var cid int64
 	if v := q.Get("context_id"); v != "" {
 		n, err := strconv.ParseInt(v, 10, 64)
 		if err != nil || n <= 0 {
 			return 0, nil, bad("context_id must be a positive number")
 		}
-		cid = n
+		hq.ContextID = n
 	}
-	words := strings.TrimSpace(q.Get("q"))
-	if len(words) > 100 {
+	switch k := q.Get("kind"); k {
+	case "", "spend", "income", "transfer", "split":
+		hq.Kind = k
+	default:
+		return 0, nil, bad("kind must be spend, income, transfer or split")
+	}
+	hq.Words = strings.TrimSpace(q.Get("q"))
+	if len(hq.Words) > 100 {
 		return 0, nil, bad("q is too long")
 	}
-	from := to.AddDate(0, 0, -days)
-	rows, err := home.Timeline(ctx, tx, from, to, words, cid)
+	page, err := home.History(ctx, tx, hq)
 	if err != nil {
 		return 0, nil, err
-	}
-	ids := make([]int64, len(rows))
-	for i, row := range rows {
-		ids[i] = row.EntryID
 	}
 	// The rows are the member's to see; their sources are read for the household.
-	badges, err := sources.ForEntries(ctx, s.Sys, c.HouseholdID, ids)
-	if err != nil {
+	if err := s.badgeRows(ctx, c.HouseholdID, page.Rows); err != nil {
 		return 0, nil, err
 	}
-	for i := range rows {
-		if b, ok := badges[rows[i].EntryID]; ok {
-			rows[i].Sources, rows[i].Place = b.Sources, b.Place
-		}
-	}
-	return 200, map[string]any{"items": rows, "from": from.Format("2006-01-02"), "next_before": from.Format("2006-01-02")}, nil
+	return 200, page, nil
 }
 
 // dismissInbox: "Got it" on a card. Only an item the member can see (row-level security) changes.
@@ -734,4 +735,28 @@ func (s *Server) replyToAccount(ctx context.Context, tx pgx.Tx, c capture.Caller
 		return 0, nil, err
 	}
 	return 200, Reply{Filed: true, Done: done}, nil
+}
+
+// cardEvents: POST /cards/events {"events": [...]}: what the member did with their cards, queued
+// on the phone and sent with its usual sync. Snoozes and hides then hold on every phone.
+func (s *Server) cardEvents(ctx context.Context, tx pgx.Tx, c auth.Caller, r *http.Request) (int, any, error) {
+	var body struct {
+		Events []cards.Event `json:"events"`
+	}
+	if err := decode(r, &body); err != nil {
+		return 0, nil, err
+	}
+	if len(body.Events) == 0 || len(body.Events) > cards.MaxBatch {
+		return 0, nil, bad("events must hold 1 to 500 events")
+	}
+	for i, e := range body.Events {
+		if err := e.Validate(); err != nil {
+			return 0, nil, bad(fmt.Sprintf("event %d: %v", i, err))
+		}
+	}
+	n, err := cards.Record(ctx, tx, c.HouseholdID, c.MemberID, body.Events)
+	if err != nil {
+		return 0, nil, err
+	}
+	return 200, map[string]any{"recorded": n}, nil
 }

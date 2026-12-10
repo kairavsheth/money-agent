@@ -98,6 +98,25 @@ func TestHomeAPI(t *testing.T) {
 		t.Fatalf("dad sees kairav's card: %v", out)
 	}
 
+	// Card events: a snooze holds on the server (home leaves the card out), a resend is kept once,
+	// and a bad event is refused.
+	cid := fmt.Sprintf("p:%d", pid)
+	until := time.Now().Add(3 * time.Hour).UTC()
+	evs := []any{map[string]any{"client_id": "c1", "card_id": cid, "card_kind": "proposal", "event": "shown", "at": at},
+		map[string]any{"client_id": "c2", "card_id": cid, "card_kind": "proposal", "event": "snooze", "until": until, "ms_to_act": 4200, "at": at}}
+	if st, out := kairav.json("POST", "/cards/events", map[string]any{"events": evs}); st != 200 || out["recorded"].(float64) != 2 {
+		t.Fatalf("card events: %d %v", st, out)
+	}
+	if st, out := kairav.json("POST", "/cards/events", map[string]any{"events": evs}); st != 200 || out["recorded"].(float64) != 0 {
+		t.Fatalf("resent card events: %d %v", st, out)
+	}
+	if _, out := kairav.json("GET", "/home", nil); cardByID(out, cid) != nil {
+		t.Fatalf("snoozed card still shown: %v", out["cards"])
+	}
+	if st, _ := kairav.json("POST", "/cards/events", map[string]any{"events": []any{map[string]any{"client_id": "c3", "card_id": cid, "event": "snooze", "at": at}}}); st != 400 {
+		t.Fatalf("snooze without until: %d", st)
+	}
+
 	// Answer it the way the phone runs a "call" action, then it's in History and not on the home screen.
 	if st, out := kairav.json("POST", "/answers", map[string]any{"proposal_id": pid, "action": "change", "category": "Expenses:Food:Groceries"}); st != 200 {
 		t.Fatalf("answer: %d %v", st, out)
@@ -111,11 +130,19 @@ func TestHomeAPI(t *testing.T) {
 		t.Fatalf("timeline: %d %v", st, out)
 	}
 	row := items[0].(map[string]any)
-	if row["kind"] != "spend" || row["amount_paise"].(float64) != -45000 || row["category"] != "Food · Groceries" {
+	if row["kind"] != "spend" || row["amount_paise"].(float64) != -45000 || row["category"] != "Food · Groceries" ||
+		row["name"] != "Swiggy" || row["my_share_paise"].(float64) != 45000 || row["paid_by_me_paise"].(float64) != 45000 ||
+		row["key"] != fmt.Sprintf("e%d", int64(row["entry_id"].(float64))) {
 		t.Fatalf("row: %v", row)
 	}
 	if _, out := kairav.json("GET", "/timeline?q=groceries", nil); len(out["items"].([]any)) != 1 {
 		t.Fatalf("search by category: %v", out)
+	}
+	if _, out := kairav.json("GET", "/timeline?kind=income", nil); len(out["items"].([]any)) != 0 {
+		t.Fatalf("kind filter: %v", out)
+	}
+	if st, out := kairav.json("GET", "/timeline", nil); st != 200 || len(out["days"].(map[string]any)) != 1 {
+		t.Fatalf("days: %v", out)
 	}
 	if _, out := kairav.json("GET", "/timeline?q=petrol", nil); len(out["items"].([]any)) != 0 {
 		t.Fatalf("search miss: %v", out)
@@ -123,7 +150,7 @@ func TestHomeAPI(t *testing.T) {
 	if _, out := dad.json("GET", "/timeline", nil); len(out["items"].([]any)) != 0 {
 		t.Fatalf("dad sees kairav's private account: %v", out)
 	}
-	if st, _ := kairav.json("GET", "/timeline?before=3-12-2026", nil); st != 400 {
+	if st, _ := kairav.json("GET", "/timeline?cursor=3-12-2026", nil); st != 400 {
 		t.Fatalf("bad date: %d", st)
 	}
 
