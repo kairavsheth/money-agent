@@ -94,3 +94,20 @@ func TestTxnPageOrder(t *testing.T) {
 		t.Fatalf("%+v", b)
 	}
 }
+
+func TestAskBlocks(t *testing.T) {
+	rows := []Row{
+		{Kind: "spend", Category: "Food · Delivery", MySharePaise: 54976, PaidByMePaise: 219900},
+		{Kind: "spend", Category: "Food · Delivery", MySharePaise: 45000, PaidByMePaise: 45000},
+		{Kind: "spend", Category: "Transport · Cabs", MySharePaise: 30000, PaidByMePaise: 30000},
+		{Kind: "income", AmountPaise: 100000},
+	}
+	got := AskBlocks(rows, "")
+	if types(got) != "amounts,compare" || *got[0].Items[0].Paise != 129976 || got[0].Items[0].Label != "3 payments, your share" ||
+		*got[0].Items[1].Paise != 294900 || got[1].Items[0].Label != "Food · Delivery" || *got[1].Items[0].Paise != 99976 {
+		t.Fatalf("%+v", got)
+	}
+	if types(AskBlocks(rows, "list")) != "" || types(AskBlocks(rows[:1], "")) != "" || types(AskBlocks(rows, "by_category")) != "compare" {
+		t.Fatal("views")
+	}
+}

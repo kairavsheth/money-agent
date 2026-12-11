@@ -26,7 +26,7 @@ class HomeTest {
     @Test fun decodesTheServersHome() {
         val json = """{"glance":[{"key":"month","label":"December spent","value_paise":4821000,"note":"12 payments"},
             {"key":"context","label":"Goa trip","value_paise":1840000,"budget_paise":2500000,"context_id":4,"note":"74% spent"}],
-          "cards":[{"id":"p:2","kind":"new_spend","tag":"New spend","title":"₹1,240 at Swiggy","blocks":[{"type":"text","text":"Looks like Food"},
+          "cards":[{"id":"p:2","kind":"new_spend","tag":"New spend","title":"₹1,240 at Swiggy","why":"Due in 3 days","fixed":true,"blocks":[{"type":"text","text":"Looks like Food"},
               {"type":"countdown","label":"Due","date":"2026-12-12"},{"type":"amounts","items":[{"label":"Total due","paise":4500000}]},{"type":"hologram"}],"at":"2026-12-04T12:00:00Z",
             "actions":[{"label":"Looks right","primary":true,"type":"call","method":"POST","path":"/answers","body":{"proposal_id":2,"action":"confirm"},"done":"Filed","clears":true},
                        {"label":"Change","type":"change","proposal_id":2},
@@ -40,6 +40,11 @@ class HomeTest {
         assertEquals(215000L, a[2].amountPaise)
         val c = h.cards[0]
         assertEquals("Looks like Food", c.body)
+        assertEquals("Due in 3 days", c.why)
+        assertEquals(true, c.fixed)
+        val ans = money.agent.core.api.ApiJson.decodeFromString(money.agent.core.api.AskAnswer.serializer(),
+            """{"answer":"₹1,299 on food","blocks":[{"type":"compare","items":[{"label":"Food","paise":99976}]}]}""")
+        assertEquals(99976L, ans.blocks[0].items[0].paise)
         assertEquals(null, c.txn)
         assertEquals(4500000L, c.blocks[2].items[0].paise)
         assertEquals(listOf(true, true, true, false), c.blocks.map { it.known })

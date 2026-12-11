@@ -80,12 +80,14 @@ func (c Card) MarshalJSON() ([]byte, error) {
 		Blocks  []Block   `json:"blocks"`
 		Actions []Action  `json:"actions"`
 		Reply   *Reply    `json:"reply,omitempty"`
+		Why     string    `json:"why,omitempty"`
+		Fixed   bool      `json:"fixed,omitempty"`
 	}
 	actions := c.Actions
 	if actions == nil {
 		actions = []Action{}
 	}
-	return json.Marshal(wire{ID: c.ID, Kind: c.Kind, Tag: c.Tag, Title: c.Title, At: c.At, Blocks: c.AllBlocks(), Actions: actions, Reply: c.Reply})
+	return json.Marshal(wire{ID: c.ID, Kind: c.Kind, Tag: c.Tag, Title: c.Title, At: c.At, Blocks: c.AllBlocks(), Actions: actions, Reply: c.Reply, Why: c.Why, Fixed: c.Fixed})
 }
 
 // AllBlocks is the card as the phone draws it: the payment first, then the body (its "• " lines as
@@ -211,4 +213,52 @@ func points(v float64) string {
 		d = d[:i] + "," + d[i:]
 	}
 	return d + " pts"
+}
+
+// Priority is the card kind's own place (lower first), before the ranker.
+func (c Card) Priority() int { return c.rank }
+
+// Amount is the money the card is about: the payment, else the first figure in its blocks.
+func (c Card) Amount() int64 {
+	if c.Txn != nil {
+		return c.Txn.AmountPaise
+	}
+	for _, b := range c.Blocks {
+		switch {
+		case b.Type == "amounts" && len(b.Items) > 0 && b.Items[0].Paise != nil:
+			return abs64(*b.Items[0].Paise)
+		case b.Type == "progress":
+			return abs64(b.TotalPaise - b.ValuePaise)
+		case b.Type == "rows" && len(b.Items) > 0 && b.Items[0].Paise != nil:
+			return abs64(*b.Items[0].Paise)
+		}
+	}
+	return 0
+}
+
+// Due is the card's due date, from its countdown block.
+func (c Card) Due() (time.Time, bool) {
+	for _, b := range c.Blocks {
+		if b.Type == "countdown" && b.Date != "" {
+			if t, err := time.Parse("2006-01-02", b.Date); err == nil {
+				return t, true
+			}
+		}
+	}
+	return time.Time{}, false
+}
+
+// Sure is how likely a payment card's best answer is (its chips' p1).
+func (c Card) Sure() (float64, bool) {
+	if c.Txn != nil && c.Txn.Ask != nil {
+		return c.Txn.Ask.P1, true
+	}
+	return 0, false
+}
+
+func abs64(v int64) int64 {
+	if v < 0 {
+		return -v
+	}
+	return v
 }

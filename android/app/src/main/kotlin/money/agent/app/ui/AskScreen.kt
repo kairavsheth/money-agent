@@ -142,6 +142,7 @@ private fun TurnView(vm: MainViewModel, t: MainViewModel.AskTurn, last: Boolean,
                     a != null -> {
                         if (t.deep) Text("THOUGHT HARDER", style = MaterialTheme.typography.labelSmall, color = HomeColors.Accent, fontWeight = FontWeight.SemiBold)
                         Text(a.answer, style = MaterialTheme.typography.bodyLarge)
+                        if (a.blocks.isNotEmpty()) BlockList(a.blocks, onUpdate = vm::updateNow)
                         if (a.entries.isNotEmpty()) Cited(a.entries, vm, openTxn)
                     }
                 }
