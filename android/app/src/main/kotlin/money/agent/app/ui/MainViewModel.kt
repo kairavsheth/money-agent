@@ -923,6 +923,12 @@ class MainViewModel @Inject constructor(
                     _home.value.copy(loading = false, error = friendly(e))
                 } catch (e: IOException) {
                     _home.value.copy(loading = false, error = "Couldn't reach the server. Pull down to try again.")
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    // A reply this app can't read (a newer or odd server answer) shows an error, never a crash.
+                    android.util.Log.e("MainViewModel", "home", e)
+                    _home.value.copy(loading = false, error = "Couldn't read the cards. Update the app or pull down to try again.")
                 }
             }
             _home.value = next
@@ -1319,6 +1325,11 @@ class MainViewModel @Inject constructor(
                     }.getOrNull() else null
                     if (kept != null) HistoryUi(q, contextId, kind, kept.second.items, kept.second.days, null, asOf = kept.first)
                     else HistoryUi(q, contextId, kind, error = "Couldn't reach the server")
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    android.util.Log.e("MainViewModel", "history", e)
+                    HistoryUi(q, contextId, kind, error = "Couldn't read History. Update the app or try again.")
                 }
             }
             val cur = _history.value

@@ -51,6 +51,9 @@ val ApiJson = Json {
     ignoreUnknownKeys = true
     encodeDefaults = true
     explicitNulls = true
+    // A null where a field has a default (Go sends an empty list as null) reads as the default,
+    // instead of failing the whole response (app 0.21.1 crashed on a null chips list).
+    coerceInputValues = true
 }
 
 /**
