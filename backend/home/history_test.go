@@ -60,7 +60,7 @@ func TestHistory(t *testing.T) {
 	}
 	start := time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC)
 	today := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
-	var swiggy, zomato, blinkit, gift, link int64
+	var swiggy, zomato, blinkit, gift, link, cake int64
 	day := today.AddDate(0, 0, -2)
 	sys(func(tx pgx.Tx) (err error) {
 		must(tx.QueryRow(ctx, `SELECT account_id FROM account_registry WHERE id = $1`, bank.ID).Scan(&bankAcc))
@@ -128,6 +128,18 @@ func TestHistory(t *testing.T) {
 			hh, kairav, bEv); err != nil {
 			return err
 		}
+		// Kairav paid ₹735 on Splitwise, his share ₹73.50; no bank payment matched it yet.
+		cEv := rawEvent(tx, "splitwise")
+		if cake, err = ledger.Post(ctx, tx, ledger.Entry{HouseholdID: hh, Date: day.AddDate(0, 0, 1), Narration: "Splitwise: Cake", RawEventID: &cEv,
+			CreatedBy: "system", Postings: []ledger.Posting{{AccountID: swRohan, Paise: 66150}, {AccountID: swUncat, Paise: -66150}}}); err != nil {
+			return err
+		}
+		if _, err = tx.Exec(ctx, `INSERT INTO splitwise_link (household_id, member_id, raw_event_id, splitwise_expense_id, total_paise, my_share_paise,
+			remote_updated_at, paid_share_paise, description, people) VALUES ($1, $2, $3, 43, 73500, 7350, now(), 73500, 'Cake',
+			'[{"id":7,"name":"Rohan Mehta","paid_paise":0,"owed_paise":66150},{"id":1,"name":"Kairav","paid_paise":73500,"owed_paise":7350}]')`,
+			hh, kairav, cEv); err != nil {
+			return err
+		}
 		// Paid for Dad.
 		var gev int64
 		gift, gev = pay(tx, day.AddDate(0, 0, 1), "Apollo Pharmacy", 50000)
@@ -172,8 +184,8 @@ func TestHistory(t *testing.T) {
 		seen[r.Key] = true
 		byEntry[r.EntryID] = r
 	}
-	if len(all) != 154 {
-		t.Fatalf("rows: %d, want 154", len(all))
+	if len(all) != 155 {
+		t.Fatalf("rows: %d, want 155", len(all))
 	}
 	s := byEntry[swiggy]
 	if s.Name != "Swiggy" || s.PaidByMePaise != 219900 || s.MySharePaise != 54976 || s.OthersSharePaise != 164924 || s.ShareStatus != "final" ||
@@ -188,18 +200,23 @@ func TestHistory(t *testing.T) {
 	if b.Name != "Blinkit" || b.PaidByMePaise != 0 || b.MySharePaise != 6250 || b.Payer == nil || b.Payer.Name != "Rohan" || b.Payer.PaidPaise != 25000 {
 		t.Errorf("blinkit: %+v %+v", b, b.Payer)
 	}
+	c := byEntry[cake]
+	if c.Relation != "unpaired" || c.PaidByMePaise != 73500 || c.MySharePaise != 7350 || c.OthersSharePaise != 66150 || c.Payer != nil ||
+		c.AmountPaise != -73500 || c.ShareStatus != "final" {
+		t.Errorf("cake paid on Splitwise: %+v", c)
+	}
 	g := byEntry[gift]
 	if g.Relation != "for_member" || g.Person != "Dad" || g.MySharePaise != 0 || g.PaidByMePaise != 50000 {
 		t.Errorf("paid for dad: %+v", g)
 	}
-	if days[day.Format("2006-01-02")] != 54976+67000 || days[today.AddDate(0, 0, -1).Format("2006-01-02")] != 6250 {
+	if days[day.Format("2006-01-02")] != 54976+67000 || days[today.AddDate(0, 0, -1).Format("2006-01-02")] != 6250+7350 {
 		t.Errorf("day totals: %v", days)
 	}
 
 	// The split filter runs on the server.
 	must(db.AsMember(ctx, d.App, hh, kairav, func(tx pgx.Tx) error {
 		p, err := home.History(ctx, tx, home.Query{BeforeDate: today.AddDate(0, 0, 1), Kind: "split"})
-		if err == nil && len(p.Rows) != 3 {
+		if err == nil && len(p.Rows) != 4 {
 			t.Errorf("split rows: %+v", p.Rows)
 		}
 		// Search finds the clean name too.

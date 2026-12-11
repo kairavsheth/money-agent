@@ -524,3 +524,44 @@ func Rupees(p int64) string {
 	}
 	return sign + "₹" + whole
 }
+
+// Candidate is a payment a Splitwise item may be: a posted bank or card entry, or an unanswered
+// payment card.
+type Candidate = candidate
+
+// ErrNotUnpaired: the entry isn't a Splitwise item the member paid that still waits for its payment.
+var ErrNotUnpaired = errors.New("not an unmatched Splitwise item")
+
+// Unpaired is a Splitwise item the member paid (or settled) that no bank or card payment matched
+// yet, from its ledger entry: the link id and the payments it may be, best first (at most 5).
+func Unpaired(ctx context.Context, q db.Q, hh, member, entryID int64) (int64, []Candidate, error) {
+	l, err := scanPending(q.QueryRow(ctx, `SELECT `+pendingCols+` FROM splitwise_link l
+		WHERE l.household_id = $1 AND l.member_id = $2 AND NOT l.remote_deleted AND l.currency = 'INR'
+		  AND l.raw_event_id = (SELECT raw_event_id FROM journal_entry WHERE id = $3)
+		  AND l.paid_share_paise IS NOT NULL AND (l.paid_share_paise > 0 OR (l.is_payment AND l.my_share_paise > 0))
+		  AND NOT EXISTS (SELECT 1 FROM splitwise_match m WHERE m.link_id = l.id)
+		ORDER BY l.id DESC LIMIT 1`, hh, member, entryID))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, nil, ErrNotUnpaired
+	}
+	if err != nil {
+		return 0, nil, err
+	}
+	cands, err := candidates(ctx, q, hh, l)
+	if err != nil {
+		return 0, nil, err
+	}
+	if l.payment {
+		// An unanswered card can be filed as a settle-up; an expense's card is answered first.
+		props, err := proposalCandidates(ctx, q, hh, l)
+		if err != nil {
+			return 0, nil, err
+		}
+		cands = append(cands, props...)
+		sortCandidates(cands)
+	}
+	if len(cands) > 5 {
+		cands = cands[:5]
+	}
+	return l.id, cands, nil
+}

@@ -370,6 +370,9 @@ data class RowFigures(val main: Long, val sign: String, val under: String?, val 
             val paid = r.paidByMePaise
             val mine = r.mySharePaise
             return when {
+                // Paid on Splitwise, the bank or card payment not matched yet: what was paid and the share.
+                r.relation == "unpaired" -> RowFigures(paid, "−", "yours " + Money.display(mine).removeSuffix(".00"), "spend",
+                    "On Splitwise · payment not matched yet")
                 r.relation == "refund" -> RowFigures(kotlin.math.abs(r.amountPaise), "+", null, "income", "refund")
                 r.kind == "income" -> RowFigures(r.amountPaise, "+", null, "income", null)
                 r.relation == "settle_up" -> RowFigures(kotlin.math.abs(r.amountPaise), "", null, "neutral",
@@ -539,6 +542,8 @@ data class Block(
     val txn: CardTxn? = null,
     @SerialName("entry_id") val entryId: Long? = null,
     @SerialName("proposal_id") val proposalId: Long? = null,
+    /** A pick block POSTs the picked item's entry_id or proposal_id here. */
+    val path: String? = null,
 ) {
     /** This app can draw it. */
     val known: Boolean get() = type in DISPLAY || type in EDITORS
@@ -562,9 +567,10 @@ data class Block(
         const val SPLIT_AMOUNTS = "split_amounts"
         const val COMMENTS = "comments"
         const val SOURCES = "sources"
+        const val PICK_PAYMENT = "pick_payment"
 
         val DISPLAY = setOf(TEXT, BULLETS, AMOUNTS, SHARE_BAR, PROGRESS, COMPARE, COUNTDOWN, FACTS, ROWS, SPARKLINE, PEOPLE)
-        val EDITORS = setOf(PAYMENT, CATEGORY, PLAN, SPLITWISE, SPLIT_AMOUNTS, COMMENTS, SOURCES, PEOPLE, FACTS)
+        val EDITORS = setOf(PAYMENT, CATEGORY, PLAN, SPLITWISE, SPLIT_AMOUNTS, COMMENTS, SOURCES, PEOPLE, FACTS, PICK_PAYMENT)
 
         /** "in 3 days", "tomorrow", "today", "yesterday", "2 days ago" from [date] to [today]. */
         fun countdown(date: String, today: java.time.LocalDate): String? = runCatching {
@@ -588,6 +594,7 @@ data class BlockItem(
     val tone: String? = null,
     val date: String? = null,
     @SerialName("entry_id") val entryId: Long? = null,
+    @SerialName("proposal_id") val proposalId: Long? = null,
 )
 
 /** A transaction page: the blocks in the order the server picked. */
@@ -596,4 +603,7 @@ data class TxnPage(
     @SerialName("entry_id") val entryId: Long = 0,
     @SerialName("proposal_id") val proposalId: Long = 0,
     val blocks: List<Block> = emptyList(),
+    /** What the page opens with, worked out like the History row: what was paid, else the member's share. */
+    @SerialName("amount_paise") val amountPaise: Long? = null,
+    val name: String? = null,
 )

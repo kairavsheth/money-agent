@@ -36,6 +36,8 @@ import (
 //	split_amounts  ProposalID: who owes what
 //	comments       EntryID / ProposalID
 //	sources        where it came from (the sources trail)
+//	pick_payment   Label asks which payment it was; Items are the payments (EntryID or ProposalID,
+//	               Paise, Date); tapping one POSTs it to Path
 type Block struct {
 	Type       string      `json:"type"`
 	Text       string      `json:"text,omitempty"`
@@ -49,6 +51,8 @@ type Block struct {
 	Txn        *Txn        `json:"txn,omitempty"`
 	EntryID    int64       `json:"entry_id,omitempty"`
 	ProposalID int64       `json:"proposal_id,omitempty"`
+	// Path: where a pick block sends the picked item ({"entry_id"} or {"proposal_id"}), with POST.
+	Path string `json:"path,omitempty"`
 }
 
 type BlockItem struct {
@@ -58,6 +62,8 @@ type BlockItem struct {
 	Tone    string `json:"tone,omitempty"`
 	Date    string `json:"date,omitempty"`
 	EntryID int64  `json:"entry_id,omitempty"`
+	// ProposalID: an unanswered payment card (in a pick block).
+	ProposalID int64 `json:"proposal_id,omitempty"`
 }
 
 // Paise is a BlockItem figure.

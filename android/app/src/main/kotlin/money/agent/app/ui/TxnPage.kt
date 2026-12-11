@@ -1,5 +1,6 @@
 package money.agent.app.ui
 
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.graphics.Color
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -103,6 +104,9 @@ class TxnSourcesViewModel @Inject constructor(
             val split: SplitState? = null,
             /** The page's blocks in the order the server picked. */
             val blocks: List<Block> = emptyList(),
+            /** What the page opens with (worked out like the History row), when the server gave it. */
+            val headPaise: Long? = null,
+            val headName: String? = null,
             val busy: Boolean = false,
             val message: String? = null,
         ) : State
@@ -129,12 +133,11 @@ class TxnSourcesViewModel @Inject constructor(
                     }.getOrDefault(emptyList())
                     val asks = (t.proposalId ?: proposalId)?.let { p -> runCatching { api.asks(p).members }.getOrNull() }.orEmpty()
                     val split = entry?.let { runCatching { api.splitState(it) }.getOrNull() }?.takeIf { it.status != "none" }
-                    val blocks = runCatching { api.txnPage(entryId, if (entryId == null) proposalId else null).blocks }.getOrElse {
-                        // The page couldn't be read: every part, in the usual order.
-                        listOf(Block.PAYMENT, Block.CATEGORY, Block.PLAN, Block.SPLITWISE, Block.PEOPLE, Block.COMMENTS, Block.FACTS, Block.SOURCES)
-                            .map { Block(it, entryId = entry, proposalId = t.proposalId ?: proposalId) }
-                    }
-                    State.Loaded(t, view, comments, asks, split, blocks)
+                    val page = runCatching { api.txnPage(entryId, if (entryId == null) proposalId else null) }.getOrNull()
+                    // The page couldn't be read: every part, in the usual order.
+                    val blocks = page?.blocks ?: listOf(Block.PAYMENT, Block.CATEGORY, Block.PLAN, Block.SPLITWISE, Block.PEOPLE, Block.COMMENTS,
+                        Block.FACTS, Block.SOURCES).map { Block(it, entryId = entry, proposalId = t.proposalId ?: proposalId) }
+                    State.Loaded(t, view, comments, asks, split, blocks, page?.amountPaise, page?.name)
                 }
             } catch (e: Exception) {
                 State.Failed(e.message ?: "Couldn't load where this came from")
@@ -184,6 +187,14 @@ class TxnSourcesViewModel @Inject constructor(
     /** Matches the payment to a Splitwise item near it. */
     fun splitMatch(linkId: Long) = act("Matched to Splitwise") { api, s -> api.splitMatch(s.split?.entryId ?: error("not split"), linkId) }
 
+    /** This Splitwise item was paid by [item] (a bank or card payment, or an unanswered card). */
+    fun pickPayment(path: String, item: money.agent.core.api.BlockItem) = act("Matched: pick its category on the payment") { api, _ ->
+        api.send("POST", path, kotlinx.serialization.json.buildJsonObject {
+            item.entryId?.let { put("entry_id", kotlinx.serialization.json.JsonPrimitive(it)) }
+            item.proposalId?.let { put("proposal_id", kotlinx.serialization.json.JsonPrimitive(it)) }
+        })
+    }
+
     /** It isn't split after all. */
     fun notSplit() = act("Not split: it's all yours") { api, s -> api.splitNotSplit(s.split?.entryId ?: error("not split")) }
 
@@ -232,8 +243,9 @@ private fun PageContent(st: TxnSourcesViewModel.State.Loaded, vm: TxnSourcesView
         Card(shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = Color.White), modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Column {
-                    Text(Money.display(t.amountPaise), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                    Text(t.title.ifBlank { "Transaction" }, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    val head = st.headPaise ?: t.amountPaise
+                    Text((if (head > 0) "+" else "") + Money.display(kotlin.math.abs(head)), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                    Text((st.headName?.takeIf { it.isNotBlank() } ?: t.title).ifBlank { "Transaction" }, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     Text(
                         listOfNotNull(dayLabelOf(t.date), statusLabel(t.status), t.place?.label).joinToString(" · "),
                         style = MaterialTheme.typography.bodySmall,
@@ -259,6 +271,7 @@ private fun Editor(b: Block, st: TxnSourcesViewModel.State.Loaded, vm: TxnSource
         Block.COMMENTS -> CommentsPart(st.comments, st.busy, vm)
         Block.FACTS -> FactsPart(st.txn)
         Block.SOURCES -> SourcesPart(st.txn, onOpenEntry)
+        Block.PICK_PAYMENT -> PickPaymentPart(b, st.busy, vm)
         else -> {}
     }
 }
@@ -287,6 +300,28 @@ private fun PaymentPart(proposalId: Long, main: MainViewModel) {
         onOpenTxn = null,
         onReplyFills = { text, fills, onNext -> main.replyToTxn(text, fills, onNext) },
     )
+}
+
+/** "Which payment was it?": the likely bank or card payments; tapping one matches it. */
+@Composable
+private fun PickPaymentPart(b: Block, busy: Boolean, vm: TxnSourcesViewModel) {
+    val path = b.path ?: return
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        b.label?.let { Text(it, style = MaterialTheme.typography.titleSmall) }
+        b.items.forEach { i ->
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(HomeColors.AccentSoft)
+                    .clickable(enabled = !busy) { vm.pickPayment(path, i) }.padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(i.label, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    i.date?.let { dayLabelOf(it) }?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = HomeColors.Muted) }
+                }
+                i.paise?.let { Text(Money.display(kotlin.math.abs(it)).removeSuffix(".00"), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold) }
+            }
+        }
+    }
 }
 
 @Composable

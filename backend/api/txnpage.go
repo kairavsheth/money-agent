@@ -66,6 +66,18 @@ func (s *Server) txnPage(proposal bool) func(ctx context.Context, tx pgx.Tx, c a
 			if len(rows) > 0 {
 				f.Row = &rows[0]
 			}
+			// Paid on Splitwise with no bank or card payment matched yet: offer the likely ones.
+			switch link, cands, err := splitwise.Unpaired(ctx, s.Sys, c.HouseholdID, c.MemberID, f.EntryID); {
+			case err == nil:
+				f.UnpairedLink = link
+				for _, x := range cands {
+					p := home.Paise(x.Narration, -abs(x.Paise))
+					p.EntryID, p.ProposalID, p.Date = x.EntryID, x.ProposalID, x.Date
+					f.UnpairedPicks = append(f.UnpairedPicks, p)
+				}
+			case !errors.Is(err, splitwise.ErrNotUnpaired):
+				return 0, nil, err
+			}
 			if f.ProposalID == 0 {
 				switch _, err := splitwise.EntryLink(ctx, s.Sys, c.HouseholdID, f.EntryID); {
 				case err == nil:
@@ -88,6 +100,19 @@ func (s *Server) txnPage(proposal bool) func(ctx context.Context, tx pgx.Tx, c a
 				}
 			}
 		}
-		return 200, map[string]any{"entry_id": f.EntryID, "proposal_id": f.ProposalID, "blocks": home.TxnPage(f)}, nil
+		out := map[string]any{"entry_id": f.EntryID, "proposal_id": f.ProposalID, "blocks": home.TxnPage(f)}
+		if f.Row != nil {
+			// What the page opens with, worked out like the History row (the sources' own amount is
+			// the ledger's, which for a Splitwise item is only what moved to people).
+			out["amount_paise"], out["name"] = home.PageHead(*f.Row)
+		}
+		return 200, out, nil
 	}
+}
+
+func abs(v int64) int64 {
+	if v < 0 {
+		return -v
+	}
+	return v
 }

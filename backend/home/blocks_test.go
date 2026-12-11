@@ -75,6 +75,20 @@ func TestTxnPageOrder(t *testing.T) {
 			t.Errorf("%+v: %s, want %s", tc.f, got, tc.want)
 		}
 	}
+	p := Paise("UPI/BAKERY", -73500)
+	p.EntryID, p.Date = 44, "2026-12-01"
+	cake := TxnPage(PageFacts{EntryID: 9, SplitwiseShare: true, UnpairedLink: 13, UnpairedPicks: []BlockItem{p},
+		Row: &Row{Kind: "spend", PaidByMePaise: 73500, MySharePaise: 7350, OthersSharePaise: 66150, Relation: "unpaired"}})
+	if types(cake) != "share_bar,pick_payment,plan,comments,facts,sources" || cake[0].Label != "You paid" || cake[0].TotalPaise != 73500 ||
+		cake[1].Path != "/splitwise/items/13/match" || cake[1].Items[0].EntryID != 44 {
+		t.Fatalf("cake page: %s %+v", types(cake), cake[:2])
+	}
+	if types(TxnPage(PageFacts{EntryID: 9, SplitwiseShare: true, UnpairedLink: 13}))[:4] != "text" {
+		t.Fatal("no picks: say so")
+	}
+	if amt, _ := PageHead(Row{Kind: "spend", PaidByMePaise: 73500, MySharePaise: 7350}); amt != -73500 {
+		t.Fatalf("head %d", amt)
+	}
 	b := TxnPage(PageFacts{EntryID: 1, Row: &Row{MySharePaise: 25000, OthersSharePaise: 75000, Person: "Rohan", Payer: &Payer{Name: "Rohan"}}})[0]
 	if b.TotalPaise != 100000 || b.Label != "Rohan paid" || fmt.Sprint(*b.Items[1].Paise) != "75000" || b.Items[1].Label != "Rohan" {
 		t.Fatalf("%+v", b)
