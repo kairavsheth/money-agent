@@ -37,7 +37,7 @@ const (
 	// Calendar opens the phone's calendar app with an all-day event on Date (YYYY-MM-DD) titled
 	// Text, Note as its description. Nothing is written until the member saves it there.
 	Calendar = "calendar"
-	// Open opens one of the phone's screens: Page ("invest", "ahead").
+	// Open opens one of the phone's screens: Page ("invest", "ahead", "details").
 	Open = "open"
 	// Email opens the phone's mail app on a new email: To (may be empty), Subject, Text as the body.
 	// Note names the address to send it from, when known. Nothing is sent until the member presses
@@ -493,6 +493,10 @@ func inboxCards(it InboxItem, env Env) []Card {
 			c.Actions = []Action{dismiss(it.ID, "Got it", true), calendarAction(it.Title, due)}
 			return []Card{c}
 		}
+	case "statement_locked":
+		// The PDF opens with a password built from the member's details; saving them retries it.
+		c.Actions = []Action{{Label: "Add my details", Primary: true, Type: Open, Page: "details"}, dismiss(it.ID, "Not now", false)}
+		return []Card{c}
 	case "gmail_relink":
 		c.Actions = []Action{{Label: "Sign in again", Primary: true, Type: LinkGmail, Body: map[string]any{"connection_id": p["connection_id"]}},
 			dismiss(it.ID, "Not now", false)}

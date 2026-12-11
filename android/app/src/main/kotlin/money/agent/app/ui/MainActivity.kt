@@ -139,6 +139,7 @@ private fun App(vm: MainViewModel) {
                             Page.EMAIL -> EmailScreen(vm)
                             Page.CAPTURED -> CapturedScreen(vm) { page = Page.PLANS }
                             Page.BACKFILL -> BackfillScreen(vm)
+                            Page.DETAILS -> DetailsScreen(vm)
                             Page.SETUP -> SetupScreen(vm)
                         }
                     }

@@ -346,6 +346,12 @@ class ApiClient(
     fun restoreAccount(id: Long): RegistryAccount =
         call<Unit, RegistryAccount>("POST", "/accounts/$id/restore", null, null, RegistryAccount.serializer())
 
+    /** My details: only which are set, never the values. */
+    fun details(): DetailsView = call("GET", "/me/details", null, null, DetailsView.serializer())
+
+    fun saveDetails(u: DetailsUpdate): DetailsView =
+        call("PUT", "/me/details", u, DetailsUpdate.serializer(), DetailsView.serializer())
+
     fun backfill(): BackfillStatus = call("GET", "/backfill", null, null, BackfillStatus.serializer())
 
     fun startBackfill(since: String): BackfillStatus =

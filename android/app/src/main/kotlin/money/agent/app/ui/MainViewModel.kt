@@ -79,6 +79,8 @@ import money.agent.core.api.CardAction
 import money.agent.core.api.Home
 import money.agent.core.api.HomeCard
 import money.agent.core.api.BackfillStatus
+import money.agent.core.api.DetailsUpdate
+import money.agent.core.api.DetailsView
 import money.agent.app.sync.BackfillProgress
 import money.agent.core.api.TimelineRow
 import money.agent.core.api.CardTxn
@@ -286,6 +288,25 @@ class MainViewModel @Inject constructor(
         _backfill.value = st
         st.run?.let { BackfillProgress.start(app, it.id, it.since) }
         "Reading everything back to $since. Mail is read a batch every 15 minutes, so a long look back takes a while."
+    }
+
+    // ---- My details: write-only, for statement passwords ----
+
+    private val _details = MutableStateFlow<DetailsView?>(null)
+    val details: StateFlow<DetailsView?> = _details
+
+    fun refreshDetails() = work {
+        val api = engine.api() ?: return@work "Register this phone first"
+        _details.value = api.details()
+        null
+    }
+
+    /** Returns through [done] whether it saved, so the screen can wipe what was typed. */
+    fun saveDetails(u: DetailsUpdate, done: (Boolean) -> Unit) = work {
+        val api = engine.api() ?: return@work "Register this phone first"
+        _details.value = api.saveDetails(u)
+        withContext(Dispatchers.Main) { done(true) }
+        "Saved. Locked statements are tried again within 15 minutes."
     }
 
     // ---- Subscriptions and autopay mandates ----
