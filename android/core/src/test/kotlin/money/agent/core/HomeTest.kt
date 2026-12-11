@@ -120,3 +120,15 @@ class QuestionsTest {
         assertEquals(money.agent.core.api.RowFigures(73500, "−", "yours ₹73.50", "spend", "On Splitwise · payment not matched yet"), cake.figures)
     }
 }
+
+/** app 0.21.1 crashed on a split step whose chips the server sent as null. */
+class NullListTest {
+    @org.junit.Test fun nullChipsReadAsEmpty() {
+        val s = money.agent.core.api.ApiJson.decodeFromString(
+            money.agent.core.api.CardStep.serializer(),
+            """{"slot":"split","question":"Split with who?","when":{"for":"shared"},"chips":null,"multi":true}""",
+        )
+        org.junit.Assert.assertTrue(s.chips.isEmpty())
+        org.junit.Assert.assertTrue(s.multi)
+    }
+}

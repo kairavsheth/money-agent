@@ -1,6 +1,7 @@
 package home
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
 	"sort"
@@ -57,6 +58,16 @@ type Step struct {
 	Multi bool `json:"multi,omitempty"`
 	// Search: the phone offers a search of every category under the chips.
 	Search bool `json:"search,omitempty"`
+}
+
+// MarshalJSON always sends chips as a list: an app reading null where it expects a list crashed
+// (app 0.21.1, a split step with no people to offer).
+func (s Step) MarshalJSON() ([]byte, error) {
+	type plain Step
+	if s.Chips == nil {
+		s.Chips = []Chip{}
+	}
+	return json.Marshal(plain(s))
 }
 
 // Ask is how a payment card asks: the whole-answer chips first, then the steps for anything open.
