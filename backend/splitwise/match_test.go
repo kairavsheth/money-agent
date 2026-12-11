@@ -2,6 +2,7 @@ package splitwise_test
 
 import (
 	"context"
+	"errors"
 	"net/http/httptest"
 	"testing"
 	"time"
@@ -232,6 +233,22 @@ func TestMatch(t *testing.T) {
 	if lunchTitle != "₹1,500 Lunch on Splitwise has no matching payment" || cands != 2 {
 		t.Fatalf("lunch title %q, movie candidates %d", lunchTitle, cands)
 	}
+	// The movie's own page offers the same payments; a matched item has none to offer.
+	sys(func(tx pgx.Tx) error {
+		var movie int64
+		if err := tx.QueryRow(ctx, `SELECT e.id FROM journal_entry e JOIN splitwise_link l ON l.raw_event_id = e.raw_event_id
+			WHERE l.splitwise_expense_id = 14`).Scan(&movie); err != nil {
+			return err
+		}
+		link, got, err := splitwise.Unpaired(ctx, tx, hh, kairav, movie)
+		if err != nil || link == 0 || len(got) != 2 || got[0].EntryID == 0 {
+			t.Fatalf("movie unpaired: %d %+v %v", link, got, err)
+		}
+		if _, _, err := splitwise.Unpaired(ctx, tx, hh, kairav, dinnerEntry); !errors.Is(err, splitwise.ErrNotUnpaired) {
+			t.Fatalf("dinner is matched: %v", err)
+		}
+		return nil
+	})
 	run(time.Date(2026, 11, 23, 10, 0, 0, 0, ist)) // no duplicate items
 	if n := len(openItems()); n != 2 {
 		t.Fatalf("inbox after re-run: %d", n)

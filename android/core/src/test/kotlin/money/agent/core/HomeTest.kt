@@ -52,6 +52,11 @@ class HomeTest {
         val p = client(t).txnPage(9, null)
         assertEquals("https://x.example/txn/9/page", t.url)
         assertEquals(75000L, p.blocks[0].items[1].paise)
+        assertEquals(null, p.amountPaise)
+        val cake = money.agent.core.api.ApiJson.decodeFromString(money.agent.core.api.TxnPage.serializer(), """{"amount_paise":-73500,"name":"Cake","blocks":[{"type":"pick_payment","path":"/splitwise/items/13/match","items":[{"label":"UPI/BAKERY","paise":-73500,"entry_id":44}]}]}""")
+        assertEquals(-73500L, cake.amountPaise)
+        assertEquals(true, cake.blocks[0].known)
+        assertEquals(44L, cake.blocks[0].items[0].entryId)
         client(t).txnPage(null, 3)
         assertEquals("https://x.example/proposals/3/page", t.url)
     }
@@ -104,5 +109,9 @@ class QuestionsTest {
         assertEquals(50000, settle.figures.main)
         val plain = money.agent.core.api.TimelineRow("e4", 4, "2026-11-28", "RAZ*Swiggy", kind = "spend", amountPaise = -193700, paidByMePaise = 193700, mySharePaise = 193700)
         assertEquals(money.agent.core.api.RowFigures(193700, "−", null, "spend", null), plain.figures)
+        // Kairav paid ₹735 for a cake on Splitwise, no bank payment matched yet: not a refund.
+        val cake = money.agent.core.api.TimelineRow("e5", 5, "2026-12-01", "Splitwise: Cake", kind = "spend", amountPaise = -73500,
+            paidByMePaise = 73500, mySharePaise = 7350, othersSharePaise = 66150, shareStatus = "final", relation = "unpaired")
+        assertEquals(money.agent.core.api.RowFigures(73500, "−", "yours ₹73.50", "spend", "On Splitwise · payment not matched yet"), cake.figures)
     }
 }

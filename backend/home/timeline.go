@@ -27,6 +27,7 @@ import (
 //	another member paid for me            0           all of it          member      none (relation paid_for_you)
 //	settle-up, loan, card bill            -           0 (a transfer)     -           none
 //	refund                                -           minus your share   -           none (relation refund)
+//	paid on Splitwise, no bank match yet  Splitwise   Splitwise share    me          final (relation unpaired)
 type Row struct {
 	// Key: the head entry's id ("e123"). It doesn't change when Splitwise matches the payment.
 	Key       string `json:"key"`
@@ -63,7 +64,8 @@ type Row struct {
 	// ShareStatus: final (Splitwise or the ledger says so), expected (a split the member told,
 	// not on Splitwise yet) or none (not split).
 	ShareStatus string `json:"share_status"`
-	// Relation: settle_up | loan | for_member | by_member | paid_for_you | refund | card_bill, or "".
+	// Relation: settle_up | loan | for_member | by_member | paid_for_you | refund | card_bill | unpaired
+	// (the member paid on Splitwise and no bank or card payment is matched yet), or "".
 	Relation string `json:"relation,omitempty"`
 	// Person: who the relation is with (the person settled with, lent to, paid for, or who made it).
 	Person string `json:"person,omitempty"`
@@ -162,15 +164,17 @@ shaped AS (
 		(b.by_id IS NOT NULL AND b.by_id <> app_member()) AS by_other,
 		(b.spent_for = 'member' AND b.for_id IS NOT NULL AND b.for_id <> app_member()) AS for_other,
 		(b.x_status IN ('waiting','creating','created') AND b.swamt = 0) AS expected,
+		(COALESCE(b.l_paid, 0) > 0 AND b.out <= 0 AND b.swamt > 0 AND b.spend <> 0) AS unpaired,
 		CASE WHEN b.x_shares ? 'me' THEN (b.x_shares->>'me')::bigint
 			WHEN b.x_shares IS NOT NULL AND b.x_shares <> '{}'::jsonb THEN NULL
 			WHEN b.x_others > 0 THEN b.out / (b.x_others + 1) + b.out % (b.x_others + 1) END AS x_my
 	FROM base b),
 final AS (
 	SELECT s.*,
-		CASE WHEN s.kind <> 'spend' THEN 0 WHEN s.by_other AND s.spent_for = 'member' AND s.for_id = app_member() THEN 0
+		CASE WHEN s.kind <> 'spend' THEN 0 WHEN s.unpaired THEN s.l_paid WHEN s.by_other AND s.spent_for = 'member' AND s.for_id = app_member() THEN 0
 			ELSE GREATEST(s.out, 0) END AS paid,
 		CASE WHEN s.kind <> 'spend' THEN 0
+			WHEN s.unpaired THEN GREATEST(s.l_paid - s.swamt, 0)
 			WHEN s.by_other AND s.spent_for = 'member' AND s.for_id = app_member() THEN s.spend
 			WHEN s.by_other OR s.for_other THEN 0
 			WHEN s.expected AND s.x_my IS NOT NULL THEN LEAST(s.x_my, s.spend)
@@ -192,7 +196,7 @@ dayt AS (SELECT entry_date AS d, COALESCE(sum(my) FILTER (WHERE kind = 'spend'),
 const pageSQL = `
 SELECT grp, id, entry_date::text, narration, clean, cat, spend, income, moved, acct, ctxs, pid, ncom, swamt,
 	paid, my, others, kind, by_other, for_other, by_id, for_id, by_name, for_name, spent_for, expected AND x_my IS NOT NULL,
-	swacct, loanacct, cardbill, out, l_paid, l_people, COALESCE(dayt.spent, 0)
+	swacct, loanacct, cardbill, out, l_paid, l_people, unpaired, COALESCE(dayt.spent, 0)
 FROM rows LEFT JOIN dayt ON dayt.d = rows.entry_date
 WHERE ($3 = 0 OR in_ctx)
   AND (entry_date, id) < ($4::date, $5::bigint)
@@ -410,13 +414,13 @@ func scanRows(rows pgx.Rows) ([]Row, error) {
 		var r Row
 		var clean, cat, acct, kind string
 		var spend, income, moved, out_ int64
-		var byOther, forOther, expected, cardbill bool
+		var byOther, forOther, expected, cardbill, unpaired bool
 		var byID, forID, lPaid *int64
 		var spentFor, swacct, loanacct, byName, forName *string
 		var people []byte
 		if err := rows.Scan(&r.grp, &r.EntryID, &r.Date, &r.Narration, &clean, &cat, &spend, &income, &moved, &acct, &r.Contexts,
 			&r.ProposalID, &r.Comments, &r.SplitwisePaise, &r.PaidByMePaise, &r.MySharePaise, &r.OthersSharePaise, &kind,
-			&byOther, &forOther, &byID, &forID, &byName, &forName, &spentFor, &expected, &swacct, &loanacct, &cardbill, &out_, &lPaid, &people, &r.daySpent); err != nil {
+			&byOther, &forOther, &byID, &forID, &byName, &forName, &spentFor, &expected, &swacct, &loanacct, &cardbill, &out_, &lPaid, &people, &unpaired, &r.daySpent); err != nil {
 			return nil, err
 		}
 		r.Key = "e" + strconv.FormatInt(r.EntryID, 10)
@@ -445,6 +449,9 @@ func scanRows(rows pgx.Rows) ([]Row, error) {
 			}
 		}
 		switch {
+		case unpaired:
+			// Paid on Splitwise, no bank or card payment matched yet: what was paid, not a refund.
+			r.Relation, r.AmountPaise = "unpaired", -r.PaidByMePaise
 		case kind == "spend" && spend < 0:
 			r.Relation = "refund"
 		case byOther && spentFor != nil && *spentFor == "member" && forID != nil && byID != nil:

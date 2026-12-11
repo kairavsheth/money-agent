@@ -1,5 +1,7 @@
 package home
 
+import "fmt"
+
 // PageFacts is what decides a transaction page's blocks and their order.
 type PageFacts struct {
 	EntryID    int64
@@ -13,6 +15,22 @@ type PageFacts struct {
 	SplitDiffers bool
 	// Row is the History row (nil for a payment not posted yet).
 	Row *Row
+	// UnpairedLink: a Splitwise item the member paid that no bank or card payment matched yet;
+	// UnpairedPicks are the payments it may be, best first.
+	UnpairedLink  int64
+	UnpairedPicks []BlockItem
+}
+
+// PageHead is the figure and name a page opens with: what the member paid, else their share,
+// else what moved.
+func PageHead(r Row) (int64, string) {
+	switch {
+	case r.Kind == "spend" && r.PaidByMePaise > 0:
+		return -r.PaidByMePaise, r.Name
+	case r.Kind == "spend":
+		return -r.MySharePaise, r.Name
+	}
+	return r.AmountPaise, r.Name
 }
 
 // TxnPage is the transaction page as one card of blocks: who carries what, then the editors in the
@@ -29,8 +47,11 @@ func TxnPage(f PageFacts) []Block {
 		if r.OthersSharePaise != 0 {
 			b.Items = append(b.Items, Paise(others, r.OthersSharePaise))
 		}
-		if r.Payer != nil {
+		switch {
+		case r.Payer != nil:
 			b.Label = r.Payer.Name + " paid"
+		case r.PaidByMePaise > 0:
+			b.Label = "You paid"
 		}
 		if r.ShareStatus == "expected" {
 			b.Tone = "expected"
@@ -38,6 +59,16 @@ func TxnPage(f PageFacts) []Block {
 		out = append(out, b)
 	}
 	editor := func(t string) Block { return Block{Type: t, EntryID: f.EntryID, ProposalID: f.ProposalID} }
+	if f.UnpairedLink > 0 {
+		// Its category lives on the bank or card payment, so that comes first: which one was it?
+		if len(f.UnpairedPicks) > 0 {
+			out = append(out, Block{Type: "pick_payment", Label: "Which payment was it? Its category goes on that payment.",
+				Path: fmt.Sprintf("/splitwise/items/%d/match", f.UnpairedLink), Items: f.UnpairedPicks})
+		} else {
+			out = append(out, Block{Type: "text", Tone: "muted",
+				Text: "No bank or card payment matches this yet. Once it shows up it joins this row, and you pick the category there."})
+		}
+	}
 	split := f.EntryID > 0 && f.SplitStatus != "" && f.SplitStatus != "none"
 	splitOpen := split && (f.SplitDiffers || f.SplitStatus == "waiting" || f.SplitStatus == "creating")
 	if f.Pending && f.ProposalID > 0 {
@@ -50,7 +81,7 @@ func TxnPage(f PageFacts) []Block {
 	case f.Pending:
 	case f.ProposalID > 0:
 		out = append(out, editor("payment"))
-	case f.SplitwiseShare:
+	case f.SplitwiseShare && f.UnpairedLink == 0:
 		out = append(out, editor("category"))
 	}
 	if f.EntryID > 0 {
