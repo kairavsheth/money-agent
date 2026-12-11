@@ -199,3 +199,17 @@ func OpenBytes(key []byte, label string, sealed []byte) ([]byte, error) {
 	}
 	return plain, nil
 }
+
+// Get returns one member's stored identity; ok is false when nothing is stored. q must be the owner role.
+func Get(ctx context.Context, q db.Q, key []byte, memberID int64) (id Identity, ok bool, err error) {
+	var sealed []byte
+	err = q.QueryRow(ctx, `SELECT sealed FROM member_secret WHERE member_id = $1`, memberID).Scan(&sealed)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return id, false, nil
+	}
+	if err != nil {
+		return id, false, err
+	}
+	id, err = Open(key, memberID, sealed)
+	return id, err == nil, err
+}

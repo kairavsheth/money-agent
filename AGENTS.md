@@ -131,6 +131,7 @@ All requests are HTTPS to the Cloud Run service. Every phone request is signed w
 | `POST/GET/DELETE /splitwise/link` | The member links (consent URL), checks or unlinks their own Splitwise through Composio |
 | `GET /gmail/mailboxes`, `POST /gmail/link`, `PUT/DELETE /gmail/mailboxes/{id}` | The household's mailboxes: link (Google sign-in URL), relabel, set whose mail it is or share it, edit aliases, remove |
 | `GET/PUT /email/senders`, `DELETE /email/senders/{id}` | Senders the household always or never wants read |
+| `GET/PUT /me/details` | "My details": the member's legal name, date of birth, PAN and mobile, which banks build statement passwords from. Write-only: PUT sets or replaces what is sent and `clear`s fields; GET (and PUT's answer) says only which are set, with the last two characters of the PAN and mobile. Sealed with `SECRETS_KEY` in `member_secret`; saving retries locked statements on the next tick. A `statement_locked` card opens this screen |
 | `GET/POST /backfill`, `POST /backfill/{id}/device` | Read every source (mailboxes, Splitwise, each phone's SMS inbox) back to a date a member picks, with per-source progress (docs/api.md) |
 
 ## Module contracts

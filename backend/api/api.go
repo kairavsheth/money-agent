@@ -124,6 +124,7 @@ func (s *Server) Handler() http.Handler {
 	s.reviewRoutes(mux)
 	s.backfillRoutes(mux)
 	s.appRoutes(mux)
+	s.detailsRoutes(mux)
 	publicRoutes(mux)
 	return mux
 }
