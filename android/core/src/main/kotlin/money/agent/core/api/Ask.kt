@@ -21,6 +21,8 @@ data class AskAnswer(
     /** The cited entries as History rows, in the order cited; ones the member can't see are left out. */
     val entries: List<TimelineRow> = emptyList(),
     val model: String? = null,
+    /** Drawn under the answer (a total, bars per category): every figure worked out by the server. */
+    val blocks: List<Block> = emptyList(),
 )
 
 /** GET /review/week: the last 7 days against the 7 before, what falls due, the agent's summary. */

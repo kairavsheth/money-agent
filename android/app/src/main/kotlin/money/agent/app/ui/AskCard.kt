@@ -67,6 +67,8 @@ fun AskCardView(
     onReply: (String, Map<String, String>?, (CardReply) -> Unit) -> Unit,
     onReject: (() -> Unit)?,
     onOpenTxn: (() -> Unit)?,
+    /** The card's ⋮ menu (Why?, Not useful, snooze), when it is a Home card. */
+    menu: (@Composable () -> Unit)? = null,
 ) {
     var fills by remember(txn) { mutableStateOf(ask.filled) }
     // Asking one question at a time (else the whole-answer chips show).
@@ -130,6 +132,7 @@ fun AskCardView(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(tag.uppercase(), style = MaterialTheme.typography.labelSmall, color = HomeColors.Accent, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                 ago(at ?: txn.at)?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = HomeColors.Muted) }
+                menu?.invoke()
             }
             TxnHeader(txn, onOpenTxn)
 

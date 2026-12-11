@@ -128,6 +128,7 @@ fun HistoryScreen(
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 32.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
+            h.asOf?.let { t -> item(key = "asof") { Text("Saved copy · as of ${asOfLabel(t)}", style = MaterialTheme.typography.labelSmall, color = HomeColors.Muted, modifier = Modifier.padding(vertical = 4.dp)) } }
             h.error?.let { e -> item(key = "error") { Text(e, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(vertical = 8.dp)) } }
             if (h.loading && h.rows.isEmpty()) item(key = "loading") { CircularProgressIndicator(Modifier.padding(16.dp)) }
             if (!h.loading && h.rows.isEmpty() && h.error == null) {

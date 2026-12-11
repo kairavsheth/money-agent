@@ -85,7 +85,9 @@ const chatPrompt = basePrompt + `
 
 The member asked you something in the app. Use the tools, then answer in at most 5 short sentences. Put the entry
 ids of the transactions your answer rests on in entry_ids (at most 10) so the app can open them. follow_ups: up to 3
-short questions the member might ask next, in their voice; empty when nothing obvious follows.`
+short questions the member might ask next, in their voice; empty when nothing obvious follows. view: how the app
+should lay out the cited transactions under your answer: "total" (one figure for them all), "by_category" (bars per
+category), "list" (just the rows) or "none". Never put a figure in view: the app works every figure out itself.`
 
 const replyPrompt = basePrompt + `
 
@@ -109,7 +111,8 @@ var chatSchema = json.RawMessage(`{"type": "object", "additionalProperties": fal
   "properties": {
     "answer": {"type": "string", "minLength": 1, "maxLength": 1200},
     "entry_ids": {"type": "array", "maxItems": 10, "items": {"type": "integer"}},
-    "follow_ups": {"type": "array", "maxItems": 3, "items": {"type": "string", "maxLength": 80}}}}`)
+    "follow_ups": {"type": "array", "maxItems": 3, "items": {"type": "string", "maxLength": 80}},
+    "view": {"type": "string", "enum": ["total", "by_category", "list", "none"]}}}`)
 
 var replySchema = json.RawMessage(`{"type": "object", "additionalProperties": false,
   "required": ["answer", "entry_ids", "resolved"],
@@ -191,7 +194,10 @@ type Answer struct {
 	Answer         string   `json:"answer"`
 	EntryIDs       []int64  `json:"entry_ids"`
 	FollowUps      []string `json:"follow_ups,omitempty"`
-	Model          string   `json:"model,omitempty"`
+	// View: how the model asked for the cited rows to be laid out (total | by_category | list |
+	// none). Only a label: the blocks under the answer are worked out in code (home.AskBlocks).
+	View  string `json:"view,omitempty"`
+	Model string `json:"model,omitempty"`
 	// Card replies, in the phone's card contract: Done hides the card; Question keeps it open with
 	// a new question.
 	Done     string `json:"done,omitempty"`
@@ -248,6 +254,7 @@ func (a *Agent) Ask(ctx context.Context, hh, member int64, req AskRequest) (Answ
 		Answer    string   `json:"answer"`
 		EntryIDs  []int64  `json:"entry_ids"`
 		FollowUps []string `json:"follow_ups"`
+		View      string   `json:"view"`
 	}
 	res, err := a.Models.RunTools(ctx, router.Converse{HouseholdID: hh, Task: task, Subject: fmt.Sprintf("agent_run:%d", runID),
 		System: chatPrompt, History: history, Input: q, Tools: s.tools(), Run: s.run, Schema: chatSchema, MaxSteps: 10,
@@ -290,7 +297,7 @@ func (a *Agent) Ask(ctx context.Context, hh, member int64, req AskRequest) (Answ
 	if err != nil {
 		return Answer{}, err
 	}
-	return Answer{ConversationID: conv, Answer: out.Answer, EntryIDs: out.EntryIDs, FollowUps: out.FollowUps, Model: res.Model}, nil
+	return Answer{ConversationID: conv, Answer: out.Answer, EntryIDs: out.EntryIDs, FollowUps: out.FollowUps, View: out.View, Model: res.Model}, nil
 }
 
 // ReplyRequest is a member's answer to an agent card: a tapped option or their own words.

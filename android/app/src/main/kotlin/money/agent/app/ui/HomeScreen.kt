@@ -30,6 +30,9 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -283,6 +286,7 @@ fun HomeScreen(vm: MainViewModel, openPage: (Page) -> Unit, openTxn: (entryId: L
                                 Text("Needs you", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                                 if (ui.home != null) Text("  ·  ${cards.size}", style = MaterialTheme.typography.titleSmall, color = HomeColors.Muted)
                                 Spacer(Modifier.weight(1f))
+                                ui.asOf?.let { Text("Saved copy · as of ${asOfLabel(it)}", style = MaterialTheme.typography.labelSmall, color = HomeColors.Muted) }
                                 if (ui.loading && ui.home == null) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
                             }
                         }
@@ -303,9 +307,10 @@ fun HomeScreen(vm: MainViewModel, openPage: (Page) -> Unit, openTxn: (entryId: L
                                     onReject = { vm.fileCard(c, Answer(t.proposalId, Answer.REJECT, note = "not a payment"), "Left out: not a payment") },
                                     onOpenTxn = { openTxn(null, t.proposalId) },
                                     onReplyFills = { text, fills, onNext -> vm.replyToCard(c, t.proposalId, text, fills, onNext) },
+                                    menu = { CardMenu(c, vm) },
                                 )
                             } else {
-                                HomeCardView(c, ui.running, questions[c.id], onUpdate = vm::updateNow, onReply = { text ->
+                                HomeCardView(c, ui.running, questions[c.id], menu = { CardMenu(c, vm) }, onUpdate = vm::updateNow, onReply = { text ->
                                     if (c.reply != null) vm.replyTo(c, text) else { askSeed = "About “${c.title}”: $text"; overlay = Overlay.ASK }
                                 }) { a -> act(c, a) }
                             }
@@ -397,12 +402,13 @@ private fun GlanceRow(list: List<Glance>, onOpen: (Glance) -> Unit) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun HomeCardView(c: HomeCard, running: String?, question: String?, onUpdate: () -> Unit, onReply: (String) -> Unit, onAction: (CardAction) -> Unit) {
+private fun HomeCardView(c: HomeCard, running: String?, question: String?, menu: @Composable () -> Unit, onUpdate: () -> Unit, onReply: (String) -> Unit, onAction: (CardAction) -> Unit) {
     Card(shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = Color.White), modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(c.tag.uppercase(), style = MaterialTheme.typography.labelSmall, color = HomeColors.Accent, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                 ago(c.at)?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = HomeColors.Muted) }
+                menu()
             }
             val t = c.txn
             if (t != null) {
@@ -431,6 +437,43 @@ private fun HomeCardView(c: HomeCard, running: String?, question: String?, onUpd
             // Every card takes words: to its own reply target, else to Ask about this card.
             ReplyBox(hint = c.reply?.placeholder ?: "Ask about this", enabled = running == null, onSend = onReply)
         }
+    }
+}
+
+/**
+ * A card's ⋮ menu: why it is where it is, and "Not useful" (fewer like it). A safety or deadline card
+ * ([HomeCard.fixed]) and a payment can't be muted, only snoozed to a day.
+ */
+@Composable
+private fun CardMenu(c: HomeCard, vm: MainViewModel) {
+    var open by remember { mutableStateOf(false) }
+    var why by remember { mutableStateOf(false) }
+    Box {
+        IconButton(onClick = { open = true }, modifier = Modifier.size(28.dp)) {
+            Icon(Icons.Default.MoreVert, contentDescription = "More", tint = HomeColors.Muted, modifier = Modifier.size(18.dp))
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            DropdownMenuItem(text = { Text("Why this card?") }, onClick = { open = false; why = true })
+            if (!c.fixed && c.txn == null) {
+                DropdownMenuItem(text = { Text("Not useful") }, onClick = { open = false; vm.notUseful(c) })
+            }
+            DropdownMenuItem(text = { Text("Remind me tomorrow") }, onClick = { open = false; vm.snoozeCard(c, 1) })
+            DropdownMenuItem(text = { Text("Remind me in 3 days") }, onClick = { open = false; vm.snoozeCard(c, 3) })
+            DropdownMenuItem(text = { Text("Remind me next week") }, onClick = { open = false; vm.snoozeCard(c, 7) })
+        }
+    }
+    if (why) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { why = false },
+            confirmButton = { TextButton(onClick = { why = false }) { Text("OK") } },
+            title = { Text("Why this card?") },
+            text = {
+                Text(
+                    (c.why?.takeIf { it.isNotBlank() } ?: "It needs you.") +
+                        if (c.fixed) ".\n\nCards like this can't be turned off, only snoozed to a day." else ".",
+                )
+            },
+        )
     }
 }
 
@@ -544,6 +587,13 @@ fun rupeesShort(paise: Long): String {
         r >= 1_000 -> "₹" + "%.1f".format(r / 1_000.0).removeSuffix(".0") + "k"
         else -> "₹$r"
     }
+}
+
+/** "2:30 PM" today, else "9 Dec, 2:30 PM": when a saved copy of a screen was sent. */
+internal fun asOfLabel(millis: Long): String {
+    val t = java.time.Instant.ofEpochMilli(millis).atZone(java.time.ZoneId.systemDefault())
+    val same = t.toLocalDate() == java.time.LocalDate.now()
+    return t.format(java.time.format.DateTimeFormatter.ofPattern(if (same) "h:mm a" else "d MMM, h:mm a", java.util.Locale.ENGLISH))
 }
 
 internal fun ago(at: String?): String? {

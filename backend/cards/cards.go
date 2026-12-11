@@ -76,6 +76,12 @@ func Record(ctx context.Context, tx pgx.Tx, hh, me int64, events []Event) (int, 
 		case "snooze":
 			_, err = tx.Exec(ctx, `INSERT INTO card_state (member_id, household_id, card_id, snoozed_until) VALUES ($1, $2, $3, $4)
 				ON CONFLICT (member_id, card_id) DO UPDATE SET snoozed_until = EXCLUDED.snoozed_until, updated_at = now()`, me, hh, e.CardID, e.Until)
+		case "not_useful":
+			// A low-stakes card goes away for good; a safety or deadline card stays (snooze it instead).
+			if Fixed(e.CardKind) {
+				break
+			}
+			fallthrough
 		case "hide":
 			_, err = tx.Exec(ctx, `INSERT INTO card_state (member_id, household_id, card_id, hidden_at) VALUES ($1, $2, $3, $4)
 				ON CONFLICT (member_id, card_id) DO UPDATE SET hidden_at = EXCLUDED.hidden_at, updated_at = now()`, me, hh, e.CardID, e.At)

@@ -36,6 +36,10 @@ data class HomeCard(
     val actions: List<CardAction> = emptyList(),
     /** The card also takes an answer in words: {"text": "..."} goes to [CardReplyTarget.path]. */
     val reply: CardReplyTarget? = null,
+    /** Why the card sits where it does (the server's ranker), for "Why this card?". */
+    val why: String? = null,
+    /** A safety or deadline card: it can't be muted, only snoozed to a day. */
+    val fixed: Boolean = false,
 ) {
     /** The payment on a transaction card (its payment block). */
     val txn: CardTxn? get() = blocks.firstOrNull { it.type == Block.PAYMENT }?.txn

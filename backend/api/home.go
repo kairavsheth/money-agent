@@ -60,11 +60,11 @@ func (s *Server) homeFeed(w http.ResponseWriter, r *http.Request) {
 	var splits map[string][]home.Past
 	err = db.InTx(ctx, s.Sys, func(tx pgx.Tx) error {
 		cc := capture.Caller{HouseholdID: c.HouseholdID, MemberID: c.MemberID, DeviceID: c.DeviceID}
-		if props, err = capture.ListProposals(ctx, tx, cc, "pending", 50); err != nil {
+		if props, err = capture.ListProposals(ctx, tx, cc, "pending", 200); err != nil {
 			return err
 		}
 		// Filed payments another member asked this one about.
-		shared, err := capture.ListShared(ctx, tx, cc, 20)
+		shared, err := capture.ListShared(ctx, tx, cc, 50)
 		if err != nil {
 			return err
 		}
@@ -141,6 +141,12 @@ func (s *Server) homeFeed(w http.ResponseWriter, r *http.Request) {
 				out.Cards = append(out.Cards, home.TaxRulesCard(n, now))
 			}
 		}
+		// Order by the ranker's fixed rules and what the member did with cards over the last 60 days.
+		st, err := cards.LoadStats(ctx, tx, s.Sys, c.HouseholdID, now.AddDate(0, 0, -60))
+		if err != nil {
+			return err
+		}
+		out.Cards = cards.Rank(out.Cards, st, now)
 
 		from, to, _ := dictation.Window("month", now)
 		spent, n, err := dictation.Spent(ctx, tx, from, to)
@@ -253,7 +259,7 @@ func householdMembers(ctx context.Context, tx pgx.Tx, hh, me int64) ([]home.Memb
 
 func openInbox(ctx context.Context, tx pgx.Tx) ([]home.InboxItem, error) {
 	rows, err := tx.Query(ctx, `SELECT id, kind, title, payload, created_at FROM inbox_item
-		WHERE status = 'open' ORDER BY created_at DESC, id DESC LIMIT 100`)
+		WHERE status = 'open' ORDER BY created_at DESC, id DESC LIMIT 500`)
 	if err != nil {
 		return nil, err
 	}

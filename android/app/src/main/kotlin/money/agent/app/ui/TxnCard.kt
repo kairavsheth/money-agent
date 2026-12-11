@@ -75,10 +75,12 @@ fun TxnCardView(
     onOpenTxn: (() -> Unit)?,
     /** Words on top of what was tapped, answered with the next question (cards the server describes). */
     onReplyFills: ((String, Map<String, String>?, (money.agent.core.api.CardReply) -> Unit) -> Unit)? = null,
+    /** The card's ⋮ menu (Why?, Not useful, snooze), when it is a Home card. */
+    menu: (@Composable () -> Unit)? = null,
 ) {
     val ask = txn.ask
     if (ask != null && onReplyFills != null) {
-        AskCardView(tag, at, txn, ask, busy, allCategories, onFile, onReplyFills, onReject, onOpenTxn)
+        AskCardView(tag, at, txn, ask, busy, allCategories, onFile, onReplyFills, onReject, onOpenTxn, menu)
         return
     }
     var category by remember(txn) { mutableStateOf(txn.category) }
@@ -107,6 +109,7 @@ fun TxnCardView(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(tag.uppercase(), style = MaterialTheme.typography.labelSmall, color = HomeColors.Accent, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                 ago(at ?: txn.at)?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = HomeColors.Muted) }
+                menu?.invoke()
             }
             TxnHeader(txn, onOpenTxn)
 

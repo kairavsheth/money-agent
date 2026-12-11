@@ -89,6 +89,10 @@ type Card struct {
 	rank  int
 	// urgency orders payment cards among themselves: unsure and large first.
 	urgency float64
+	// Why: why the card sits where it does (the ranker, backend/cards); Fixed: a safety or deadline
+	// card, which can't be muted or faded, only snoozed to a date.
+	Why   string `json:"-"`
+	Fixed bool   `json:"-"`
 }
 
 // Reply is where a card's free-text answer goes.

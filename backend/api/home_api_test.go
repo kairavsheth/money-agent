@@ -99,6 +99,10 @@ func TestHomeAPI(t *testing.T) {
 		t.Fatalf("dad sees kairav's card: %v", out)
 	}
 
+	// Every card says why it is where it is.
+	if c := cardByID(out, fmt.Sprintf("p:%d", pid)); c == nil || c["why"] == nil || c["why"] == "" || c["fixed"] == true {
+		t.Fatalf("ranked card: %v", c)
+	}
 	// Card events: a snooze holds on the server (home leaves the card out), a resend is kept once,
 	// and a bad event is refused.
 	cid := fmt.Sprintf("p:%d", pid)

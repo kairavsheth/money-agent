@@ -90,13 +90,15 @@ func (s *Server) ask(ctx context.Context, c auth.Caller, r *http.Request) (int, 
 	if err != nil {
 		return 0, nil, err
 	}
-	return 200, askOut{Answer: ans, Entries: entries}, nil
+	return 200, askOut{Answer: ans, Entries: entries, Blocks: home.AskBlocks(entries, ans.View)}, nil
 }
 
-// askOut is an answer with the rows it cites, so the app shows them without another call.
+// askOut is an answer with the rows it cites, so the app shows them without another call, and the
+// blocks drawn under it: every figure in them is worked out here from rows the member may see.
 type askOut struct {
 	agent.Answer
-	Entries []home.Row `json:"entries"`
+	Entries []home.Row   `json:"entries"`
+	Blocks  []home.Block `json:"blocks"`
 }
 
 // citedRows are the History rows of entry ids, as the member sees them, with their source icons.

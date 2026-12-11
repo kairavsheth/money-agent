@@ -208,11 +208,32 @@ interface CardEventDao {
     suspend fun delete(ids: List<Long>)
 }
 
-@Database(entities = [CaptureRow::class, AnswerRow::class, CardEventRow::class], version = 5, exportSchema = true)
+/**
+ * The last Home and History the server sent, as JSON, so the app opens with them (and an "as of"
+ * time) before the network answers, or without one. Encrypted with the rest of the database.
+ */
+@Entity(tableName = "screen_cache")
+data class ScreenCacheRow(
+    @PrimaryKey val key: String,
+    val json: String,
+    val atMillis: Long,
+)
+
+@Dao
+interface ScreenCacheDao {
+    @Insert(onConflict = androidx.room.OnConflictStrategy.REPLACE)
+    suspend fun put(row: ScreenCacheRow)
+
+    @Query("SELECT * FROM screen_cache WHERE `key` = :key")
+    suspend fun get(key: String): ScreenCacheRow?
+}
+
+@Database(entities = [CaptureRow::class, AnswerRow::class, CardEventRow::class, ScreenCacheRow::class], version = 6, exportSchema = true)
 abstract class AppDb : RoomDatabase() {
     abstract fun captures(): CaptureDao
     abstract fun answers(): AnswerDao
     abstract fun cardEvents(): CardEventDao
+    abstract fun screenCache(): ScreenCacheDao
 
     companion object {
         /** P3: nudge kinds and attribution answers. */
@@ -233,6 +254,12 @@ abstract class AppDb : RoomDatabase() {
         }
 
         /** Card events queued for POST /cards/events (app 0.20.0). */
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE TABLE IF NOT EXISTS `screen_cache` (`key` TEXT NOT NULL, `json` TEXT NOT NULL, `atMillis` INTEGER NOT NULL, PRIMARY KEY(`key`))")
+            }
+        }
+
         val MIGRATION_4_5 = object : Migration(4, 5) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL(

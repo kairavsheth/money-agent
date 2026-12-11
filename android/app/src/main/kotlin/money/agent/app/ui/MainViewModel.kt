@@ -105,6 +105,7 @@ class MainViewModel @Inject constructor(
     captures: CaptureDao,
     answers: AnswerDao,
     private val cardLog: money.agent.app.data.CardEventDao,
+    private val screenCache: money.agent.app.data.ScreenCacheDao,
     private val engine: SyncEngine,
     val updater: Updater,
 ) : AndroidViewModel(app) {
@@ -882,12 +883,20 @@ class MainViewModel @Inject constructor(
         val hidden: Set<String> = emptySet(),
         /** "cardId/label" of the action running now. */
         val running: String? = null,
+        /** Set while the screen shows the copy kept on the phone: when the server sent it. */
+        val asOf: Long? = null,
     ) {
         val cards: List<HomeCard> get() = home?.cards.orEmpty().filter { it.id !in hidden }
     }
 
     private val _home = MutableStateFlow(HomeUi(hidden = settings.snoozedCards()))
     val home: StateFlow<HomeUi> = _home
+
+    private fun keep(key: String, json: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { screenCache.put(money.agent.app.data.ScreenCacheRow(key, json, System.currentTimeMillis())) }
+        }
+    }
 
     /** One line for the snackbar: what just happened. */
     val toast = MutableStateFlow<String?>(null)
@@ -908,6 +917,7 @@ class MainViewModel @Inject constructor(
                     val hidden = _home.value.hidden.filter { it in ids }.toSet() + settings.snoozedCards()
                     runCatching { refreshPlansInner() }
                     h.cards.filter { it.id !in hidden }.forEach { logCard(it, "shown") }
+                    keep(CACHE_HOME, ApiJson.encodeToString(Home.serializer(), h))
                     HomeUi(home = h, hidden = hidden)
                 } catch (e: ApiException) {
                     _home.value.copy(loading = false, error = friendly(e))
@@ -917,6 +927,22 @@ class MainViewModel @Inject constructor(
             }
             _home.value = next
         }
+    }
+
+    /** "Not useful" from a card's menu: it goes, and the server shows fewer like it (never a safety card). */
+    fun notUseful(card: HomeCard) {
+        logCard(card, "not_useful")
+        _home.value = _home.value.copy(hidden = _home.value.hidden + card.id)
+        toast.value = "Got it. You'll see fewer cards like this"
+    }
+
+    /** Snoozes a card to a day (safety and deadline cards can only be snoozed, never muted). */
+    fun snoozeCard(card: HomeCard, days: Int) {
+        val until = java.time.LocalDate.now().plusDays(days.toLong()).atTime(8, 0).atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+        logCard(card, "snooze", "menu:$days", until)
+        settings.snoozeCard(card.id, until)
+        _home.value = _home.value.copy(hidden = _home.value.hidden + card.id)
+        toast.value = if (days == 1) "I'll show it again tomorrow" else "I'll show it again in $days days"
     }
 
     /** Runs a card button that needs the server or the phone's own storage. Pay, Change, Copy and Link are handled by the screen. */
@@ -1246,10 +1272,32 @@ class MainViewModel @Inject constructor(
         val nextCursor: String? = null,
         val loading: Boolean = false,
         val error: String? = null,
+        /** Set while showing the copy kept on the phone: when the server sent it. */
+        val asOf: Long? = null,
     )
 
     private val _history = MutableStateFlow(HistoryUi())
     val history: StateFlow<HistoryUi> = _history
+
+    init {
+        // Open with the last Home and History kept on the phone, marked "as of", until the server answers.
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                screenCache.get(CACHE_HOME)?.let { c ->
+                    val h = ApiJson.decodeFromString(Home.serializer(), c.json)
+                    if (_home.value.home == null) _home.value = _home.value.copy(home = h, asOf = c.atMillis)
+                }
+                screenCache.get(CACHE_HISTORY)?.let { c ->
+                    val tl = ApiJson.decodeFromString(money.agent.core.api.Timeline.serializer(), c.json)
+                    val cur = _history.value
+                    if (cur.rows.isEmpty() && cur.query.isEmpty() && cur.contextId == null && cur.kind == null) {
+                        _history.value = cur.copy(rows = tl.items, days = tl.days, nextCursor = tl.nextCursor, asOf = c.atMillis)
+                    }
+                }
+            }
+        }
+    }
+
 
     /** Loads History from the start for [query], [contextId] and [kind]. */
     fun search(query: String, contextId: Long?, kind: String? = _history.value.kind) {
@@ -1260,11 +1308,17 @@ class MainViewModel @Inject constructor(
                 val api = engine.api() ?: return@withContext HistoryUi(error = "Register this phone first")
                 try {
                     val tl = api.timeline(q, contextId, kind = kind)
+                    if (q.isEmpty() && contextId == null && kind == null) keep(CACHE_HISTORY, ApiJson.encodeToString(money.agent.core.api.Timeline.serializer(), tl))
                     HistoryUi(q, contextId, kind, tl.items, tl.days, tl.nextCursor)
                 } catch (e: ApiException) {
                     HistoryUi(q, contextId, kind, error = friendly(e))
                 } catch (e: IOException) {
-                    HistoryUi(q, contextId, kind, error = "Couldn't reach the server")
+                    // Offline: the last History kept on the phone, when this is the plain list.
+                    val kept = if (q.isEmpty() && contextId == null && kind == null) runCatching {
+                        screenCache.get(CACHE_HISTORY)?.let { it.atMillis to ApiJson.decodeFromString(money.agent.core.api.Timeline.serializer(), it.json) }
+                    }.getOrNull() else null
+                    if (kept != null) HistoryUi(q, contextId, kind, kept.second.items, kept.second.days, null, asOf = kept.first)
+                    else HistoryUi(q, contextId, kind, error = "Couldn't reach the server")
                 }
             }
             val cur = _history.value
@@ -1462,3 +1516,7 @@ fun friendly(e: ApiException): String {
         else -> "Server error ${e.status}"
     }
 }
+
+/** Keys of the screens kept on the phone (screen_cache). */
+private const val CACHE_HOME = "home"
+private const val CACHE_HISTORY = "history"
