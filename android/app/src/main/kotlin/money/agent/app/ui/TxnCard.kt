@@ -223,12 +223,12 @@ fun TxnHeader(txn: CardTxn, onOpen: (() -> Unit)?) {
             Text(txn.merchant, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             TxnMeta(txn, onOpen)
         }
-        val sign = if (txn.isSpend) "" else "+"
+        val income = !txn.isSpend && !txn.transfer
         Text(
-            sign + rupees(txn.amountPaise),
+            (if (income) "+" else "") + rupees(txn.amountPaise),
             style = MaterialTheme.typography.headlineSmall,
             fontWeight = FontWeight.Bold,
-            color = if (txn.isSpend) HomeColors.Ink else Color(0xFF1B6B3A),
+            color = if (income) Color(0xFF1B6B3A) else HomeColors.Ink,
         )
     }
 }

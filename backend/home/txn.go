@@ -32,6 +32,9 @@ type Txn struct {
 	Category      string   `json:"category,omitempty"`
 	CategoryLabel string   `json:"category_label,omitempty"`
 	Guessed       bool     `json:"guessed,omitempty"`
+	// Transfer: filed as money moved between the household's own accounts (a card bill payment,
+	// a self-transfer), so it is neither spending nor income and shows without a sign.
+	Transfer bool `json:"transfer,omitempty"`
 	Note          string   `json:"note,omitempty"`
 	SplitWith     []string `json:"split_with,omitempty"`
 	// SplitGroupID / SplitGroup: the Splitwise group it goes in, when picked.
@@ -135,6 +138,15 @@ func TxnFor(p capture.Proposal, env Env) Txn {
 	}
 	if t.Category != "" {
 		t.CategoryLabel = categorize.Label(t.Category)
+	}
+	if !t.Guessed && strings.HasPrefix(t.Category, "Assets:Clearing:") {
+		t.Transfer = true
+		if t.Category == "Assets:Clearing:Household-Transfers" {
+			t.CategoryLabel = "Transfer between your accounts"
+			if p.AccountKind != nil && *p.AccountKind == "card" {
+				t.CategoryLabel = "Card bill payment"
+			}
+		}
 	}
 	if p.Note != nil {
 		t.Note = *p.Note

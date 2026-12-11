@@ -38,9 +38,16 @@ func TestHistory(t *testing.T) {
 		return tx.QueryRow(ctx, `INSERT INTO member (household_id, display_name, role) VALUES ($1, 'Dad', 'member') RETURNING id`, hh).Scan(&dad)
 	})
 	last4 := "2210"
-	var bank household.Account
+	last4b, last4c := "9253", "8605"
+	var bank, bank2, card household.Account
 	must(db.AsMember(ctx, d.App, hh, kairav, func(tx pgx.Tx) (err error) {
-		bank, err = household.CreateAccount(ctx, tx, hh, kairav, household.Account{Kind: "bank", Institution: "Synthetic Bank", Last4: &last4})
+		if bank, err = household.CreateAccount(ctx, tx, hh, kairav, household.Account{Kind: "bank", Institution: "Synthetic Bank", Last4: &last4}); err != nil {
+			return err
+		}
+		if bank2, err = household.CreateAccount(ctx, tx, hh, kairav, household.Account{Kind: "bank", Institution: "Synthetic Bank", Last4: &last4b}); err != nil {
+			return err
+		}
+		card, err = household.CreateAccount(ctx, tx, hh, kairav, household.Account{Kind: "card", Institution: "Synthetic Bank", Last4: &last4c})
 		return
 	}))
 	var bankAcc, food, swUncat, swRohan int64
@@ -60,7 +67,7 @@ func TestHistory(t *testing.T) {
 	}
 	start := time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC)
 	today := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
-	var swiggy, zomato, blinkit, gift, link, cake int64
+	var swiggy, zomato, blinkit, gift, link, cake, selfOut, selfIn, cardPay int64
 	day := today.AddDate(0, 0, -2)
 	sys(func(tx pgx.Tx) (err error) {
 		must(tx.QueryRow(ctx, `SELECT account_id FROM account_registry WHERE id = $1`, bank.ID).Scan(&bankAcc))
@@ -140,6 +147,27 @@ func TestHistory(t *testing.T) {
 			hh, kairav, cEv); err != nil {
 			return err
 		}
+		// ₹2,000 from one of Kairav's banks to the other: two SMS, paired as one transfer.
+		var bank2Acc, cardAcc int64
+		must(tx.QueryRow(ctx, `SELECT account_id FROM account_registry WHERE id = $1`, bank2.ID).Scan(&bank2Acc))
+		must(tx.QueryRow(ctx, `SELECT account_id FROM account_registry WHERE id = $1`, card.ID).Scan(&cardAcc))
+		clearing, err := ledger.SystemAccount(ctx, tx, hh, ledger.KeyTransfers)
+		must(err)
+		oEv, iEv, cpEv := rawEvent(tx, "sms"), rawEvent(tx, "sms"), rawEvent(tx, "sms")
+		selfOut, err = ledger.Post(ctx, tx, ledger.Entry{HouseholdID: hh, Date: day, Narration: "UPI/irav@pingpay", RawEventID: &oEv, CreatedBy: "system",
+			Postings: []ledger.Posting{{AccountID: bankAcc, Paise: -200000}, {AccountID: clearing, Paise: 200000}}})
+		must(err)
+		selfIn, err = ledger.Post(ctx, tx, ledger.Entry{HouseholdID: hh, Date: day.AddDate(0, 0, 1), Narration: "Funds Transfer", RawEventID: &iEv, CreatedBy: "system",
+			Postings: []ledger.Posting{{AccountID: bank2Acc, Paise: 200000}, {AccountID: clearing, Paise: -200000}}})
+		must(err)
+		if _, err = tx.Exec(ctx, `INSERT INTO household_transfer (household_id, out_entry_id, in_entry_id, from_registry_id, to_registry_id, amount_paise, method)
+			VALUES ($1, $2, $3, $4, $5, 200000, 'auto')`, hh, selfOut, selfIn, bank.ID, bank2.ID); err != nil {
+			return err
+		}
+		// A card bill payment whose bank side hasn't arrived: a transfer, never income.
+		cardPay, err = ledger.Post(ctx, tx, ledger.Entry{HouseholdID: hh, Date: day, Narration: "Credit Card Bill Payment", RawEventID: &cpEv, CreatedBy: "system",
+			Postings: []ledger.Posting{{AccountID: cardAcc, Paise: 88900}, {AccountID: clearing, Paise: -88900}}})
+		must(err)
 		// Paid for Dad.
 		var gev int64
 		gift, gev = pay(tx, day.AddDate(0, 0, 1), "Apollo Pharmacy", 50000)
@@ -184,8 +212,17 @@ func TestHistory(t *testing.T) {
 		seen[r.Key] = true
 		byEntry[r.EntryID] = r
 	}
-	if len(all) != 155 {
-		t.Fatalf("rows: %d, want 155", len(all))
+	if len(all) != 157 {
+		t.Fatalf("rows: %d, want 157", len(all))
+	}
+	if _, twice := byEntry[selfIn]; twice {
+		t.Errorf("the transfer's second side is its own row")
+	}
+	if x := byEntry[selfOut]; x.Kind != "transfer" || x.AmountPaise != 200000 || x.Account != "Synthetic-Bank-2210 → Synthetic-Bank-9253" {
+		t.Errorf("self-transfer: %+v", x)
+	}
+	if x := byEntry[cardPay]; x.Kind != "transfer" || x.Relation != "card_bill" || x.AmountPaise != 88900 {
+		t.Errorf("card bill: %+v", x)
 	}
 	s := byEntry[swiggy]
 	if s.Name != "Swiggy" || s.PaidByMePaise != 219900 || s.MySharePaise != 54976 || s.OthersSharePaise != 164924 || s.ShareStatus != "final" ||

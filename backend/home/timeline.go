@@ -82,14 +82,30 @@ type Payer struct {
 	MemberID  *int64 `json:"member_id,omitempty"`
 }
 
-// groupOf is the History row an entry belongs to: its raw event's, except that a Splitwise
-// expense or settle-up matched to a bank or card payment joins that payment's row. The member then
-// sees one transaction: what left the bank, their own share in its category, and what moved to the
-// people on Splitwise (a settle-up is money between the bank and the person, never income).
+// groupOf is the History row an entry belongs to: its raw event's, except that
+//   - a Splitwise expense or settle-up matched to a bank or card payment joins that payment's row.
+//     The member then sees one transaction: what left the bank, their own share in its category,
+//     and what moved to the people on Splitwise (a settle-up is money between the bank and the
+//     person, never income);
+//   - the side of a transfer between household accounts that the money reached (and the entries
+//     that moved either side to the transfer clearing account) joins the side it left: a
+//     self-transfer or card bill payment is one row, not two (Kairav, 2026-12-11).
+//
+// It reads the tf CTE (transferFold), so every query using it starts WITH transferFold.
 const groupOf = `COALESCE((SELECT COALESCE('r' || be.raw_event_id, 'e' || be.id) FROM splitwise_link sl
 		JOIN splitwise_match sm ON sm.link_id = sl.id JOIN journal_entry be ON be.id = sm.bank_entry_id
 		WHERE e.raw_event_id IS NOT NULL AND sl.raw_event_id = e.raw_event_id LIMIT 1),
+	(SELECT tf.key FROM tf WHERE tf.entry_id = e.id OR (e.raw_event_id IS NOT NULL AND tf.raw = e.raw_event_id) LIMIT 1),
 	COALESCE('r' || e.raw_event_id, 'e' || e.id))`
+
+// transferFold maps the entries of a transfer other than the side the money left (that side's
+// row key): the side it reached and both clearing moves. Materialised once per query (RLS: a
+// transfer shows folded only when the member can see both sides).
+const transferFold = `tf AS MATERIALIZED (
+	SELECT x.id AS entry_id, x.raw_event_id AS raw, COALESCE('r' || oe.raw_event_id, 'e' || oe.id) AS key, t.out_entry_id AS out_id
+	FROM household_transfer t JOIN journal_entry oe ON oe.id = t.out_entry_id
+	CROSS JOIN LATERAL (VALUES (t.in_entry_id), (t.out_reclass_entry_id), (t.in_reclass_entry_id)) v(id)
+	JOIN journal_entry x ON x.id = v.id)`
 
 // swPart: the entry came from Splitwise (so a folded row is headed by the bank payment).
 const swPart = `EXISTS (SELECT 1 FROM splitwise_link sl WHERE e.raw_event_id IS NOT NULL AND sl.raw_event_id = e.raw_event_id)`
@@ -97,10 +113,13 @@ const swPart = `EXISTS (SELECT 1 FROM splitwise_link sl WHERE e.raw_event_id IS 
 // windowEntries: entries on or after $1, plus the other entries of their raw events (a category
 // moved later, or the first posting of a row whose later move is in the window), so a row is
 // always folded whole and headed by its first entry.
-const windowEntries = `WITH w AS (SELECT * FROM journal_entry WHERE entry_date >= $1::date),
+const windowEntries = `WITH ` + transferFold + `, w AS (SELECT * FROM journal_entry WHERE entry_date >= $1::date),
 e0 AS (SELECT * FROM w UNION ALL
-	SELECT o.* FROM journal_entry o WHERE o.raw_event_id = ANY(ARRAY(SELECT raw_event_id FROM w WHERE raw_event_id IS NOT NULL))
-	  AND o.entry_date < $1::date),
+	SELECT o.* FROM journal_entry o WHERE o.entry_date < $1::date
+	  AND (o.raw_event_id = ANY(ARRAY(SELECT raw_event_id FROM w WHERE raw_event_id IS NOT NULL))
+	    OR o.id = ANY(ARRAY(SELECT tf.out_id FROM tf WHERE tf.entry_id IN (SELECT id FROM w))
+	      || ARRAY(SELECT x.entry_id FROM tf x WHERE x.out_id IN (SELECT id FROM w)
+	           OR x.out_id IN (SELECT y.out_id FROM tf y WHERE y.entry_id IN (SELECT id FROM w)))))),
 e AS (
 	SELECT e.id, e.entry_date, e.narration, e.raw_event_id, ` + groupOf + ` AS grp, ` + swPart + ` AS sw FROM e0 e),`
 
@@ -124,7 +143,11 @@ agg AS (
 		COALESCE(sum(amt) FILTER (WHERE name LIKE 'Assets:Splitwise:%'), 0)::bigint AS swamt,
 		max(name) FILTER (WHERE name LIKE 'Assets:Splitwise:%') AS swacct,
 		max(name) FILTER (WHERE name LIKE 'Assets:Loans:%' OR name LIKE 'Liabilities:Loans:%') AS loanacct,
-		bool_or(name = 'Assets:Clearing:Card-Payments' OR name LIKE 'Assets:Clearing:Card%') AS cardbill,
+		bool_or(name LIKE 'Liabilities:Card:%') AS cardbill,
+		max(name) FILTER (WHERE kind IN ('asset','liability') AND amt < 0 AND name NOT LIKE 'Assets:Splitwise:%'
+			AND name NOT LIKE 'Assets:Clearing:%') AS from_acct,
+		max(name) FILTER (WHERE kind IN ('asset','liability') AND amt > 0 AND name NOT LIKE 'Assets:Splitwise:%'
+			AND name NOT LIKE 'Assets:Clearing:%') AS to_acct,
 		bool_or(name NOT LIKE 'Assets:Splitwise:%') AS real
 	FROM p GROUP BY grp),
 cat AS (SELECT DISTINCT ON (grp) grp, name FROM p WHERE kind IN ('expense','income') ORDER BY grp, abs(amt) DESC, name),
@@ -147,7 +170,7 @@ xp AS (SELECT DISTINCT ON (e.grp) e.grp, x.status, x.shares,
 base AS (
 	SELECT h.grp, h.id, h.entry_date, h.narration, clean_name(h.narration) AS clean,
 		COALESCE(cat.name, '') AS cat, COALESCE(acct.name, '') AS acct, ag.spend, ag.income, ag.moved, ag.out, ag.swamt,
-		ag.swacct, ag.loanacct, ag.cardbill, ag.real,
+		ag.swacct, ag.loanacct, ag.cardbill, ag.real, ag.from_acct, ag.to_acct,
 		COALESCE(ctx.names, '{}') AS ctxs, COALESCE(ctx.hit, false) AS in_ctx, prop.id AS pid, COALESCE(com.n, 0) AS ncom,
 		attr.by_id, attr.spent_for, attr.for_id,
 		(SELECT m.display_name FROM member m WHERE m.id = attr.by_id) AS by_name,
@@ -196,7 +219,7 @@ dayt AS (SELECT entry_date AS d, COALESCE(sum(my) FILTER (WHERE kind = 'spend'),
 const pageSQL = `
 SELECT grp, id, entry_date::text, narration, clean, cat, spend, income, moved, acct, ctxs, pid, ncom, swamt,
 	paid, my, others, kind, by_other, for_other, by_id, for_id, by_name, for_name, spent_for, expected AND x_my IS NOT NULL,
-	swacct, loanacct, cardbill, out, l_paid, l_people, unpaired, COALESCE(dayt.spent, 0)
+	swacct, loanacct, cardbill, out, l_paid, l_people, unpaired, from_acct, to_acct, COALESCE(dayt.spent, 0)
 FROM rows LEFT JOIN dayt ON dayt.d = rows.entry_date
 WHERE ($3 = 0 OR in_ctx)
   AND (entry_date, id) < ($4::date, $5::bigint)
@@ -319,7 +342,7 @@ func Timeline(ctx context.Context, tx pgx.Tx, from, to time.Time, words string, 
 }
 
 // entriesHead replaces the window: every entry folded with one of the ids in $9.
-const entriesHead = `WITH sel AS (SELECT ` + groupOf + ` AS grp FROM journal_entry e WHERE e.id = ANY($9::bigint[])),
+const entriesHead = `WITH ` + transferFold + `, sel AS (SELECT ` + groupOf + ` AS grp FROM journal_entry e WHERE e.id = ANY($9::bigint[])),
 e AS (
 	SELECT e.id, e.entry_date, e.narration, e.raw_event_id, ` + groupOf + ` AS grp, ` + swPart + ` AS sw
 	FROM journal_entry e WHERE ` + groupOf + ` IN (SELECT grp FROM sel) AND $1::text IS NOT NULL),`
@@ -390,7 +413,7 @@ func AmountPaise(words string) int64 {
 var amountRe = regexp.MustCompile(`^[0-9]+(\.[0-9]{1,2})?$`)
 
 func entryKeys(ctx context.Context, tx pgx.Tx, ids []int64) (map[int64]string, error) {
-	rows, err := tx.Query(ctx, `SELECT e.id, `+groupOf+` FROM journal_entry e WHERE e.id = ANY($1::bigint[])`, ids)
+	rows, err := tx.Query(ctx, `WITH `+transferFold+` SELECT e.id, `+groupOf+` FROM journal_entry e WHERE e.id = ANY($1::bigint[])`, ids)
 	if err != nil {
 		return nil, err
 	}
@@ -416,11 +439,11 @@ func scanRows(rows pgx.Rows) ([]Row, error) {
 		var spend, income, moved, out_ int64
 		var byOther, forOther, expected, cardbill, unpaired bool
 		var byID, forID, lPaid *int64
-		var spentFor, swacct, loanacct, byName, forName *string
+		var spentFor, swacct, loanacct, byName, forName, fromAcct, toAcct *string
 		var people []byte
 		if err := rows.Scan(&r.grp, &r.EntryID, &r.Date, &r.Narration, &clean, &cat, &spend, &income, &moved, &acct, &r.Contexts,
 			&r.ProposalID, &r.Comments, &r.SplitwisePaise, &r.PaidByMePaise, &r.MySharePaise, &r.OthersSharePaise, &kind,
-			&byOther, &forOther, &byID, &forID, &byName, &forName, &spentFor, &expected, &swacct, &loanacct, &cardbill, &out_, &lPaid, &people, &unpaired, &r.daySpent); err != nil {
+			&byOther, &forOther, &byID, &forID, &byName, &forName, &spentFor, &expected, &swacct, &loanacct, &cardbill, &out_, &lPaid, &people, &unpaired, &fromAcct, &toAcct, &r.daySpent); err != nil {
 			return nil, err
 		}
 		r.Key = "e" + strconv.FormatInt(r.EntryID, 10)
@@ -434,6 +457,10 @@ func scanRows(rows pgx.Rows) ([]Row, error) {
 			r.AmountPaise, r.Category = income, Short(cat)
 		default:
 			r.AmountPaise = moved
+			// Both sides of a transfer between the household's accounts: "HDFC-1492 → HDFC-9253".
+			if fromAcct != nil && toAcct != nil && *fromAcct != *toAcct && loanacct == nil {
+				r.Account = Short(*fromAcct) + " → " + Short(*toAcct)
+			}
 		}
 		r.ShareStatus = "none"
 		switch {
