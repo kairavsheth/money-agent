@@ -65,7 +65,7 @@ func TestCardActions(t *testing.T) {
 		t.Fatalf("home: %d %v", st, out)
 	}
 	card := cardByID(out, fmt.Sprintf("p:%d", pid))
-	txn, _ := card["txn"].(map[string]any)
+	txn := cardTxn(card)
 	if txn == nil || txn["account"] != "HDFC card ··4250" || txn["category"] != "Expenses:Food:Delivery" || txn["guessed"] != true ||
 		txn["question"] != "Who was it for?" || txn["for"] != "me" || txn["merchant"] != "SWIGGY" {
 		t.Fatalf("txn: %v", card)
@@ -246,7 +246,7 @@ func TestCardActions(t *testing.T) {
 	hidden := func() bool {
 		_, out := kairav.json("GET", "/home", nil)
 		for _, c := range out["cards"].([]any) {
-			if tx, ok := c.(map[string]any)["txn"].(map[string]any); ok && tx["proposal_id"] == pending["proposal_id"] {
+			if tx := cardTxn(c.(map[string]any)); tx != nil && tx["proposal_id"] == pending["proposal_id"] {
 				return false
 			}
 		}

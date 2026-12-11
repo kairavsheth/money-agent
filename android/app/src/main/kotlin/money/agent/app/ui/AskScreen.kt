@@ -175,7 +175,7 @@ internal fun Cited(rows: List<TimelineRow>, vm: MainViewModel, openTxn: (Long?, 
             style = MaterialTheme.typography.labelMedium, color = HomeColors.Muted)
         shown.forEach { r ->
             Surface(color = HomeColors.Ground, shape = RoundedCornerShape(14.dp)) {
-                TxnRow(r, onSources = { openTxn(r.entryId, null) }, compact = true) { r.proposalId?.let { vm.openTxn(it) } ?: openTxn(r.entryId, null) }
+                TxnRow(r, onSources = { openTxn(r.entryId, null) }, compact = true) { openTxn(r.entryId, r.proposalId) }
             }
         }
         if (!all && rows.size > CITED_SHOWN) {

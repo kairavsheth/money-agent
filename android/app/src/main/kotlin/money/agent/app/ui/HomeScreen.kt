@@ -157,7 +157,6 @@ fun HomeScreen(vm: MainViewModel, openPage: (Page) -> Unit, openTxn: (entryId: L
     var editingAccount by remember { mutableStateOf<Long?>(null) }
     val undo by vm.undo.collectAsStateWithLifecycle()
     val questions by vm.cardQuestions.collectAsStateWithLifecycle()
-    val txnEdit by vm.txnEdit.collectAsStateWithLifecycle()
 
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(Unit) { lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { vm.refreshHome(); vm.refreshReview() } }
@@ -306,7 +305,9 @@ fun HomeScreen(vm: MainViewModel, openPage: (Page) -> Unit, openTxn: (entryId: L
                                     onReplyFills = { text, fills, onNext -> vm.replyToCard(c, t.proposalId, text, fills, onNext) },
                                 )
                             } else {
-                                HomeCardView(c, ui.running, questions[c.id], onReply = { text -> vm.replyTo(c, text) }) { a -> act(c, a) }
+                                HomeCardView(c, ui.running, questions[c.id], onUpdate = vm::updateNow, onReply = { text ->
+                                    if (c.reply != null) vm.replyTo(c, text) else { askSeed = "About “${c.title}”: $text"; overlay = Overlay.ASK }
+                                }) { a -> act(c, a) }
                             }
                         }
                         if (ui.home != null && cards.isEmpty()) item { CaughtUp() }
@@ -337,38 +338,6 @@ fun HomeScreen(vm: MainViewModel, openPage: (Page) -> Unit, openTxn: (entryId: L
     if (dictating) DictateSheet(vm) { dictating = false; vm.refreshHome() }
     paying?.let { t -> PayDialog(t, onDismiss = { paying = null }) }
     editingAccount?.let { id -> AccountEditor(vm, id.takeIf { it > 0 }) { editingAccount = null } }
-    txnEdit?.let { e -> TxnEditSheet(vm, e, openTxn) }
-}
-
-/** A filed payment opened from History: the same card, to change what it was, who it was for or its note. */
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun TxnEditSheet(vm: MainViewModel, e: MainViewModel.TxnEdit, openTxn: (Long?, Long?) -> Unit) {
-    ModalBottomSheet(onDismissRequest = { vm.closeTxn() }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = HomeColors.Ground) {
-        Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, bottom = 32.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("Change this payment", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-            e.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-            val t = e.txn
-            if (t == null) {
-                if (e.error == null) CircularProgressIndicator(Modifier.padding(16.dp))
-            } else {
-                TxnCardView(
-                    tag = if (t.filed) "Filed" else "New spend",
-                    at = t.at,
-                    txn = t.copy(guessed = false),
-                    busy = e.busy,
-                    question = e.question,
-                    allCategories = vm.allCategories,
-                    onFile = { ans, done -> vm.refileTxn(ans, done.replace("Filed as", "Now")) },
-                    onReply = { vm.replyToTxn(it) },
-                    onReject = null,
-                    onOpenTxn = { openTxn(null, t.proposalId) },
-                    onReplyFills = { text, fills, onNext -> vm.replyToTxn(text, fills, onNext) },
-                )
-                TextButton(onClick = { openTxn(null, t.proposalId) }) { Text("Comments and where it came from") }
-            }
-        }
-    }
 }
 
 @Composable
@@ -428,7 +397,7 @@ private fun GlanceRow(list: List<Glance>, onOpen: (Glance) -> Unit) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun HomeCardView(c: HomeCard, running: String?, question: String?, onReply: (String) -> Unit, onAction: (CardAction) -> Unit) {
+private fun HomeCardView(c: HomeCard, running: String?, question: String?, onUpdate: () -> Unit, onReply: (String) -> Unit, onAction: (CardAction) -> Unit) {
     Card(shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = Color.White), modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -441,8 +410,8 @@ private fun HomeCardView(c: HomeCard, running: String?, question: String?, onRep
                 Text(t.question, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
             } else {
                 Text(c.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                c.body?.takeIf { it.isNotBlank() }?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = HomeColors.Muted) }
             }
+            BlockList(c.blocks, onUpdate = onUpdate)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 c.actions.forEach { a ->
                     val busy = running == "${c.id}/${a.label}"
@@ -459,7 +428,8 @@ private fun HomeCardView(c: HomeCard, running: String?, question: String?, onRep
                 }
             }
             question?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = HomeColors.Accent) }
-            c.reply?.let { r -> ReplyBox(hint = r.placeholder ?: "Or answer in your own words", enabled = running == null, onSend = onReply) }
+            // Every card takes words: to its own reply target, else to Ask about this card.
+            ReplyBox(hint = c.reply?.placeholder ?: "Ask about this", enabled = running == null, onSend = onReply)
         }
     }
 }

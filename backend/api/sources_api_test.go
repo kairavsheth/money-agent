@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -91,12 +92,19 @@ func TestSourcesAndLocation(t *testing.T) {
 	}
 	st, out = kairav.json("GET", "/home", nil)
 	if card := cardByID(out, fmt.Sprintf("p:%d", pid)); card == nil ||
-		fmt.Sprint(kinds(card["txn"].(map[string]any)["sources"])) != "[sms notification location]" {
+		fmt.Sprint(kinds(cardTxn(card)["sources"])) != "[sms notification location]" {
 		t.Fatalf("card badge: %v", card)
 	}
 	// Someone else's pending proposal is not theirs to open.
 	if st, _ := dad.json("GET", fmt.Sprintf("/proposals/%d/sources", pid), nil); st != 404 {
 		t.Fatalf("dad sees kairav's proposal: %d", st)
+	}
+
+	if st, out := kairav.json("GET", fmt.Sprintf("/proposals/%d/page", pid), nil); st != 200 || pageTypes(out) != "payment,people,comments,facts,sources" {
+		t.Fatalf("pending page: %d %v", st, out)
+	}
+	if st, _ := dad.json("GET", fmt.Sprintf("/proposals/%d/page", pid), nil); st != 404 {
+		t.Fatalf("dad opens kairav's page: %d", st)
 	}
 
 	if st, out := kairav.json("POST", "/answers", map[string]any{"proposal_id": pid, "action": "change", "category": "Expenses:Food:Delivery"}); st != 200 {
@@ -111,6 +119,10 @@ func TestSourcesAndLocation(t *testing.T) {
 		t.Fatalf("row badge: %v %v", row["sources"], row["place"])
 	}
 	entry := int64(row["entry_id"].(float64))
+	if st, out := kairav.json("GET", fmt.Sprintf("/txn/%d/page", entry), nil); st != 200 || pageTypes(out) != "payment,plan,people,comments,facts,sources" ||
+		int64(out["proposal_id"].(float64)) != pid {
+		t.Fatalf("filed page: %d %v", st, out)
+	}
 	// An obligation this payment closed shows as a link.
 	if _, err := d.Sys.Exec(ctx, `WITH o AS (INSERT INTO obligation (household_id, kind, counterparty, status, opened_by, closed_at)
 			VALUES ($1, 'subscription', 'Swiggy One', 'closed', 'system', now()) RETURNING id)
@@ -178,4 +190,13 @@ func TestSourcesAndLocation(t *testing.T) {
 	if n, err := places.Purge(ctx, d.Sys, hh, time.Now().AddDate(0, 0, places.KeepDays+1)); err != nil || n != 2 {
 		t.Fatalf("purge: %d %v", n, err)
 	}
+}
+
+func pageTypes(out map[string]any) string {
+	var ts []string
+	bs, _ := out["blocks"].([]any)
+	for _, b := range bs {
+		ts = append(ts, fmt.Sprint(b.(map[string]any)["type"]))
+	}
+	return strings.Join(ts, ",")
 }

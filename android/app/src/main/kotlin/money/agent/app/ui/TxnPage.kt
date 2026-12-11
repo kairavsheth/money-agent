@@ -1,5 +1,15 @@
 package money.agent.app.ui
 
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.graphics.Color
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.Surface
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Card
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -16,8 +26,6 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -31,13 +39,10 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -64,6 +69,7 @@ import kotlinx.coroutines.withContext
 import money.agent.app.sync.SyncEngine
 import money.agent.core.Money
 import money.agent.core.api.SourceKind
+import money.agent.core.api.Block
 import money.agent.core.api.TxnSource
 import money.agent.core.api.AskMember
 import money.agent.core.api.TxnComment
@@ -95,6 +101,8 @@ class TxnSourcesViewModel @Inject constructor(
             val asks: List<AskMember> = emptyList(),
             /** The Splitwise side of a posted payment: matched, waiting, or nothing to do. */
             val split: SplitState? = null,
+            /** The page's blocks in the order the server picked. */
+            val blocks: List<Block> = emptyList(),
             val busy: Boolean = false,
             val message: String? = null,
         ) : State
@@ -121,7 +129,12 @@ class TxnSourcesViewModel @Inject constructor(
                     }.getOrDefault(emptyList())
                     val asks = (t.proposalId ?: proposalId)?.let { p -> runCatching { api.asks(p).members }.getOrNull() }.orEmpty()
                     val split = entry?.let { runCatching { api.splitState(it) }.getOrNull() }?.takeIf { it.status != "none" }
-                    State.Loaded(t, view, comments, asks, split)
+                    val blocks = runCatching { api.txnPage(entryId, if (entryId == null) proposalId else null).blocks }.getOrElse {
+                        // The page couldn't be read: every part, in the usual order.
+                        listOf(Block.PAYMENT, Block.CATEGORY, Block.PLAN, Block.SPLITWISE, Block.PEOPLE, Block.COMMENTS, Block.FACTS, Block.SOURCES)
+                            .map { Block(it, entryId = entry, proposalId = t.proposalId ?: proposalId) }
+                    }
+                    State.Loaded(t, view, comments, asks, split, blocks)
                 }
             } catch (e: Exception) {
                 State.Failed(e.message ?: "Couldn't load where this came from")
@@ -182,74 +195,130 @@ class TxnSourcesViewModel @Inject constructor(
 }
 
 /**
- * Where a transaction came from: what is known about it (each fact with the small icon of what gave
- * it), then every source behind it, newest detail last. Opened from the source icons on a History row
- * or a card; pass the entry id when posted, else the proposal id.
+ * A transaction as one page: one big card of blocks in the order the server picked. Display blocks
+ * go through the shared renderer; each editor block (payment, category, plan, Splitwise, ask,
+ * comments, facts, sources) is a native part. Opened from a History row, a card or Ask; pass the
+ * entry id when posted, else the proposal id.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun TxnSourcesSheet(entryId: Long?, proposalId: Long?, onDismiss: () -> Unit, vm: TxnSourcesViewModel = hiltViewModel()) {
+fun TxnPageScreen(entryId: Long?, proposalId: Long?, main: MainViewModel, onClose: () -> Unit, vm: TxnSourcesViewModel = hiltViewModel()) {
     var shown by remember(entryId, proposalId) { mutableStateOf(entryId to proposalId) }
+    val saves by main.txnSaves.collectAsStateWithLifecycle()
     LaunchedEffect(shown) { vm.load(shown.first, shown.second) }
+    LaunchedEffect(saves) { if (saves > 0) vm.load(shown.first, shown.second, force = true) }
+    androidx.activity.compose.BackHandler { main.closeTxn(); onClose() }
     val state by vm.state.collectAsStateWithLifecycle()
-    val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = false)
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheet) {
-        when (val s = state) {
-            TxnSourcesViewModel.State.Loading -> Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+    Surface(color = HomeColors.Ground, modifier = Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize().imePadding()) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = { main.closeTxn(); onClose() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
+                Text("Transaction", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
             }
-            is TxnSourcesViewModel.State.Failed -> Text(s.message, Modifier.padding(24.dp), style = MaterialTheme.typography.bodyMedium)
-            is TxnSourcesViewModel.State.Loaded -> SourcesContent(s, vm) { other -> shown = other to null }
+            when (val s = state) {
+                TxnSourcesViewModel.State.Loading -> Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+                }
+                is TxnSourcesViewModel.State.Failed -> Text(s.message, Modifier.padding(24.dp), style = MaterialTheme.typography.bodyMedium)
+                is TxnSourcesViewModel.State.Loaded -> PageContent(s, vm, main) { other -> main.closeTxn(); shown = other to null }
+            }
         }
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun SourcesContent(st: TxnSourcesViewModel.State.Loaded, vm: TxnSourcesViewModel, onOpenEntry: (Long) -> Unit) {
+private fun PageContent(st: TxnSourcesViewModel.State.Loaded, vm: TxnSourcesViewModel, main: MainViewModel, onOpenEntry: (Long) -> Unit) {
     val t = st.txn
-    var ledger by rememberSaveable { mutableStateOf(false) }
-    LazyColumn(
-        Modifier.fillMaxWidth().navigationBarsPadding(),
-        contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 20.dp, end = 20.dp, bottom = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        item {
-            Text(Money.display(t.amountPaise), style = MaterialTheme.typography.headlineSmall)
-            Text(t.title.ifBlank { "Transaction" }, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            Text(
-                listOfNotNull(dayLabelOf(t.date), statusLabel(t.status), t.place?.label).joinToString(" · "),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            st.message?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 6.dp)) }
-            Spacer(Modifier.height(12.dp))
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).navigationBarsPadding().padding(start = 16.dp, end = 16.dp, bottom = 24.dp)) {
+        Card(shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = Color.White), modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column {
+                    Text(Money.display(t.amountPaise), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                    Text(t.title.ifBlank { "Transaction" }, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        listOfNotNull(dayLabelOf(t.date), statusLabel(t.status), t.place?.label).joinToString(" · "),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = HomeColors.Muted,
+                    )
+                    st.message?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = HomeColors.Accent, modifier = Modifier.padding(top = 6.dp)) }
+                }
+                BlockList(st.blocks, onUpdate = main::updateNow, onOpenEntry = onOpenEntry) { b -> Editor(b, st, vm, main, onOpenEntry) }
+            }
         }
-        st.view?.let { v -> item { EditPart(v, st.busy, vm) } }
-        st.split?.let { sp -> item { SplitwisePart(sp, st.busy, vm) } }
-        if (st.asks.isNotEmpty()) item { AskPart(st.asks, st.busy, vm) }
-        item { CommentsPart(st.comments, st.busy, vm) }
-        if (t.facts.isNotEmpty()) {
-            items(t.facts) { f ->
-                Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(f.label, Modifier.width(84.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text(f.value, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    if (f.from.isNotBlank()) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            SourceIcon(f.from, 12.dp, MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f))
-                            Text(SourceKind.label(f.from), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
+    }
+}
+
+/** The native part an editor block names. Parts with nothing to show draw nothing. */
+@Composable
+private fun Editor(b: Block, st: TxnSourcesViewModel.State.Loaded, vm: TxnSourcesViewModel, main: MainViewModel, onOpenEntry: (Long) -> Unit) {
+    when (b.type) {
+        Block.PAYMENT -> (b.proposalId ?: st.txn.proposalId)?.let { PaymentPart(it, main) }
+        Block.CATEGORY -> st.view?.let { CategoryPart(it, st.busy, vm) }
+        Block.PLAN -> st.view?.let { PlanPart(it, st.busy, vm) }
+        Block.SPLITWISE -> st.split?.let { SplitwisePart(it, st.busy, vm) }
+        Block.PEOPLE -> if (st.asks.isNotEmpty()) AskPart(st.asks, st.busy, vm)
+        Block.COMMENTS -> CommentsPart(st.comments, st.busy, vm)
+        Block.FACTS -> FactsPart(st.txn)
+        Block.SOURCES -> SourcesPart(st.txn, onOpenEntry)
+        else -> {}
+    }
+}
+
+/** The payment as its card asks it: the same chips and steps as Home, filed or not. */
+@Composable
+private fun PaymentPart(proposalId: Long, main: MainViewModel) {
+    LaunchedEffect(proposalId) { main.openTxn(proposalId) }
+    val edit by main.txnEdit.collectAsStateWithLifecycle()
+    val e = edit?.takeIf { it.proposalId == proposalId } ?: return
+    e.error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+    val t = e.txn ?: run {
+        if (e.error == null) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+        return
+    }
+    TxnCardView(
+        tag = if (t.filed) "Filed" else "Waiting for you",
+        at = t.at,
+        txn = if (t.filed) t.copy(guessed = false) else t,
+        busy = e.busy,
+        question = e.question,
+        allCategories = main.allCategories,
+        onFile = { ans, done -> main.refileTxn(ans, done.replace("Filed as", if (t.filed) "Now" else "Filed as")) },
+        onReply = { main.replyToTxn(it) },
+        onReject = null,
+        onOpenTxn = null,
+        onReplyFills = { text, fills, onNext -> main.replyToTxn(text, fills, onNext) },
+    )
+}
+
+@Composable
+private fun FactsPart(t: TxnSources) {
+    if (t.facts.isEmpty()) return
+    Column {
+        for (f in t.facts) {
+            Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(f.label, Modifier.width(84.dp), style = MaterialTheme.typography.bodySmall, color = HomeColors.Muted)
+                Text(f.value, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (f.from.isNotBlank()) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        SourceIcon(f.from, 12.dp, HomeColors.Muted.copy(alpha = 0.7f))
+                        Text(SourceKind.label(f.from), style = MaterialTheme.typography.labelSmall, color = HomeColors.Muted)
                     }
                 }
             }
-            item { HorizontalDivider(Modifier.padding(vertical = 10.dp)) }
         }
-        item { Text("Where this came from", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(bottom = 4.dp)) }
-        if (t.sources.isEmpty()) item { Text("Nothing recorded yet.", style = MaterialTheme.typography.bodySmall) }
-        items(t.sources) { SourceRow(it) }
+    }
+}
+
+@Composable
+private fun SourcesPart(t: TxnSources, onOpenEntry: (Long) -> Unit) {
+    var ledger by rememberSaveable { mutableStateOf(false) }
+    Column {
+        HorizontalDivider(Modifier.padding(bottom = 10.dp), color = HomeColors.Line)
+        Text("Where this came from", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(bottom = 4.dp))
+        if (t.sources.isEmpty()) Text("Nothing recorded yet.", style = MaterialTheme.typography.bodySmall)
+        t.sources.forEach { SourceRow(it) }
         if (t.links.isNotEmpty()) {
-            item { Text("Matched with", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 10.dp, bottom = 4.dp)) }
-            items(t.links) { l ->
+            Text("Matched with", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 10.dp, bottom = 4.dp))
+            t.links.forEach { l ->
                 Row(
                     Modifier.fillMaxWidth().clickable(enabled = l.entryId != null) { l.entryId?.let(onOpenEntry) }.padding(vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -259,23 +328,21 @@ private fun SourcesContent(st: TxnSourcesViewModel.State.Loaded, vm: TxnSourcesV
                         Text(
                             listOfNotNull(l.detail.ifBlank { null }, if (l.by == "you") "by you" else "by the agent").joinToString(" · "),
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = HomeColors.Muted,
                         )
                     }
-                    if (l.entryId != null) Text("Open", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                    if (l.entryId != null) Text("Open", style = MaterialTheme.typography.labelMedium, color = HomeColors.Accent)
                 }
             }
         }
         if (t.entries.isNotEmpty()) {
-            item {
-                TextButton(onClick = { ledger = !ledger }, contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)) {
-                    Text(if (ledger) "Hide ledger lines" else "Ledger lines (${t.entries.sumOf { it.postings.size }})", style = MaterialTheme.typography.labelMedium)
-                }
+            TextButton(onClick = { ledger = !ledger }, contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)) {
+                Text(if (ledger) "Hide ledger lines" else "Ledger lines (${t.entries.sumOf { it.postings.size }})", style = MaterialTheme.typography.labelMedium)
             }
             if (ledger) {
-                items(t.entries) { e ->
+                t.entries.forEach { e ->
                     Column(Modifier.padding(bottom = 6.dp)) {
-                        Text("${e.date} · ${e.narration}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("${e.date} · ${e.narration}", style = MaterialTheme.typography.labelSmall, color = HomeColors.Muted)
                         for (p in e.postings) Row(Modifier.fillMaxWidth()) {
                             Text(p.account, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(Money.display(p.amountPaise), style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
@@ -335,48 +402,49 @@ private fun timeLabel(at: String): String? = runCatching {
     OffsetDateTime.parse(at).atZoneSameInstant(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("d MMM, h:mm a", Locale.ENGLISH))
 }.getOrNull()
 
-/**
- * What can be changed here: a Splitwise share someone else paid gets a category (it then counts in
- * that category's spending), and any posted transaction can be put in a running budget.
- */
+/** A Splitwise share someone else paid gets a category here (it then counts in that category's spending). */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun EditPart(v: TxnView, busy: Boolean, vm: TxnSourcesViewModel) {
-    if (!v.splitwise && v.budgets.isEmpty()) return
-    Column(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        if (v.splitwise) {
-            Text("What was it?", style = MaterialTheme.typography.titleSmall)
-            Text(
-                listOfNotNull("Your Splitwise share", v.categoryLabel?.let { "now $it" }).joinToString(" · "),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            if (v.canCategorise) {
-                // The likely few first (the server ranks them); the rest and a search behind Other….
-                var more by remember(v.entryId) { mutableStateOf(false) }
-                val shown = if (more) v.categoryOptions else v.categoryOptions.take(3)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    shown.forEach { o ->
-                        FilterChip(selected = o.key == v.category, enabled = !busy, onClick = { if (o.key != v.category) vm.setCategory(o.key, o.label) }, label = { Text(o.label) })
-                    }
-                    if (!more) TextButton(onClick = { more = true }, enabled = !busy) { Text("Other…") }
-                }
-                if (more) CategoryFinder(vm.allCategories, spend = true) { name -> vm.setCategory(name, shortCategory(name)) }
-            } else {
-                v.splitwiseNote?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-            }
-        }
-        if (v.budgets.isNotEmpty()) {
-            Text("Count it in a budget", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 4.dp))
+private fun CategoryPart(v: TxnView, busy: Boolean, vm: TxnSourcesViewModel) {
+    if (!v.splitwise) return
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text("What was it?", style = MaterialTheme.typography.titleSmall)
+        Text(
+            listOfNotNull("Your Splitwise share", v.categoryLabel?.let { "now $it" }).joinToString(" · "),
+            style = MaterialTheme.typography.bodySmall,
+            color = HomeColors.Muted,
+        )
+        if (v.canCategorise) {
+            // The likely few first (the server ranks them); the rest and a search behind Other….
+            var more by remember(v.entryId) { mutableStateOf(false) }
+            val shown = if (more) v.categoryOptions else v.categoryOptions.take(3)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                v.budgets.forEach { b ->
-                    val id = b.key.toLongOrNull() ?: return@forEach
-                    val inIt = id in v.contextIds
-                    FilterChip(selected = inIt, enabled = !busy, onClick = { vm.setBudget(id, !inIt, b.label) }, label = { Text(b.label) })
+                shown.forEach { o ->
+                    FilterChip(selected = o.key == v.category, enabled = !busy, onClick = { if (o.key != v.category) vm.setCategory(o.key, o.label) }, label = { Text(o.label) })
                 }
+                if (!more) TextButton(onClick = { more = true }, enabled = !busy) { Text("Other…") }
+            }
+            if (more) CategoryFinder(vm.allCategories, spend = true) { name -> vm.setCategory(name, shortCategory(name)) }
+        } else {
+            v.splitwiseNote?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = HomeColors.Muted) }
+        }
+    }
+}
+
+/** Any posted transaction can be put in a running budget. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PlanPart(v: TxnView, busy: Boolean, vm: TxnSourcesViewModel) {
+    if (v.budgets.isEmpty()) return
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text("Count it in a budget", style = MaterialTheme.typography.titleSmall)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            v.budgets.forEach { b ->
+                val id = b.key.toLongOrNull() ?: return@forEach
+                val inIt = id in v.contextIds
+                FilterChip(selected = inIt, enabled = !busy, onClick = { vm.setBudget(id, !inIt, b.label) }, label = { Text(b.label) })
             }
         }
-        HorizontalDivider(Modifier.padding(top = 8.dp))
     }
 }
 

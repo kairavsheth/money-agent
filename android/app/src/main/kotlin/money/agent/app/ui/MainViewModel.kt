@@ -146,6 +146,16 @@ class MainViewModel @Inject constructor(
         viewModelScope.launch { updater.downloadAndInstall(url, release) }
     }
 
+    /** "This needs a newer app" → Update: checks for a release and installs it when it can (else the update bar asks). */
+    fun updateNow() {
+        val url = settings.registration.value?.serverUrl ?: return
+        viewModelScope.launch {
+            updater.check(url)
+            val s = updater.state.value
+            if (s is money.agent.app.update.Updater.State.Available && updater.canInstall()) updater.downloadAndInstall(url, s.release)
+        }
+    }
+
     fun syncNow() = work {
         when (engine.sync()) {
             SyncEngine.Outcome.DONE -> { engine.refreshTemplates(); refreshProposalsInner(); "Up to date" }
@@ -1104,6 +1114,18 @@ class MainViewModel @Inject constructor(
 
     fun closeTxn() { txnEdit.value = null }
 
+    /** Bumped each time a payment is saved from its page, so the page reloads its blocks. */
+    val txnSaves = MutableStateFlow(0)
+
+    /** A payment was saved from its page: reload it there, and refresh Home and History behind it. */
+    private fun txnSaved() {
+        txnEdit.value?.let { openTxn(it.proposalId) }
+        txnSaves.value += 1
+        refreshHome()
+        val h = _history.value
+        if (h.rows.isNotEmpty() || h.loading) search(h.query, h.contextId, h.kind)
+    }
+
     /** Saves a change to a filed payment straight away (there's no card to hide). */
     fun refileTxn(a: Answer, done: String) {
         val cur = txnEdit.value ?: return
@@ -1111,10 +1133,8 @@ class MainViewModel @Inject constructor(
         viewModelScope.launch {
             val msg = withContext(Dispatchers.IO) { sendAnswer(a) }
             if (msg == null) {
-                txnEdit.value = null
                 toast.value = done
-                val h = _history.value
-                search(h.query, h.contextId)
+                txnSaved()
             } else {
                 txnEdit.value = cur.copy(busy = false, error = msg)
             }
@@ -1132,10 +1152,8 @@ class MainViewModel @Inject constructor(
             res.fold(
                 onSuccess = { r ->
                     if (r.filed) {
-                        txnEdit.value = null
                         toast.value = r.done ?: "Saved"
-                        val h = _history.value
-                        search(h.query, h.contextId)
+                        txnSaved()
                     } else if (onNext != null && (r.next != null || r.fills != null)) {
                         txnEdit.value = cur.copy(busy = false)
                         onNext(r)

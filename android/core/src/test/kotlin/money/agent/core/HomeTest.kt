@@ -26,7 +26,8 @@ class HomeTest {
     @Test fun decodesTheServersHome() {
         val json = """{"glance":[{"key":"month","label":"December spent","value_paise":4821000,"note":"12 payments"},
             {"key":"context","label":"Goa trip","value_paise":1840000,"budget_paise":2500000,"context_id":4,"note":"74% spent"}],
-          "cards":[{"id":"p:2","kind":"new_spend","tag":"New spend","title":"₹1,240 at Swiggy","body":"Looks like Food","at":"2026-12-04T12:00:00Z",
+          "cards":[{"id":"p:2","kind":"new_spend","tag":"New spend","title":"₹1,240 at Swiggy","blocks":[{"type":"text","text":"Looks like Food"},
+              {"type":"countdown","label":"Due","date":"2026-12-12"},{"type":"amounts","items":[{"label":"Total due","paise":4500000}]},{"type":"hologram"}],"at":"2026-12-04T12:00:00Z",
             "actions":[{"label":"Looks right","primary":true,"type":"call","method":"POST","path":"/answers","body":{"proposal_id":2,"action":"confirm"},"done":"Filed","clears":true},
                        {"label":"Change","type":"change","proposal_id":2},
                        {"label":"Pay ₹2,150","type":"pay","vpa":"dad@okbank","payee":"Dad","amount_paise":215000,"note":"Settle up"}]}]}"""
@@ -37,6 +38,22 @@ class HomeTest {
         assertEquals("confirm", (a[0].body as kotlinx.serialization.json.JsonObject)["action"].toString().trim('"'))
         assertEquals(2L, a[1].proposalId)
         assertEquals(215000L, a[2].amountPaise)
+        val c = h.cards[0]
+        assertEquals("Looks like Food", c.body)
+        assertEquals(null, c.txn)
+        assertEquals(4500000L, c.blocks[2].items[0].paise)
+        assertEquals(listOf(true, true, true, false), c.blocks.map { it.known })
+        assertEquals("in 3 days", money.agent.core.api.Block.countdown(c.blocks[1].date!!, java.time.LocalDate.parse("2026-12-09")))
+        assertEquals("yesterday", money.agent.core.api.Block.countdown("2026-12-08", java.time.LocalDate.parse("2026-12-09")))
+    }
+
+    @Test fun txnPageByEntryOrProposal() {
+        val t = Fixed("""{"entry_id":9,"proposal_id":3,"blocks":[{"type":"share_bar","total_paise":100000,"label":"Rohan paid","items":[{"label":"You","paise":25000},{"label":"Rohan","paise":75000}]},{"type":"payment","entry_id":9,"proposal_id":3}]}""")
+        val p = client(t).txnPage(9, null)
+        assertEquals("https://x.example/txn/9/page", t.url)
+        assertEquals(75000L, p.blocks[0].items[1].paise)
+        client(t).txnPage(null, 3)
+        assertEquals("https://x.example/proposals/3/page", t.url)
     }
 
     @Test fun timelineEncodesTheQuery() {

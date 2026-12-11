@@ -71,15 +71,18 @@ type Action struct {
 }
 
 type Card struct {
-	ID      string    `json:"id"` // stable across refreshes: "p:12", "i:40", "i:40:7"
-	Kind    string    `json:"kind"`
-	Tag     string    `json:"tag"`
-	Title   string    `json:"title"`
-	Body    string    `json:"body,omitempty"`
+	ID    string `json:"id"` // stable across refreshes: "p:12", "i:40", "i:40:7"
+	Kind  string `json:"kind"`
+	Tag   string `json:"tag"`
+	Title string `json:"title"`
+	// Body and Txn go out as blocks (blocks.go): text, and the payment editor.
+	Body    string    `json:"-"`
 	At      time.Time `json:"at"`
 	Actions []Action  `json:"actions"`
 	// Txn is set on a transaction card: what the phone shows and lets the member edit in place.
-	Txn *Txn `json:"txn,omitempty"`
+	Txn *Txn `json:"-"`
+	// Blocks: figures, dates and lists the card's kind adds after its body.
+	Blocks []Block `json:"-"`
 	// Reply: the card also takes an answer in the member's own words (typed or spoken). The phone
 	// sends {"text": "..."} to Method Path and shows the response's done, answer or question.
 	Reply *Reply `json:"reply,omitempty"`
@@ -169,7 +172,12 @@ func CardsFor(props []capture.Proposal, items []InboxItem, env Env) []Card {
 		}
 	}
 	for _, it := range items {
-		out = append(out, inboxCards(it, env)...)
+		var p map[string]any
+		_ = json.Unmarshal(it.Payload, &p)
+		for _, c := range inboxCards(it, env) {
+			addBlocks(&c, it.Kind, p)
+			out = append(out, c)
+		}
 	}
 	sort.SliceStable(out, func(i, j int) bool {
 		if out[i].rank != out[j].rank {

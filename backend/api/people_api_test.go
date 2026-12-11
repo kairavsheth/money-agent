@@ -72,7 +72,7 @@ func TestPeopleLedgerLoansAndGifts(t *testing.T) {
 		if card == nil {
 			t.Fatalf("no card for %d: %v", pid, out["cards"])
 		}
-		return card["txn"].(map[string]any)["ask"].(map[string]any)
+		return cardTxn(card)["ask"].(map[string]any)
 	}
 	ledger := func(p *phone) []any {
 		t.Helper()

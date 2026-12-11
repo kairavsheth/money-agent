@@ -138,7 +138,7 @@ fun HistoryScreen(
             h.rows.groupBy { it.date }.forEach { (date, rows) ->
                 stickyHeader(key = "d$date") { DayHeader(date, h.days[date]) }
                 items(rows, key = { it.key }) { r ->
-                    TxnRow(r, onSources = { openTxn(r.entryId, null) }) { r.proposalId?.let { vm.openTxn(it) } ?: openTxn(r.entryId, null) }
+                    TxnRow(r, onSources = { openTxn(r.entryId, null) }) { openTxn(r.entryId, r.proposalId) }
                 }
             }
             if (h.loading && h.rows.isNotEmpty()) {

@@ -130,7 +130,7 @@ func TestSharedPayments(t *testing.T) {
 	// Dad's phone: a card, the question as a comment, the sources.
 	_, out = dad.json("GET", "/home", nil)
 	c = cardFor(out, fmt.Sprintf("p:%d", pid))
-	if c == nil || c["kind"] != "shared_payment" || c["tag"] != "Kairav asks" || !strings.Contains(c["body"].(string), "Is this your new phone?") {
+	if c == nil || c["kind"] != "shared_payment" || c["tag"] != "Kairav asks" || !strings.Contains(cardText(c), "Is this your new phone?") {
 		t.Fatalf("dad's card: %v", c)
 	}
 	if st, out := dad.json("GET", fmt.Sprintf("/proposals/%d/comments", pid), nil); st != 200 || len(out["comments"].([]any)) != 1 {
