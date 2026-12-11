@@ -201,14 +201,22 @@ func TestSyncKeepsOnlyMoneyMail(t *testing.T) {
 		t.Fatalf("never rule: %+v", res)
 	}
 
-	// The model failing leaves the batch queued for the next tick.
+	// The model failing still reads the mail the rules decide; only the undecided mail waits,
+	// queued for the next tick, and the model is called once per run, not once per batch.
 	w.llm.err = errors.New("down")
 	g.Add("m7", mail("hello@unknown.example", "kairav@gmail.example", "Quick note", "m7", "x"))
-	if _, err := w.sync.Sync(ctx, mb.ID, far()); err == nil {
-		t.Fatal("model failure hidden")
+	g.Add("m7b", mail("alerts@hdfcbank.net", "kairav@gmail.example", "Rs 20 debited from a/c XX2210", "m7b", "Rs 20 debited."))
+	calls := len(w.llm.seen)
+	res, err = w.sync.Sync(ctx, mb.ID, far())
+	w.must(err)
+	if res.Deferred != 1 || res.Kept != 1 || res.Queued != 1 || res.More || len(w.llm.seen) != calls+1 {
+		t.Fatalf("model down: %+v", res)
 	}
 	if n := w.count(`SELECT cardinality(queue) FROM gmail_connection WHERE id = $1`, mb.ID); n != 1 {
 		t.Fatalf("queue after failure: %d", n)
+	}
+	if w.count(`SELECT count(*) FROM email_message WHERE gmail_id = 'm7b'`) != 1 {
+		t.Fatal("bank alert not read while the model was down")
 	}
 	w.llm.err = nil
 	res, err = w.sync.Sync(ctx, mb.ID, far())
@@ -336,13 +344,15 @@ func TestSyncErrorIsShown(t *testing.T) {
 	mb := w.signIn(w.me, gmail.LinkRequest{Label: "Personal"})
 	g.Add("m1", mail("Streaming <billing@stream.example>", "kairav@gmail.example", "Thanks for staying with us", "m1", "Renews for Rs 199."))
 	w.llm.err = errors.New("router: unknown task \"email_triage\"")
-	if _, err := w.sync.Sync(ctx, mb.ID, far()); err == nil {
-		t.Fatal("expected an error")
+	res, err := w.sync.Sync(ctx, mb.ID, far())
+	w.must(err) // the mailbox is still read; the undecided mail waits for the model
+	if res.Deferred != 1 {
+		t.Fatalf("deferred: %+v", res)
 	}
 	got, err := w.link.Get(ctx, w.hh, mb.ID)
 	w.must(err)
-	if got.Status != "active" || !strings.Contains(got.Reason, "email_triage") || got.LastSyncedAt != nil {
-		t.Fatalf("after a failed read: %+v", got)
+	if got.Status != "active" || !strings.Contains(got.Reason, "email_triage") {
+		t.Fatalf("after a failed triage: %+v", got)
 	}
 	w.llm.err = nil
 	_, err = w.sync.Sync(ctx, mb.ID, far())

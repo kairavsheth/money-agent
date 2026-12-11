@@ -148,7 +148,7 @@ tokens and cost.
 | Variable | Enables |
 | --- | --- |
 | `ANTHROPIC_API_KEY` | Claude Haiku 5.5 and Sonnet 5.5 |
-| `WORKERS_AI_ACCOUNT_ID`, `WORKERS_AI_TOKEN` | Workers AI: Qwen3-30B-A3B, Qwen3 embeddings, Whisper large-v3-turbo, gpt-oss-120b |
+| `WORKERS_AI_ACCOUNT_ID`, `WORKERS_AI_TOKEN` | Workers AI: Gemma 4 26B-A4B, Qwen3 embeddings, Whisper large-v3-turbo, gpt-oss-120b |
 | `BEDROCK_ACCESS_KEY_ID` + `BEDROCK_SECRET_ACCESS_KEY`, or `BEDROCK_API_KEY`; `BEDROCK_REGION` | Amazon Bedrock (Converse API): the second route of Claude Haiku 5.5 and Sonnet 5.5 (see deploy.md) |
 
 A provider without credentials is skipped like an unavailable model.

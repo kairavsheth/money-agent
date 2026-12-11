@@ -22,6 +22,8 @@ providers:
     monthly_cap_usd: "5"
 
 models:
+  # Cloudflare retired @cf/qwen/qwen3-30b-a3b-fp8 on 2026-11-20 (calls answer 410, code 5028).
+  # Kept, disabled, so its past calls and eval rows still name a known model.
   - id: qwen3-30b-a3b
     provider: workers_ai
     endpoint: "@cf/qwen/qwen3-30b-a3b-fp8"
@@ -31,8 +33,21 @@ models:
     capabilities: [json_schema, tools, reasoning]
     privacy: {region: cloudflare-global, retention: none}
     quota: {free_daily: "10000 neurons", requests_per_minute: 300}
-    status: active
+    status: disabled
     latency_ms: 1500
+
+  # Cloudflare's suggested small replacement for the retired Qwen3 30B.
+  - id: gemma-4-26b-a4b
+    provider: workers_ai
+    endpoint: "@cf/google/gemma-4-26b-a4b-it"
+    price_in: "0.10"
+    price_out: "0.30"
+    context_tokens: 256000
+    capabilities: [json_schema, tools, reasoning]
+    privacy: {region: cloudflare-global, retention: none}
+    quota: {free_daily: "10000 neurons", requests_per_minute: 300}
+    status: active
+    latency_ms: 2000
 
   - id: qwen3-embedding-0.6b
     provider: workers_ai
