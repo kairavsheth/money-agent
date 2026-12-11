@@ -53,12 +53,14 @@ func (s *Syncer) log() *slog.Logger {
 
 // SyncResult is what one run did.
 type SyncResult struct {
-	Found   int    `json:"found"`   // new ids queued
-	Checked int    `json:"checked"` // triaged
-	Kept    int    `json:"kept"`    // stored as email
-	Skipped int    `json:"skipped"` // not money mail; nothing kept
-	Queued  int    `json:"queued"`  // left for the next run
-	Status  string `json:"status,omitempty"`
+	Found   int `json:"found"`   // new ids queued
+	Checked int `json:"checked"` // triaged
+	Kept    int `json:"kept"`    // stored as email
+	Skipped int `json:"skipped"` // not money mail; nothing kept
+	Queued  int `json:"queued"`  // left for the next run
+	// Deferred: undecided by the rules and the triage model failed; queued for a later run.
+	Deferred int    `json:"deferred,omitempty"`
+	Status   string `json:"status,omitempty"`
 	// More: mail is still queued or a look back still has pages, so the job should run again soon.
 	More bool           `json:"more,omitempty"`
 	Why  map[string]int `json:"why,omitempty"` // triage reasons, counted
@@ -154,9 +156,15 @@ func (s *Syncer) Sync(ctx context.Context, id int64, deadline time.Time) (res Sy
 		return res, err
 	}
 	var runErr error
-	for len(c.queue) > 0 && s.now().Before(deadline) && time.Now().Before(deadline) {
-		n := min(batch, len(c.queue))
-		if err := s.process(ctx, mb, c, rules, aliases, c.queue[:n], &res); err != nil {
+	// When the triage model fails, the mail the rules decided is still read; only the undecided
+	// messages wait, at the back of the queue, for the model on a later run. pending counts the ids
+	// this run started with, so the deferred ones are not cycled through again in the same run.
+	var model modelState
+	pending := len(c.queue)
+	for pending > 0 && s.now().Before(deadline) && time.Now().Before(deadline) {
+		n := min(batch, pending)
+		deferred, err := s.process(ctx, mb, c, rules, aliases, c.queue[:n], &res, &model)
+		if err != nil {
 			if errors.Is(err, ErrGrantRevoked) {
 				res.Status = "expired"
 				runErr = s.expire(ctx, c, err.Error())
@@ -165,19 +173,33 @@ func (s *Syncer) Sync(ctx context.Context, id int64, deadline time.Time) (res Sy
 			}
 			break
 		}
-		c.queue = c.queue[n:]
+		pending -= n
+		c.queue = append(slices.Clone(c.queue[n:]), deferred...)
+		res.Deferred += len(deferred)
 		if _, err := s.Sys.Exec(ctx, `UPDATE gmail_connection SET queue = $2 WHERE id = $1`, c.id, c.queue); err != nil {
 			return res, err
 		}
 	}
 	res.Queued = len(c.queue)
-	res.More = res.Queued > 0 || (!c.backfillDone && c.backfillAfter != nil)
+	// Only undecided mail left behind a failing model: the next tick tries again, not this one.
+	res.More = res.Queued > res.Deferred || (!c.backfillDone && c.backfillAfter != nil)
 	if runErr == nil {
-		_, runErr = s.Sys.Exec(ctx, `UPDATE gmail_connection SET last_synced_at = $2, status_reason = NULL WHERE id = $1 AND status = 'active'`,
-			c.id, s.now())
+		var reason *string
+		if model.err != nil {
+			r := clipReason(fmt.Sprintf("%d emails wait for the email sorting model: %v", res.Deferred, model.err))
+			reason = &r
+			s.log().Warn("gmail: email triage model failed; undecided mail deferred", "connection", c.id,
+				"deferred", res.Deferred, "err", model.err)
+		}
+		_, runErr = s.Sys.Exec(ctx, `UPDATE gmail_connection SET last_synced_at = $2, status_reason = $3 WHERE id = $1 AND status = 'active'`,
+			c.id, s.now(), reason)
 	}
 	return res, runErr
 }
+
+// modelState remembers, for one run, that the triage model failed, so it is not called again
+// for every batch.
+type modelState struct{ err error }
 
 func clipReason(s string) string {
 	if r := []rune(s); len(r) > 300 {
@@ -376,19 +398,22 @@ func Recipient(aliases map[string]int64, to []string, owner *int64, shared bool,
 	}
 }
 
-func (s *Syncer) process(ctx context.Context, mb *Session, c conn, rules Rules, aliases map[string]int64, ids []string, res *SyncResult) error {
+// process triages and reads one batch. It returns the ids left undecided because the triage
+// model failed (they go back on the queue); everything else in the batch is done.
+func (s *Syncer) process(ctx context.Context, mb *Session, c conn, rules Rules, aliases map[string]int64, ids []string, res *SyncResult, model *modelState) ([]string, error) {
 	// Messages stored before (a second run over the same ids) are not fetched again.
 	var known []string
 	rows, err := s.Sys.Query(ctx, `SELECT gmail_id FROM email_message WHERE gmail_connection_id = $1 AND gmail_id = ANY($2)`, c.id, ids)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if known, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
-		return err
+		return nil, err
 	}
 	var heads []Header
 	var verdicts []Verdict
 	var open []int // positions the model decides
+	var deferred []string
 	for _, id := range ids {
 		if slices.Contains(known, id) {
 			continue
@@ -398,7 +423,7 @@ func (s *Syncer) process(ctx context.Context, mb *Session, c conn, rules Rules, 
 			if strings.Contains(err.Error(), ": 404 ") {
 				continue // deleted since it was listed
 			}
-			return err
+			return nil, err
 		}
 		v, ok := FirstPass(h, rules)
 		heads = append(heads, h)
@@ -407,6 +432,7 @@ func (s *Syncer) process(ctx context.Context, mb *Session, c conn, rules Rules, 
 			open = append(open, len(heads)-1)
 		}
 	}
+	wait := make([]bool, len(heads)) // undecided, the model failed: back on the queue
 	if len(open) > 0 {
 		if s.LLM == nil {
 			for _, i := range open {
@@ -417,19 +443,32 @@ func (s *Syncer) process(ctx context.Context, mb *Session, c conn, rules Rules, 
 			for j, i := range open {
 				items[j] = RedactedItem(heads[i])
 			}
-			got, err := s.LLM.Triage(ctx, c.household, items)
-			if err != nil {
-				return fmt.Errorf("email triage: %w", err)
+			var got []Verdict
+			err := model.err
+			if err == nil {
+				if got, err = s.LLM.Triage(ctx, c.household, items); err != nil {
+					model.err = err
+				}
 			}
-			for j, i := range open {
-				if j < len(got) {
-					verdicts[i] = got[j]
-					verdicts[i].Why = "model"
+			if err != nil {
+				for _, i := range open {
+					wait[i] = true
+					deferred = append(deferred, heads[i].ID)
+				}
+			} else {
+				for j, i := range open {
+					if j < len(got) {
+						verdicts[i] = got[j]
+						verdicts[i].Why = "model"
+					}
 				}
 			}
 		}
 	}
 	for i, h := range heads {
+		if wait[i] {
+			continue
+		}
 		v := verdicts[i]
 		res.Checked++
 		res.Why[v.Why]++
@@ -439,7 +478,7 @@ func (s *Syncer) process(ctx context.Context, mb *Session, c conn, rules Rules, 
 		}
 		raw, err := mb.Raw(ctx, h.ID)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		member, shared := Recipient(aliases, h.To, c.member, c.shared, c.linkedBy)
 		_, err = s.Intake.Receive(ctx, email.Envelope{HouseholdID: c.household, MemberID: member, From: Address(h.From),
@@ -449,11 +488,11 @@ func (s *Syncer) process(ctx context.Context, mb *Session, c conn, rules Rules, 
 			continue
 		}
 		if err != nil {
-			return err
+			return nil, err
 		}
 		res.Kept++
 	}
-	return nil
+	return deferred, nil
 }
 
 // expire marks the mailbox as needing a new sign-in and asks for one.

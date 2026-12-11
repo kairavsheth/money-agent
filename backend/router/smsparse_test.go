@@ -28,7 +28,7 @@ func TestIntegrationSMSParser(t *testing.T) {
 	ctx := context.Background()
 	p := &SMSParser{R: e.r}
 	var sawInput string
-	e.f.by["qwen3-30b-a3b"] = func(req Request) (Response, error) {
+	e.f.by["gemma-4-26b-a4b"] = func(req Request) (Response, error) {
 		sawInput = req.Input
 		if strings.Contains(string(req.Schema), "x-literal") {
 			t.Error("x-literal sent to the provider")
@@ -58,7 +58,7 @@ func TestIntegrationSMSParser(t *testing.T) {
 	}
 
 	// Not a transaction: nil, no error.
-	e.f.by["qwen3-30b-a3b"] = answer(`{"is_transaction":false,"amount":null,"direction":null,"account_last4":null,
+	e.f.by["gemma-4-26b-a4b"] = answer(`{"is_transaction":false,"amount":null,"direction":null,"account_last4":null,
 		"account_kind":null,"reference":null,"counterparty":null,"vpa":null,"date":null,"confidence":0.97}`)
 	if got, _, err := p.ParseTxn(ctx, e.hh, 42, "AX-HDFCBK", "Your OTP is ******. Do not share."); err != nil || got != nil {
 		t.Fatalf("otp: %+v %v", got, err)
@@ -67,7 +67,7 @@ func TestIntegrationSMSParser(t *testing.T) {
 	// Both models invent the amount: the owner is asked, nothing is returned.
 	bad := answer(`{"is_transaction":true,"amount":"12,500.00","direction":"debit","account_last4":"1234",
 		"account_kind":"bank","reference":null,"counterparty":null,"vpa":null,"date":null,"confidence":0.99}`)
-	e.f.by["qwen3-30b-a3b"], e.f.by["claude-haiku-5-5"] = bad, bad
+	e.f.by["gemma-4-26b-a4b"], e.f.by["gpt-oss-120b"], e.f.by["claude-haiku-5-5"] = bad, bad, bad
 	if got, _, err := p.ParseTxn(ctx, e.hh, 43, "AX-HDFCBK", itSMS); !errors.Is(err, ErrNeedsOwner) || got != nil {
 		t.Fatalf("invented: %+v %v", got, err)
 	}

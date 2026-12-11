@@ -148,7 +148,7 @@ A plain-code router, not an LLM, picks the model for every call. It reads a regi
 
 | Model | Used for | Price per million tokens (input / output) |
 | --- | --- | --- |
-| Workers AI Qwen3-30B-A3B | Routine parsing, categorizing, dictation intent | $0.051 / $0.335, effectively $0 inside the free daily allowance |
+| Workers AI Gemma 4 26B-A4B (Qwen3-30B-A3B until Cloudflare retired it 2026-11-20) | Routine parsing, categorizing, dictation intent, email triage | $0.10 / $0.30, effectively $0 inside the free daily allowance |
 | Workers AI Qwen3-embedding-0.6b | Embeddings for similar-merchant lookup and semantic search | $0.012 (input only) |
 | Workers AI Whisper large-v3-turbo | Transcription | $0.00051 per audio minute |
 | Claude Haiku 5.5 | Step-up for anything uncertain; daily agent pass; chat | $0.10 / $0.50 for prompts up to 100K tokens |

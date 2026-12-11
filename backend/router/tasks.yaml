@@ -19,7 +19,7 @@ tasks:
     quality_floor: 0.98
     min_confidence: 0.8
     score_fields: [is_transaction, amount, direction, account_last4, reference]
-    candidates: [qwen3-30b-a3b, claude-haiku-5-5]
+    candidates: [gemma-4-26b-a4b, gpt-oss-120b, claude-haiku-5-5]
 
   - id: email_triage              # which emails are about money, from sender and subject only
     needs: [json_schema]           # (nothing it says lands in the ledger: kept mail is parsed later)
@@ -28,7 +28,7 @@ tasks:
     max_tokens: 1500
     quality_floor: 0.90
     shadow_rate: 0
-    candidates: [qwen3-30b-a3b, claude-haiku-5-5]
+    candidates: [gemma-4-26b-a4b, gpt-oss-120b, claude-haiku-5-5]
 
   - id: category                  # after merchant memory and the nearest confirmed example
     needs: [json_schema]
@@ -38,7 +38,7 @@ tasks:
     quality_floor: 0.90
     min_confidence: 0.6
     score_fields: [category]
-    candidates: [qwen3-30b-a3b, claude-haiku-5-5]
+    candidates: [gemma-4-26b-a4b, gpt-oss-120b, claude-haiku-5-5]
 
   - id: embed_text                # similar-merchant lookup and semantic search
     needs: [embeddings]
@@ -65,7 +65,7 @@ tasks:
     quality_floor: 0.95
     min_confidence: 0.75
     score_fields: [intent, amount, counterparty, date]
-    candidates: [qwen3-30b-a3b, claude-haiku-5-5]
+    candidates: [gemma-4-26b-a4b, gpt-oss-120b, claude-haiku-5-5]
 
   - id: match_borderline          # Splitwise / refund / settlement pairs between thresholds
     needs: [json_schema]
