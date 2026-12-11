@@ -69,6 +69,8 @@ data class CardTxn(
     val category: String? = null,
     @SerialName("category_label") val categoryLabel: String? = null,
     val guessed: Boolean = false,
+    /** Filed as money moved between the household's own accounts (card bill, self-transfer): no sign. */
+    val transfer: Boolean = false,
     val note: String? = null,
     /** me | family | shared | member:<id> */
     val `for`: String? = null,

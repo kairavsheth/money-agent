@@ -57,6 +57,21 @@ func TestAddBlocks(t *testing.T) {
 	if types(c.Blocks) != "progress" || c.Blocks[0].ValuePaise != 40 {
 		t.Fatalf("%+v", c.Blocks)
 	}
+	c = Card{}
+	addBlocks(&c, "bill_jump", map[string]any{"due_on": "2026-12-20", "amount_paise": 320000.0, "previous_paise": 180000.0})
+	if types(c.Blocks) != "countdown,amounts" || len(c.Blocks[1].Items) != 2 || c.Blocks[1].Items[0].Tone != "warn" {
+		t.Fatalf("%+v", c.Blocks)
+	}
+	c = Card{}
+	addBlocks(&c, "staff_payday", map[string]any{"salary_paise": 1500000.0, "leave_cut_paise": 100000.0, "net_paise": 1400000.0})
+	if b := c.Blocks; types(b) != "amounts" || len(b[0].Items) != 3 || *b[0].Items[1].Paise != -100000 {
+		t.Fatalf("%+v", c.Blocks)
+	}
+	c = Card{}
+	addBlocks(&c, "staff_found", map[string]any{})
+	if len(c.Blocks) != 0 {
+		t.Fatalf("no figures, no block: %+v", c.Blocks)
+	}
 }
 
 func TestTxnPageOrder(t *testing.T) {

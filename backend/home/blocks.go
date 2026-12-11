@@ -194,6 +194,58 @@ func addBlocks(c *Card, kind string, p map[string]any) {
 				c.Blocks = append(c.Blocks, Block{Type: "rows", Items: rows})
 			}
 		}
+	case "bill_jump":
+		if d := str(p["due_on"]); d != "" {
+			c.Blocks = append(c.Blocks, Block{Type: "countdown", Label: "Due", Date: d})
+		}
+		amountsOf(c, BlockItem{Label: "This bill", Paise: paiseOf(p, "amount_paise"), Tone: "warn"}, item("Usually", p, "previous_paise"))
+	case "bill_missed":
+		if d := str(p["due_on"]); d != "" {
+			c.Blocks = append(c.Blocks, Block{Type: "countdown", Label: "Was due", Date: d})
+		}
+		amountsOf(c, item("Expected", p, "expected_paise"))
+	case "staff_payday":
+		var cut, rec *int64
+		if v := paiseOf(p, "leave_cut_paise"); v != nil {
+			n := -*v
+			cut = &n
+		}
+		if v := paiseOf(p, "recover_paise"); v != nil {
+			n := -*v
+			rec = &n
+		}
+		amountsOf(c, item("Salary", p, "salary_paise"),
+			BlockItem{Label: "Leave cut", Paise: cut, Tone: "warn"},
+			BlockItem{Label: "Advance back", Paise: rec},
+			BlockItem{Label: "Bonus", Paise: paiseOf(p, "bonus_paise"), Tone: "good"},
+			item("To pay", p, "net_paise"))
+	case "staff_found":
+		amountsOf(c, item("Monthly", p, "salary_paise"))
+	case "staff_bonus", "splitwise_expected", "dividend_check":
+		amountsOf(c, item("Amount", p, "amount_paise"))
+	case "float_low":
+		if t := int64(num(p["amount_paise"])); t > 0 {
+			c.Blocks = append(c.Blocks, Block{Type: "progress", Label: "Left", ValuePaise: int64(num(p["left_paise"])), TotalPaise: t})
+		}
+	case "allowance_budget":
+		if t := int64(num(p["budget_paise"])); t > 0 {
+			c.Blocks = append(c.Blocks, Block{Type: "progress", Label: "Spent", ValuePaise: int64(num(p["spent_paise"])), TotalPaise: t})
+		}
+		if d := str(p["period_end"]); d != "" {
+			c.Blocks = append(c.Blocks, Block{Type: "countdown", Label: "Resets", Date: d})
+		}
+	case "sip_missed":
+		if d := str(p["due_on"]); d != "" {
+			c.Blocks = append(c.Blocks, Block{Type: "countdown", Label: "Was due", Date: d})
+		}
+	case "dividend_missing":
+		if d := str(p["pay_date"]); d != "" {
+			c.Blocks = append(c.Blocks, Block{Type: "countdown", Label: "Was due", Date: d})
+		}
+	case "ipo_blocked":
+		amountsOf(c, BlockItem{Label: "Blocked", Paise: paiseOf(p, "blocked_paise"), Tone: "warn"})
+	case "ais_mismatch":
+		amountsOf(c, item("Tax department (AIS)", p, "ais_paise"), item("Your books", p, "ours_paise"))
 	case "money_request", "allowance_due", "settle_up":
 		if v := int64(num(p["amount_paise"])); v > 0 {
 			label := "Amount"
@@ -204,6 +256,32 @@ func addBlocks(c *Card, kind string, p map[string]any) {
 			}
 			c.Blocks = append(c.Blocks, Block{Type: "amounts", Items: []BlockItem{Paise(label, v)}})
 		}
+	}
+}
+
+// paiseOf reads a payload amount; nil when it is missing or zero.
+func paiseOf(p map[string]any, key string) *int64 {
+	v := int64(num(p[key]))
+	if v == 0 {
+		return nil
+	}
+	return &v
+}
+
+func item(label string, p map[string]any, key string) BlockItem {
+	return BlockItem{Label: label, Paise: paiseOf(p, key)}
+}
+
+// amountsOf adds an amounts block of the items that have a figure (none: no block).
+func amountsOf(c *Card, items ...BlockItem) {
+	var keep []BlockItem
+	for _, i := range items {
+		if i.Paise != nil {
+			keep = append(keep, i)
+		}
+	}
+	if len(keep) > 0 {
+		c.Blocks = append(c.Blocks, Block{Type: "amounts", Items: keep})
 	}
 }
 

@@ -287,6 +287,16 @@ private fun PaymentPart(proposalId: Long, main: MainViewModel) {
         if (e.error == null) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
         return
     }
+    // A filed payment shows what it was filed as, with Edit; the question comes back only on Edit
+    // (Kairav, 2026-12-11: "Looks right" used to leave the same question on screen).
+    var editing by remember(t) { mutableStateOf(!t.filed) }
+    if (!editing) {
+        FiledSummary(t, e.busy) { editing = true }
+        return
+    }
+    if (t.filed) {
+        TextButton(onClick = { editing = false }, enabled = !e.busy) { Text("Cancel edit") }
+    }
     TxnCardView(
         tag = if (t.filed) "Filed" else "Waiting for you",
         at = t.at,
@@ -300,6 +310,45 @@ private fun PaymentPart(proposalId: Long, main: MainViewModel) {
         onOpenTxn = null,
         onReplyFills = { text, fills, onNext -> main.replyToTxn(text, fills, onNext) },
     )
+}
+
+/** A filed payment at rest: what it is, what it was filed as, and Edit. */
+@Composable
+private fun FiledSummary(t: money.agent.core.api.CardTxn, busy: Boolean, onEdit: () -> Unit) {
+    Card(shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = Color.White), modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("FILED", style = MaterialTheme.typography.labelSmall, color = HomeColors.Accent, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                ago(t.at)?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = HomeColors.Muted) }
+            }
+            TxnHeader(t, null)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(filedAs(t), Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, color = HomeColors.Ink,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+                if (t.editable) {
+                    androidx.compose.material3.OutlinedButton(onClick = onEdit, enabled = !busy) { Text("Edit", color = HomeColors.Ink) }
+                }
+            }
+        }
+    }
+}
+
+/** "Groceries · Split with Rohan · Goa trip": what a filed payment is filed as. */
+internal fun filedAs(t: money.agent.core.api.CardTxn): String {
+    val parts = mutableListOf(t.categoryLabel ?: "Filed")
+    if (!t.transfer && t.isSpend) {
+        when {
+            t.`for` == "shared" -> parts += listOfNotNull(
+                "Split",
+                t.splitGroup?.let { "in $it" },
+                t.splitWith.takeIf { it.isNotEmpty() }?.joinToString(", ", prefix = "with "),
+            ).joinToString(" ")
+            t.`for` == "family" -> parts += "Household"
+            t.`for`?.startsWith("member:") == true -> t.forOptions.firstOrNull { it.key == t.`for` }?.label?.let { parts += it }
+        }
+    }
+    t.contexts.firstOrNull { it.key == t.contextId?.toString() }?.let { parts += it.label }
+    return parts.joinToString(" · ")
 }
 
 /** "Which payment was it?": the likely bank or card payments; tapping one matches it. */
