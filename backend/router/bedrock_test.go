@@ -143,8 +143,9 @@ func TestDefaultConfigClaudeRoutes(t *testing.T) {
 	}
 	for _, id := range []string{"claude-haiku-5-5", "claude-sonnet-5-5"} {
 		m := cfg.Models[id]
-		if len(m.Routes) != 2 || m.Routes[0].Provider != "anthropic" || m.Routes[1].Provider != "bedrock" ||
-			m.Routes[1].Endpoint != "global.anthropic."+id {
+		if len(m.Routes) != 3 || m.Routes[0].Provider != "anthropic" || m.Routes[1].Provider != "bedrock" ||
+			m.Routes[1].Endpoint != "global.anthropic."+id || m.Routes[2].Provider != "vercel" ||
+			m.Routes[2].Endpoint != "anthropic/"+strings.TrimSuffix(id, "-5-5")+"-5.5" {
 			t.Errorf("%s routes %+v", id, m.Routes)
 		}
 		if m.Provider != "anthropic" || m.Endpoint != id {

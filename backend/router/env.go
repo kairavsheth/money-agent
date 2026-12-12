@@ -16,6 +16,8 @@ import (
 //	WORKERS_AI_ACCOUNT_ID, WORKERS_AI_TOKEN   Cloudflare Workers AI (Qwen3, embeddings, Whisper, gpt-oss)
 //	BEDROCK_API_KEY, or                       Amazon Bedrock (Claude Haiku, Sonnet); BEDROCK_REGION
 //	BEDROCK_ACCESS_KEY_ID + BEDROCK_SECRET_ACCESS_KEY (+ BEDROCK_SESSION_TOKEN)   defaults to ap-south-1
+//	AI_GATEWAY_API_KEY                        Vercel AI Gateway (backup route for Gemma, gpt-oss, Qwen3
+//	                                          embeddings, Claude); AI_GATEWAY_ZDR=1 also demands zero retention
 func FromEnv(getenv func(string) string, sys *pgxpool.Pool, log *slog.Logger) (*Router, error) {
 	cfg, err := DefaultConfig()
 	if err != nil {
@@ -31,6 +33,10 @@ func FromEnv(getenv func(string) string, sys *pgxpool.Pool, log *slog.Logger) (*
 	}
 	if b := bedrockFromEnv(getenv, hc); b != nil {
 		providers["bedrock"] = b
+	}
+	if k := getenv("AI_GATEWAY_API_KEY"); k != "" {
+		providers["vercel"] = &Vercel{APIKey: k, BaseURL: getenv("AI_GATEWAY_BASE_URL"),
+			ZDR: getenv("AI_GATEWAY_ZDR") == "1", HTTP: hc}
 	}
 	return &Router{Cfg: cfg, Sys: sys, Providers: providers, Log: log}, nil
 }
