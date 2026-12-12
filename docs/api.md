@@ -635,7 +635,7 @@ household is read back to it. Re-running is safe: everything dedupes on its sour
 `POST /backfill` `{"since": "2026-04-01"}` starts a run (at most ten years back) and answers like `GET /backfill`:
 
 ```json
-{"run": {"id": 3, "since": "2026-04-01", "requested_by": 2, "created_at": "..."},
+{"run": {"id": 3, "since": "2026-04-01", "requested_by": 2, "created_at": "...", "processing": "external"},
  "mailboxes": [{"id": 1, "address": "k@gmail.com", "state": "reading", "listed": 900, "queued": 120, "covered_from": null}],
  "splitwise": [{"member_id": 2, "member": "Kairav", "state": "done"}],
  "phones": [{"device_id": 5, "label": "Pixel", "member": "Kairav", "state": "done", "scanned": 4200, "captured": 310, "oldest": "2024-02-01T..."}],
@@ -646,6 +646,13 @@ States: mailbox `reading | done | waiting | expired`; Splitwise `waiting | done 
 phone `waiting | reading | done`. `done` covers mail and Splitwise; phones report on their own.
 
 `POST /backfill/{id}/device` `{"scanned", "captured", "oldest"?, "note"?, "done"}` is the phone's report.
+
+A run's `processing` is `external` by default (`"processing": "model"` in `POST /backfill` keeps the
+old behaviour): what the rules can't read from before the run started (unread SMS and alerts, mail
+the triage rules can't decide, System 1 decisions for old payments) waits for the backfill processor,
+a Claude session signed in as an admin device, instead of using the models' daily allowance.
+`GET /external/status`, `GET /external/items`, `POST /external/answers`, `POST /external/release`,
+`POST /external/hold` (admin only); see [backfill-processor.md](backfill-processor.md).
 
 ## Agent
 

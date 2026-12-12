@@ -11,6 +11,7 @@ import (
 
 	"github.com/kairavsheth/money-agent/backend/capture"
 	"github.com/kairavsheth/money-agent/backend/db"
+	"github.com/kairavsheth/money-agent/backend/external"
 )
 
 // LLM reads one redacted message. It returns nil when the text is not a transaction. The model
@@ -42,6 +43,8 @@ type Stats struct {
 	NotTxn    int `json:"not_transactions"`
 	Failed    int `json:"failed"`
 	Waiting   int `json:"waiting"` // no LLM configured
+	// External: old messages of a backfill set aside for the external processor (package external).
+	External int `json:"external,omitempty"`
 }
 
 // Fallback reads the household's unparsed phone events and bank alert emails: active templates first, then the LLM. Each
@@ -49,7 +52,11 @@ type Stats struct {
 func Fallback(ctx context.Context, pool *pgxpool.Pool, hh int64, llm LLM, now time.Time, limit int) (Stats, error) {
 	var st Stats
 	var ts []Template
+	var lane *external.Lane
 	if err := db.InTx(ctx, pool, func(tx pgx.Tx) (err error) {
+		if lane, err = external.Open(ctx, tx, hh); err != nil {
+			return
+		}
 		// Bank alert emails (email intake) are read the same way as phone events.
 		if _, err = tx.Exec(ctx, `INSERT INTO parse_attempt (raw_event_id, household_id, member_id)
 			SELECT m.raw_event_id, m.household_id, m.member_id FROM email_message m
@@ -75,7 +82,7 @@ func Fallback(ctx context.Context, pool *pgxpool.Pool, hh int64, llm LLM, now ti
 		var done bool
 		err := db.InTx(ctx, pool, func(tx pgx.Tx) error {
 			var err error
-			done, err = one(ctx, tx, hh, ts, llm, now, &st)
+			done, err = one(ctx, tx, hh, ts, llm, lane, now, &st)
 			return err
 		})
 		if err != nil {
@@ -98,7 +105,7 @@ type attempt struct {
 }
 
 // one handles the oldest pending event; done when none is left.
-func one(ctx context.Context, q db.Q, hh int64, ts []Template, llm LLM, now time.Time, st *Stats) (bool, error) {
+func one(ctx context.Context, q db.Q, hh int64, ts []Template, llm LLM, lane *external.Lane, now time.Time, st *Stats) (bool, error) {
 	var a attempt
 	err := q.QueryRow(ctx, `SELECT pa.raw_event_id, pa.member_id, pa.device_id, pa.attempts, COALESCE(r.sender, ''), r.body_redacted, r.received_at, r.source
 		FROM parse_attempt pa JOIN raw_event r ON r.id = pa.raw_event_id
@@ -151,6 +158,25 @@ func one(ctx context.Context, q db.Q, hh int64, ts []Template, llm LLM, now time
 		st.NotTxn++
 		return false, set("not_txn", "")
 	}
+	handBack := false // the external processor gave this one back: the models read it
+	if lane.Takes(a.receivedAt) {
+		it, err := external.BySubject(ctx, q, hh, external.KindSMS, smsSubject(a.evID))
+		if err != nil {
+			return false, err
+		}
+		handBack = it != nil && it.State == external.StateReleased
+	}
+	if lane.Takes(a.receivedAt) && !handBack {
+		// An old message of a backfill: the external processor reads it, not a model.
+		if err := external.Enqueue(ctx, q, hh, lane, external.KindSMS, smsSubject(a.evID), SMSItem{
+			RawEventID: a.evID, Sender: a.sender, Text: a.text, ReceivedAt: a.receivedAt, Channel: a.channel,
+		}, ""); err != nil {
+			return false, err
+		}
+		st.External++
+		_, err := q.Exec(ctx, `UPDATE parse_attempt SET state = 'external', updated_at = $2 WHERE raw_event_id = $1`, a.evID, now)
+		return false, err
+	}
 	if llm == nil {
 		// Leave it pending, but look again only after the others.
 		st.Waiting++
@@ -175,22 +201,29 @@ func one(ctx context.Context, q db.Q, hh int64, ts []Template, llm LLM, now time
 		st.Failed++
 		return false, set("failed", "model output rejected: "+msg)
 	}
-	conf = min(max(conf, 0), llmConfidenceCap)
-	p.Template = ""
-	src.DocKind = capture.DocKind(*p)
-	if spec, err := Derive(a.text, *p); err == nil {
-		id, err := Draft(ctx, q, a.sender, src.DocKind, spec)
-		if err != nil {
-			return false, err
-		}
-		src.DraftedTemplateID = &id
-		st.Drafted++
-	}
-	if _, err := capture.Propose(ctx, q, c, src, *p, conf, now); err != nil {
+	if err := file(ctx, q, a, c, src, *p, conf, now, st); err != nil {
 		return false, err
 	}
 	st.LLM++
 	return false, set("parsed", "")
+}
+
+// file proposes a reading that isn't a template's (a model's or the external processor's): it
+// drafts a template from it and never lets it auto-post.
+func file(ctx context.Context, q db.Q, a attempt, c capture.Caller, src capture.Source, p capture.Parsed, conf float64, now time.Time, st *Stats) error {
+	conf = min(max(conf, 0), llmConfidenceCap)
+	p.Template = ""
+	src.DocKind = capture.DocKind(p)
+	if spec, err := Derive(a.text, p); err == nil {
+		id, err := Draft(ctx, q, a.sender, src.DocKind, spec)
+		if err != nil {
+			return err
+		}
+		src.DraftedTemplateID = &id
+		st.Drafted++
+	}
+	_, err := capture.Propose(ctx, q, c, src, p, conf, now)
+	return err
 }
 
 // validate refuses a model reading the text doesn't support: the amount must be printed in it.

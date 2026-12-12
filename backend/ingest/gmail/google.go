@@ -22,6 +22,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -280,7 +281,8 @@ type Header struct {
 	To        []string
 	Subject   string
 	SizeBytes int
-	Multipart bool // multipart/mixed: likely carries an attachment
+	Multipart bool      // multipart/mixed: likely carries an attachment
+	Date      time.Time // when Gmail received it (internalDate); zero when not given
 }
 
 // recipientHeaders are where an alias can show up.
@@ -296,6 +298,7 @@ func (m *Session) Metadata(ctx context.Context, id string) (Header, error) {
 		ID           string   `json:"id"`
 		LabelIDs     []string `json:"labelIds"`
 		SizeEstimate int      `json:"sizeEstimate"`
+		InternalDate string   `json:"internalDate"`
 		Payload      struct {
 			MimeType string `json:"mimeType"`
 			Headers  []struct {
@@ -308,6 +311,9 @@ func (m *Session) Metadata(ctx context.Context, id string) (Header, error) {
 		return Header{}, err
 	}
 	h := Header{ID: out.ID, Labels: out.LabelIDs, SizeBytes: out.SizeEstimate, Multipart: out.Payload.MimeType == "multipart/mixed"}
+	if ms, err := strconv.ParseInt(out.InternalDate, 10, 64); err == nil && ms > 0 {
+		h.Date = time.UnixMilli(ms)
+	}
 	for _, x := range out.Payload.Headers {
 		switch strings.ToLower(x.Name) {
 		case "from":

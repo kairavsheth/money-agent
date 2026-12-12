@@ -16,6 +16,7 @@ import (
 	"github.com/kairavsheth/money-agent/backend/auth"
 	"github.com/kairavsheth/money-agent/backend/capture"
 	"github.com/kairavsheth/money-agent/backend/db"
+	"github.com/kairavsheth/money-agent/backend/external"
 	"github.com/kairavsheth/money-agent/backend/home"
 	"github.com/kairavsheth/money-agent/backend/system1"
 )
@@ -78,6 +79,8 @@ func (s *Server) decidePending(ctx context.Context, hh, member int64, limit int)
 			  ORDER BY d.id DESC LIMIT 1) d ON true
 			WHERE t.household_id = $1 AND t.member_id = $2 AND t.status = 'pending'
 			  AND t.created_at > $3::timestamptz - interval '60 days'
+			  AND NOT EXISTS (SELECT 1 FROM external_item x WHERE x.household_id = t.household_id AND x.kind = 's1_decide'
+			    AND x.subject = 'proposal:' || t.id AND x.state = 'pending')
 			  AND (d.created_at IS NULL OR EXISTS (SELECT 1 FROM txn_proposal h
 			    WHERE h.household_id = t.household_id AND h.merchant_key = t.merchant_key AND h.id <> t.id
 			      AND ((h.status IN ('confirmed','edited') AND h.decided_at > d.created_at)
@@ -125,12 +128,17 @@ func (s *Server) decidePending(ctx context.Context, hh, member int64, limit int)
 		}
 		env.S1 = nil
 		names := s1Names(env)
+		// Payments from before an external backfill run are decided by the backfill processor.
+		lane, err := external.Open(ctx, tx, hh)
+		if err != nil {
+			return err
+		}
 		for _, p := range list {
 			answers, counts, cats := home.Candidates(p, env)
 			hist := env.History[p.ID]
 			ins = append(ins, system1.PaymentIn{HouseholdID: hh, MemberID: member, ProposalID: p.ID,
 				Answers: answers, Counts: counts, Categories: cats, Names: names, Plans: env.Plans,
-				Label: func(f home.Fills) string { return home.FillsLabel(f, env, hist) }})
+				Label: func(f home.Fills) string { return home.FillsLabel(f, env, hist) }, External: lane.Takes(p.OccurredAt)})
 		}
 		return nil
 	})
@@ -158,6 +166,8 @@ func (s *Server) decidePending(ctx context.Context, hh, member int64, limit int)
 			defer mu.Unlock()
 			if err == nil {
 				n++
+			} else if errors.Is(err, external.ErrPending) {
+				// set aside for the backfill processor
 			} else if first == nil {
 				first = err
 			}

@@ -88,8 +88,13 @@ func (p *SMSParser) ParseTxn(ctx context.Context, householdID, rawEventID int64,
 	if err != nil {
 		return nil, 0, err
 	}
+	return smsFromOutput(res.Output)
+}
+
+// smsFromOutput turns a checked sms_parse answer into a reading; the amount becomes paise here.
+func smsFromOutput(out json.RawMessage) (*capture.Parsed, float64, error) {
 	var o smsOutput
-	if err := json.Unmarshal(res.Output, &o); err != nil {
+	if err := json.Unmarshal(out, &o); err != nil {
 		return nil, 0, fmt.Errorf("sms_parse output: %w", err)
 	}
 	if !o.IsTransaction {

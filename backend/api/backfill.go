@@ -37,11 +37,14 @@ func (s *Server) backfillStatus(ctx context.Context, tx pgx.Tx, c capture.Caller
 func (s *Server) startBackfill(ctx context.Context, tx pgx.Tx, c capture.Caller, r *http.Request) (int, any, error) {
 	var req struct {
 		Since string `json:"since"`
+		// Processing: who reads what the rules can't, "external" (the backfill processor, the
+		// default) or "model".
+		Processing string `json:"processing"`
 	}
 	if err := decode(r, &req); err != nil {
 		return 0, nil, err
 	}
-	if _, err := backfill.Start(ctx, tx, c.HouseholdID, c.MemberID, req.Since, s.now()); err != nil {
+	if _, err := backfill.Start(ctx, tx, c.HouseholdID, c.MemberID, req.Since, s.now(), req.Processing); err != nil {
 		return 0, nil, backfillErr(err)
 	}
 	st, err := backfill.Latest(ctx, tx, c.HouseholdID)

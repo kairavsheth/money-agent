@@ -223,8 +223,13 @@ func (g *Google) message(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		mime := strings.SplitN(msg.Header.Get("Content-Type"), ";", 2)[0]
+		at := m.Date
+		if at.IsZero() {
+			at = time.Now()
+		}
 		writeJSON(w, map[string]any{"id": id, "labelIds": m.Labels, "sizeEstimate": len(m.Raw),
-			"payload": map[string]any{"mimeType": mime, "headers": headers}})
+			"internalDate": strconv.FormatInt(at.UnixMilli(), 10),
+			"payload":      map[string]any{"mimeType": mime, "headers": headers}})
 		return
 	}
 	w.WriteHeader(404)

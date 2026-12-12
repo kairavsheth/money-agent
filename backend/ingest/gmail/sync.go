@@ -2,6 +2,7 @@ package gmail
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -13,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/kairavsheth/money-agent/backend/db"
+	"github.com/kairavsheth/money-agent/backend/external"
 	"github.com/kairavsheth/money-agent/backend/inbox"
 	"github.com/kairavsheth/money-agent/backend/ingest/email"
 	"github.com/kairavsheth/money-agent/backend/secrets"
@@ -59,7 +61,9 @@ type SyncResult struct {
 	Skipped int `json:"skipped"` // not money mail; nothing kept
 	Queued  int `json:"queued"`  // left for the next run
 	// Deferred: undecided by the rules and the triage model failed; queued for a later run.
-	Deferred int    `json:"deferred,omitempty"`
+	Deferred int `json:"deferred,omitempty"`
+	// External: old mail of a backfill the rules can't decide, set aside for the backfill processor.
+	External int    `json:"external,omitempty"`
 	Status   string `json:"status,omitempty"`
 	// More: mail is still queued or a look back still has pages, so the job should run again soon.
 	More bool           `json:"more,omitempty"`
@@ -147,6 +151,17 @@ func (s *Syncer) Sync(ctx context.Context, id int64, deadline time.Time) (res Sy
 		}
 	}
 
+	// Mail the backfill processor answered (or handed back) comes back to the front of the queue.
+	if back, err := s.externalBack(ctx, c); err != nil {
+		return res, err
+	} else if len(back) > 0 {
+		c.queue = append(back, c.queue...)
+	}
+	lane, err := external.Open(ctx, s.Sys, c.household)
+	if err != nil {
+		return res, err
+	}
+
 	rules, err := s.rules(ctx, c.household)
 	if err != nil {
 		return res, err
@@ -163,7 +178,7 @@ func (s *Syncer) Sync(ctx context.Context, id int64, deadline time.Time) (res Sy
 	pending := len(c.queue)
 	for pending > 0 && s.now().Before(deadline) && time.Now().Before(deadline) {
 		n := min(batch, pending)
-		deferred, err := s.process(ctx, mb, c, rules, aliases, c.queue[:n], &res, &model)
+		deferred, err := s.process(ctx, mb, c, rules, aliases, c.queue[:n], &res, &model, lane)
 		if err != nil {
 			if errors.Is(err, ErrGrantRevoked) {
 				res.Status = "expired"
@@ -400,7 +415,7 @@ func Recipient(aliases map[string]int64, to []string, owner *int64, shared bool,
 
 // process triages and reads one batch. It returns the ids left undecided because the triage
 // model failed (they go back on the queue); everything else in the batch is done.
-func (s *Syncer) process(ctx context.Context, mb *Session, c conn, rules Rules, aliases map[string]int64, ids []string, res *SyncResult, model *modelState) ([]string, error) {
+func (s *Syncer) process(ctx context.Context, mb *Session, c conn, rules Rules, aliases map[string]int64, ids []string, res *SyncResult, model *modelState, lane *external.Lane) ([]string, error) {
 	// Messages stored before (a second run over the same ids) are not fetched again.
 	var known []string
 	rows, err := s.Sys.Query(ctx, `SELECT gmail_id FROM email_message WHERE gmail_connection_id = $1 AND gmail_id = ANY($2)`, c.id, ids)
@@ -410,12 +425,26 @@ func (s *Syncer) process(ctx context.Context, mb *Session, c conn, rules Rules, 
 	if known, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
 		return nil, err
 	}
+	subjects := make([]string, len(ids))
+	for i, id := range ids {
+		subjects[i] = ExternalSubject(c.id, id)
+	}
+	ext, err := s.externalItems(ctx, c.household, subjects)
+	if err != nil {
+		return nil, err
+	}
 	var heads []Header
 	var verdicts []Verdict
 	var open []int // positions the model decides
 	var deferred []string
+	var answered []int64 // external items used in this batch
+	var handedBack []int64
 	for _, id := range ids {
+		it, hasExt := ext[ExternalSubject(c.id, id)]
 		if slices.Contains(known, id) {
+			if hasExt {
+				answered = append(answered, it.ID)
+			}
 			continue
 		}
 		h, err := mb.Metadata(ctx, id)
@@ -425,7 +454,34 @@ func (s *Syncer) process(ctx context.Context, mb *Session, c conn, rules Rules, 
 			}
 			return nil, err
 		}
+		if hasExt && it.State == external.StatePending {
+			continue // still waiting for the backfill processor (listed again by Gmail)
+		}
+		if hasExt && (it.State == external.StateAnswered || it.State == external.StateApplied) && it.Answer != nil {
+			// The backfill processor read this one's sender and subject.
+			var a TriageAnswer
+			_ = json.Unmarshal(it.Answer, &a)
+			heads = append(heads, h)
+			verdicts = append(verdicts, Verdict{Keep: a.Keep, Kind: a.Kind, Why: "backfill processor"})
+			if it.State == external.StateAnswered {
+				answered = append(answered, it.ID)
+			}
+			continue
+		}
 		v, ok := FirstPass(h, rules)
+		if !ok && lane.Takes(h.Date) && !hasExt {
+			// Old mail of a backfill the rules can't decide: set aside for the backfill processor.
+			item := RedactedItem(h)
+			if err := external.Enqueue(ctx, s.Sys, c.household, lane, external.KindTriage, ExternalSubject(c.id, id),
+				TriageItemOut{From: item.From, Subject: item.Subject, Date: h.Date, Mailbox: c.address}, ""); err != nil {
+				return nil, err
+			}
+			res.External++
+			continue
+		}
+		if hasExt && it.State == external.StateReleased {
+			handedBack = append(handedBack, it.ID)
+		}
 		heads = append(heads, h)
 		verdicts = append(verdicts, v)
 		if !ok {
@@ -491,6 +547,17 @@ func (s *Syncer) process(ctx context.Context, mb *Session, c conn, rules Rules, 
 			return nil, err
 		}
 		res.Kept++
+	}
+	now := s.now()
+	for _, id := range answered {
+		if err := external.SetState(ctx, s.Sys, id, external.StateApplied, nil, "", now); err != nil {
+			return nil, err
+		}
+	}
+	for _, id := range handedBack {
+		if err := external.SetState(ctx, s.Sys, id, external.StateDropped, nil, "", now); err != nil {
+			return nil, err
+		}
 	}
 	return deferred, nil
 }

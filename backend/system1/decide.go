@@ -64,6 +64,9 @@ type PaymentIn struct {
 	// "Goa trip", "group:5" → "Flat".
 	Names map[string]string
 	Plans []home.Plan
+	// External: a payment from before an external backfill run; the backfill processor decides it
+	// (package external) instead of a model, and it waits until it has.
+	External bool
 }
 
 type payment struct {
@@ -234,10 +237,19 @@ func (e *Engine) DecidePayment(ctx context.Context, in PaymentIn) error {
 	st := paymentState(p, in, edges, sims, alikes, merchantNames, catNames)
 	state, _ := json.Marshal(st)
 
-	res, err := e.Models.Run(ctx, router.Call{HouseholdID: in.HouseholdID, Task: Task,
-		Subject: fmt.Sprintf("s1:m%d:proposal:%d", in.MemberID, in.ProposalID), Input: string(state), Questions: qs})
 	model, callID := "", int64(0)
 	var result map[string]map[string]float64
+	var res *router.Result
+	if in.External {
+		d, err := e.externalDecision(ctx, in, state, qs, now)
+		if err != nil {
+			return err // external.ErrPending: no decision yet, the rules show the card meanwhile
+		}
+		res = &router.Result{Model: ExternalModel, Decision: d}
+	} else {
+		res, err = e.Models.Run(ctx, router.Call{HouseholdID: in.HouseholdID, Task: Task,
+			Subject: fmt.Sprintf("s1:m%d:proposal:%d", in.MemberID, in.ProposalID), Input: string(state), Questions: qs})
+	}
 	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -265,7 +277,10 @@ func (e *Engine) DecidePayment(ctx context.Context, in PaymentIn) error {
 	var modelArg *string
 	var callArg *int64
 	if model != "" {
-		modelArg, callArg = &model, &callID
+		modelArg = &model
+	}
+	if callID != 0 {
+		callArg = &callID
 	}
 	_, err = e.Sys.Exec(ctx, `INSERT INTO s1_decision (household_id, member_id, subject, model, model_call_id, state, candidates, result, shown, created_at)
 		VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8::jsonb, $9::jsonb, $10)`,

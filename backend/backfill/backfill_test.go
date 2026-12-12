@@ -113,13 +113,13 @@ func TestBackfillEverySource(t *testing.T) {
 
 	// Bad dates are refused.
 	for _, bad := range []string{"", "2026-13-01", now.In(backfill.IST).AddDate(0, 0, 1).Format("2006-01-02"), "2001-01-01"} {
-		if _, err := backfill.Start(ctx, d.Sys, hh, me, bad, now); !errors.Is(err, backfill.ErrInvalid) {
+		if _, err := backfill.Start(ctx, d.Sys, hh, me, bad, now, "model"); !errors.Is(err, backfill.ErrInvalid) {
 			t.Fatalf("since %q: %v", bad, err)
 		}
 	}
 
 	since := now.AddDate(0, 0, -150).In(backfill.IST).Format("2006-01-02")
-	run, err := backfill.Start(ctx, d.Sys, hh, me, since, now)
+	run, err := backfill.Start(ctx, d.Sys, hh, me, since, now, "model")
 	must(t, err)
 	st, err := backfill.Latest(ctx, d.Sys, hh)
 	must(t, err)
@@ -168,13 +168,13 @@ func TestBackfillEverySource(t *testing.T) {
 	}
 
 	// A second run to a later date reads nothing new; one further back reads only the gap.
-	_, err = backfill.Start(ctx, d.Sys, hh, me, now.AddDate(0, 0, -120).Format("2006-01-02"), now)
+	_, err = backfill.Start(ctx, d.Sys, hh, me, now.AddDate(0, 0, -120).Format("2006-01-02"), now, "model")
 	must(t, err)
 	st, _ = backfill.Latest(ctx, d.Sys, hh)
 	if st.Mailboxes[0].State != "done" {
 		t.Fatalf("covered date read again: %+v", st.Mailboxes[0])
 	}
-	_, err = backfill.Start(ctx, d.Sys, hh, me, now.AddDate(0, 0, -250).Format("2006-01-02"), now)
+	_, err = backfill.Start(ctx, d.Sys, hh, me, now.AddDate(0, 0, -250).Format("2006-01-02"), now, "model")
 	must(t, err)
 	drain()
 	if !stored("d200") {

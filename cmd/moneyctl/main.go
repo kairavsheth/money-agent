@@ -43,6 +43,7 @@ const usage = `moneyctl <command> [flags]
   bootstrap -household NAME -admin NAME      create the household; prints the admin's phone code
   invite -household ID (-name NAME [-role member|admin] | -member ID)
                                              one-time code for a new member or another phone
+  revoke-device -device ID                   end a device's access (a lost phone, the backfill processor)
   link-splitwise -member ID -composio [-timeout 10m]
                                              link a member's Splitwise through Composio: prints the link to
                                              open, waits until it is allowed, prints the Splitwise user
@@ -209,6 +210,17 @@ func run(ctx context.Context, cmd string, fs *flag.FlagSet, args []string) error
 			out(map[string]any{"code": code, "expires_in_hours": household.InviteTTL.Hours()})
 			return err
 		})
+
+	case "revoke-device":
+		// Ends a device's access (a lost phone, or the backfill processor once its work is done).
+		device := fs.Int64("device", 0, "")
+		fs.Parse(args)
+		tag, err := sys.Exec(ctx, `UPDATE member_device SET revoked_at = now() WHERE id = $1 AND revoked_at IS NULL`, *device)
+		if err != nil {
+			return err
+		}
+		out(map[string]any{"revoked": tag.RowsAffected()})
+		return nil
 
 	case "link-splitwise":
 		member := fs.Int64("member", 0, "")
