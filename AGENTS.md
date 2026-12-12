@@ -134,6 +134,7 @@ All requests are HTTPS to the Cloud Run service. Every phone request is signed w
 | `GET/PUT /email/senders`, `DELETE /email/senders/{id}` | Senders the household always or never wants read |
 | `GET/PUT /me/details` | "My details": the member's legal name, date of birth, PAN and mobile, which banks build statement passwords from. Write-only: PUT sets or replaces what is sent and `clear`s fields; GET (and PUT's answer) says only which are set, with the last two characters of the PAN and mobile. Sealed with `SECRETS_KEY` in `member_secret`; saving retries locked statements on the next tick. A `statement_locked` card opens this screen |
 | `GET/POST /backfill`, `POST /backfill/{id}/device` | Read every source (mailboxes, Splitwise, each phone's SMS inbox) back to a date a member picks, with per-source progress (docs/api.md) |
+| `GET /external/status\|items`, `POST /external/answers\|release\|hold` | The backfill processor (Kairav 2026-12-12): a run's model work for old items (unread SMS/alerts, mail the triage rules can't decide, System 1 decisions for old payments) waits in `external_item` (migration 220) for a Claude session signed in as an admin device (`cmd/backfillworker`), and its answers are filed through the same checks and paths as a model's. Admin only; docs/backfill-processor.md |
 
 ## Module contracts
 

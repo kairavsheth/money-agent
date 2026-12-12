@@ -39,11 +39,23 @@ type Run struct {
 	Since       string    `json:"since"` // YYYY-MM-DD
 	RequestedBy int64     `json:"requested_by"`
 	CreatedAt   time.Time `json:"created_at"`
+	// Processing: "external" (the backfill processor reads what the rules can't) or "model".
+	Processing string     `json:"processing"`
+	ReleasedAt *time.Time `json:"released_at,omitempty"`
 }
 
 // Start records a run for the household and points every source at the date. q must be the owner
 // role.
-func Start(ctx context.Context, q db.Q, household, member int64, since string, now time.Time) (Run, error) {
+//
+// processing says who does the model work for what the rules can't read: "external" (the default:
+// the backfill processor, package external) or "model".
+func Start(ctx context.Context, q db.Q, household, member int64, since string, now time.Time, processing string) (Run, error) {
+	if processing == "" {
+		processing = "external"
+	}
+	if processing != "external" && processing != "model" {
+		return Run{}, fmt.Errorf("%w: processing must be external or model", ErrInvalid)
+	}
 	day, err := time.ParseInLocation("2006-01-02", since, IST)
 	if err != nil {
 		return Run{}, fmt.Errorf("%w: since must be a date (YYYY-MM-DD)", ErrInvalid)
@@ -54,9 +66,9 @@ func Start(ctx context.Context, q db.Q, household, member int64, since string, n
 	if day.Before(now.Add(-Oldest)) {
 		return Run{}, fmt.Errorf("%w: at most ten years back", ErrInvalid)
 	}
-	r := Run{Since: since, RequestedBy: member}
-	if err := q.QueryRow(ctx, `INSERT INTO backfill_run (household_id, since, requested_by, created_at) VALUES ($1, $2, $3, $4)
-		RETURNING id, created_at`, household, since, member, now).Scan(&r.ID, &r.CreatedAt); err != nil {
+	r := Run{Since: since, RequestedBy: member, Processing: processing}
+	if err := q.QueryRow(ctx, `INSERT INTO backfill_run (household_id, since, requested_by, created_at, processing) VALUES ($1, $2, $3, $4, $5)
+		RETURNING id, created_at`, household, since, member, now, processing).Scan(&r.ID, &r.CreatedAt); err != nil {
 		return r, err
 	}
 
@@ -173,8 +185,8 @@ func Latest(ctx context.Context, q db.Q, household int64) (Status, error) {
 	st := Status{Mailboxes: []MailboxStatus{}, Splitwise: []SplitStatus{}, Phones: []PhoneStatus{}}
 	var r Run
 	var since time.Time
-	err := q.QueryRow(ctx, `SELECT id, since, requested_by, created_at FROM backfill_run WHERE household_id = $1
-		ORDER BY id DESC LIMIT 1`, household).Scan(&r.ID, &since, &r.RequestedBy, &r.CreatedAt)
+	err := q.QueryRow(ctx, `SELECT id, since, requested_by, created_at, processing, released_at FROM backfill_run WHERE household_id = $1
+		ORDER BY id DESC LIMIT 1`, household).Scan(&r.ID, &since, &r.RequestedBy, &r.CreatedAt, &r.Processing, &r.ReleasedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return st, nil
 	}
