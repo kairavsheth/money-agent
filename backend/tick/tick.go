@@ -80,7 +80,10 @@ const (
 	KindAgent = "agent"
 	// KindPlan: goals and sinking funds moved on, found and asked about, and cash-flow shortfall
 	// cards (plan.Run), once a day after the family job has moved bills on.
-	KindPlan      = "plan"
+	KindPlan = "plan"
+	// KindSystem1: System 1's catch-up per household (decisions for payments still without one,
+	// payee embeddings, each member's card order), every 15 minutes.
+	KindSystem1   = "system1"
 	planAtIST     = "08:30"
 	bookingBatch  = 50
 	digestAtIST   = "21:00"
@@ -121,6 +124,9 @@ type Runner struct {
 	// AgentPasses runs the agent passes due for a household until the deadline (agent.RunDue);
 	// nil: no agent job.
 	AgentPasses func(ctx context.Context, hh int64, until time.Time) (any, error)
+	// System1 runs System 1's catch-up for a household until the deadline (api.Server.RunSystem1);
+	// nil: no System 1 job.
+	System1 func(ctx context.Context, hh int64, until time.Time) (any, error)
 }
 
 // runEndKey carries the end of this /tick's budget to jobs that work until a deadline.
@@ -189,6 +195,12 @@ func (r *Runner) ensureJobs(ctx context.Context) error {
 		if r.AgentPasses != nil {
 			if _, err := tx.Exec(ctx, `INSERT INTO job (kind, household_id, scope)
 				SELECT $1, h.id, '' FROM household h ON CONFLICT DO NOTHING`, KindAgent); err != nil {
+				return err
+			}
+		}
+		if r.System1 != nil {
+			if _, err := tx.Exec(ctx, `INSERT INTO job (kind, household_id, scope)
+				SELECT $1, h.id, '' FROM household h ON CONFLICT DO NOTHING`, KindSystem1); err != nil {
 				return err
 			}
 		}
@@ -462,6 +474,21 @@ func (r *Runner) runOne(ctx context.Context, c *claimed) (any, error) {
 			until = end
 		}
 		return r.AgentPasses(ctx, *c.hh, until)
+
+	case KindSystem1:
+		if r.System1 == nil {
+			return "not configured", nil
+		}
+		// A quarter of the budget: it is catch-up work, and the sync hooks do most of it.
+		budget := r.Budget
+		if budget == 0 {
+			budget = defaultBudget
+		}
+		until := time.Now().Add(budget / 4)
+		if end, ok := ctx.Value(runEndKey{}).(time.Time); ok && end.Before(until) {
+			until = end
+		}
+		return r.System1(ctx, *c.hh, until)
 
 	case KindDigest:
 		var n int

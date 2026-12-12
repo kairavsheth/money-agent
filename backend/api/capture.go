@@ -29,6 +29,7 @@ func (s *Server) system(h func(ctx context.Context, tx pgx.Tx, c capture.Caller,
 		c := capture.Caller{HouseholdID: ac.HouseholdID, MemberID: ac.MemberID, DeviceID: ac.DeviceID}
 		var status int
 		var out any
+		ctx, after := withAfter(ctx)
 		err = db.InTx(ctx, s.Sys, func(tx pgx.Tx) (err error) {
 			status, out, err = h(ctx, tx, c, r)
 			return
@@ -37,6 +38,7 @@ func (s *Server) system(h func(ctx context.Context, tx pgx.Tx, c capture.Caller,
 			s.fail(w, captureErr(err))
 			return
 		}
+		after.run(ctx)
 		writeJSON(w, status, out)
 	}
 }
@@ -64,6 +66,7 @@ func (s *Server) events(ctx context.Context, tx pgx.Tx, c capture.Caller, r *htt
 	if err != nil {
 		return 0, nil, err
 	}
+	s.kickSystem1(ctx, c.HouseholdID, c.MemberID) // new payments: decide them once this commits
 	// A card bill payment waiting for its bank debit: pair it now if this batch brought that debit
 	// (or the card side), so the debit isn't asked about as spending.
 	var waiting bool

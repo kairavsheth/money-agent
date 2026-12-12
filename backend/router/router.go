@@ -38,6 +38,7 @@ type Call struct {
 	Schema    json.RawMessage // KindJSON tasks: the output schema, with x-literal marks
 	Audio     []byte          // KindASR tasks
 	AudioMIME string
+	Questions []Question // KindDecide tasks: Input is the state (JSON or text)
 }
 
 // Result is a validated answer.
@@ -48,6 +49,9 @@ type Result struct {
 	Embedding  []float32
 	Confidence *float64
 	StepUps    int // how many models failed before this one (a failed route of the same model is not one)
+	// Decision (KindDecide): question name -> option id -> probability. Only listed options, each
+	// question's options summing to 1 (a yes/no question has "yes" alone).
+	Decision map[string]map[string]float64
 }
 
 // Attempt is one model tried, for errors and logs.
@@ -144,11 +148,15 @@ func (r *Router) Run(ctx context.Context, c Call) (*Result, error) {
 		if len(c.Audio) == 0 {
 			return nil, fmt.Errorf("router: task %s needs audio", c.Task)
 		}
+	case KindDecide:
+		if err := checkQuestions(c.Questions); err != nil {
+			return nil, fmt.Errorf("router: task %s: %w", c.Task, err)
+		}
 	}
 	if t.Risk == RiskMoney && c.Subject == "" {
 		return nil, fmt.Errorf("router: money task %s needs a subject", c.Task)
 	}
-	inTokens := estimateTokens(c.System, c.Input)
+	inTokens := estimateTokens(c.System, c.Input, questionsText(c.Questions))
 	st, err := r.state(ctx, t)
 	if err != nil {
 		return nil, err
@@ -161,7 +169,7 @@ func (r *Router) Run(ctx context.Context, c Call) (*Result, error) {
 		for _, rt := range m.Routes {
 			via := m.Via(rt)
 			req := Request{Model: via, Kind: kind, System: c.System, Input: c.Input, Schema: wire,
-				MaxTokens: t.MaxTokens, Audio: c.Audio, AudioMIME: c.AudioMIME}
+				MaxTokens: t.MaxTokens, Audio: c.Audio, AudioMIME: c.AudioMIME, Questions: c.Questions}
 			res, rec := r.attempt(ctx, t, req, sch)
 			rec.HouseholdID, rec.Task, rec.Subject, rec.Attempt = c.HouseholdID, t.ID, c.Subject, n
 			n++
@@ -185,7 +193,7 @@ func (r *Router) Run(ctx context.Context, c Call) (*Result, error) {
 				break routes // the model answered badly: another route serves the same model, so step up
 			}
 			out := &Result{CallID: id, Model: m.ID, Output: res.Output, Embedding: res.Embedding,
-				Confidence: rec.Confidence, StepUps: mi}
+				Confidence: rec.Confidence, StepUps: mi, Decision: res.Decision}
 			r.maybeShadow(ctx, t, c, m, id, inTokens, st)
 			return out, nil
 		}
@@ -263,6 +271,10 @@ func (r *Router) attempt(ctx context.Context, t Task, req Request, sch *schema) 
 		return resp, rec
 	}
 	rec.Outcome = OutcomeOK
+	if req.Kind == KindDecide {
+		resp.Decision = nil
+		_ = json.Unmarshal(rec.Output, &resp.Decision) // the cleaned answer validate stored
+	}
 	return resp, rec
 }
 
@@ -274,6 +286,13 @@ func validate(t Task, req Request, resp Response, sch *schema, rec *callRecord) 
 		if len(resp.Embedding) == 0 {
 			return errors.New("empty embedding")
 		}
+		return nil
+	case KindDecide:
+		d, err := cleanDecision(req.Questions, resp.Decision)
+		if err != nil {
+			return err
+		}
+		rec.Output, _ = json.Marshal(d)
 		return nil
 	case KindASR:
 		var s string
@@ -335,7 +354,7 @@ func clip(s string, n int) string {
 // returned: shadowing must not affect the live answer.
 func (r *Router) maybeShadow(ctx context.Context, t Task, c Call, winner Model, liveID int64, inTokens int, st State) {
 	rate := t.shadowRate()
-	if rate <= 0 || len(c.Audio) > 0 || r.rand() >= rate {
+	if rate <= 0 || len(c.Audio) > 0 || len(c.Questions) > 0 || r.rand() >= rate {
 		return
 	}
 	m, ok := PickShadow(r.Cfg, t, winner, inTokens, st)

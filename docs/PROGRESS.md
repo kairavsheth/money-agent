@@ -841,3 +841,20 @@ Packages `backend/invtrack` (run by the daily settlements job after `ReconcileFu
   member edits and presses send there. Gmail stays read-only; the server never sends mail. No migration.
   App 0.19.0.
 - Splitwise writes after confirmation were already built in #59.
+
+## System 1 stages A and B: graph, decisions, chips, order, look-alikes (built, synthetic data only)
+
+Kairav, 2026-12-11, design doc "System 1 model driving the app UI" (points 1 to 7 decided). Migration 210.
+
+- `assoc` edge table kept by a trigger on `txn_proposal` (same transaction as filing, re-filing takes the old
+  edges out), backfilled from every filed payment. Embeddings only for payees never filed.
+- Router: `decide` kind for System One models (`router/decide.go`), Workers AI request `{state, questions}` read
+  leniently (the published examples differ on the envelope). Models `clef` (`@cf/cloudflare/clef`) and `jev`
+  (`@cf/typesafe/jev`, the id is unconfirmed; a wrong id errors and steps to the rules). Task `s1_decide`,
+  fixed order Clef then Jev. Workers AI is billed past the free neurons (Kairav), so there is no daily-share cap.
+- `backend/system1`: state builder, decisions logged in `s1_decision` (with the member's outcome), card order in
+  `s1_order`. Runs after phone syncs and in the `system1` /tick job; Home never waits on it.
+- Live for chips, card order below the pinned safety band, and look-alike grouping (`payment_group` card, no app
+  change: built from existing blocks and actions). Auto-fill (stage C) is off.
+- Tests: graph and decay (`system1`), decision parsing and step-up (`router/decide_test.go`), chip count and
+  dropped ids, grouping (`home/s1_test.go`), pinned order (`cards`), and the API flow from sync to one-tap filing.

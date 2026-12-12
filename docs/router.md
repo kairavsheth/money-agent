@@ -24,6 +24,14 @@ case err != nil:                           // a programming or database error
 `res.Output` is a validated JSON object, `res.Model` the model that produced it, `res.CallID` its
 `model_call` row. Never fall back to a default when the router fails.
 
+## Decisions (System One models)
+
+Tasks that need `decisions` (`s1_decide`) take `Call.Questions` and a state in `Call.Input`. Each question is
+`noul` (yes/no), `choice` (2 to 255 options with descriptions) or `score` (2 to 10 levels). `res.Decision` is
+question → option id → probability: only listed options, each choice or score adding up to 1, a yes/no as
+`"yes"`. An answer that leaves a question out is invalid and steps up. Output tokens are free; input tokens are
+logged and priced as usual.
+
 ## Tool loops (conversation tasks)
 
 `agent_daily`, `chat`, `chat_deep` and `weekly_review` run as tool loops through `RunTools`: the model

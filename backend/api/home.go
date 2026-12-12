@@ -26,6 +26,7 @@ import (
 	"github.com/kairavsheth/money-agent/backend/settle"
 	"github.com/kairavsheth/money-agent/backend/sources"
 	"github.com/kairavsheth/money-agent/backend/splitwise"
+	"github.com/kairavsheth/money-agent/backend/system1"
 	"github.com/kairavsheth/money-agent/backend/taxview"
 )
 
@@ -50,6 +51,17 @@ func (s *Server) homeFeed(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
+	out, err := s.buildHome(ctx, c, true)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, 200, out)
+}
+
+// buildHome builds the member's Home: its cards ranked (by System 1's stored order below the pinned
+// safety band when useS1, else by the rules alone) and, with glance, the figures on top.
+func (s *Server) buildHome(ctx context.Context, c auth.Caller, useS1 bool) (home.Home, error) {
 	now := s.now()
 	var props []capture.Proposal
 	var members []home.Member
@@ -58,8 +70,11 @@ func (s *Server) homeFeed(w http.ResponseWriter, r *http.Request) {
 	var prior map[string][]home.ForCount
 	var hints map[int64]people.Hint
 	var splits map[string][]home.Past
-	err = db.InTx(ctx, s.Sys, func(tx pgx.Tx) error {
+	var s1 map[int64]home.S1Payment
+	var order cards.S1Order
+	err := db.InTx(ctx, s.Sys, func(tx pgx.Tx) error {
 		cc := capture.Caller{HouseholdID: c.HouseholdID, MemberID: c.MemberID, DeviceID: c.DeviceID}
+		var err error
 		if props, err = capture.ListProposals(ctx, tx, cc, "pending", 200); err != nil {
 			return err
 		}
@@ -88,6 +103,15 @@ func (s *Server) homeFeed(w http.ResponseWriter, r *http.Request) {
 		if splits, err = splitPrior(ctx, tx, c.HouseholdID, c.MemberID, now); err != nil {
 			return err
 		}
+		// System 1's stored decisions and order (worked out ahead of time; nothing here calls a model).
+		if s1, err = system1.LoadPayments(ctx, tx, c.HouseholdID, ids); err != nil {
+			return err
+		}
+		if useS1 {
+			if order, _, err = system1.LoadOrder(ctx, tx, c.MemberID); err != nil {
+				return err
+			}
+		}
 		rep, err := settle.Compute(ctx, tx, c.HouseholdID)
 		if err != nil {
 			return err
@@ -103,8 +127,7 @@ func (s *Server) homeFeed(w http.ResponseWriter, r *http.Request) {
 		return nil
 	})
 	if err != nil {
-		s.fail(w, err)
-		return
+		return home.Home{}, err
 	}
 	var out home.Home
 	err = db.AsMember(ctx, s.App, c.HouseholdID, c.MemberID, func(tx pgx.Tx) error {
@@ -112,7 +135,10 @@ func (s *Server) homeFeed(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		env := home.Env{Members: members, Me: c.MemberID, History: hist, ForPrior: prior, SplitPrior: splits, People: hints}
+		env := home.Env{Members: members, Me: c.MemberID, History: hist, ForPrior: prior, SplitPrior: splits, People: hints, S1: s1}
+		if env.NoGroup, err = splitGroups(ctx, tx); err != nil {
+			return err
+		}
 		running, err := contexts.List(ctx, tx, c.HouseholdID, c.MemberID, "active", contexts.Today(now))
 		if err != nil {
 			return err
@@ -141,12 +167,13 @@ func (s *Server) homeFeed(w http.ResponseWriter, r *http.Request) {
 				out.Cards = append(out.Cards, home.TaxRulesCard(n, now))
 			}
 		}
-		// Order by the ranker's fixed rules and what the member did with cards over the last 60 days.
+		// Order by the ranker's fixed rules and what the member did with cards over the last 60 days,
+		// then (below the pinned safety band) by System 1's stored scores.
 		st, err := cards.LoadStats(ctx, tx, s.Sys, c.HouseholdID, now.AddDate(0, 0, -60))
 		if err != nil {
 			return err
 		}
-		out.Cards = cards.Rank(out.Cards, st, now)
+		out.Cards = cards.ApplyS1(cards.Rank(out.Cards, st, now), order)
 
 		from, to, _ := dictation.Window("month", now)
 		spent, n, err := dictation.Spent(ctx, tx, from, to)
@@ -184,14 +211,12 @@ func (s *Server) homeFeed(w http.ResponseWriter, r *http.Request) {
 		return nil
 	})
 	if err != nil {
-		s.fail(w, err)
-		return
+		return home.Home{}, err
 	}
 	if err := addCardBadges(ctx, s, c.HouseholdID, out.Cards); err != nil {
-		s.fail(w, err)
-		return
+		return home.Home{}, err
 	}
-	writeJSON(w, 200, out)
+	return out, nil
 }
 
 // addCardBadges puts the source icons and place on each payment card (read for the household:
@@ -413,7 +438,10 @@ func (s *Server) cardEnv(ctx context.Context, tx pgx.Tx, c capture.Caller, pid i
 	if env.Categories, err = usedCategories(ctx, tx, c.HouseholdID); err != nil {
 		return env, err
 	}
-	env.Splitwise, err = splitwise.Contacts(ctx, tx, c.MemberID)
+	if env.Splitwise, err = splitwise.Contacts(ctx, tx, c.MemberID); err != nil {
+		return env, err
+	}
+	env.S1, err = system1.LoadPayments(ctx, tx, c.HouseholdID, []int64{pid})
 	return env, err
 }
 
@@ -763,6 +791,9 @@ func (s *Server) cardEvents(ctx context.Context, tx pgx.Tx, c auth.Caller, r *ht
 	n, err := cards.Record(ctx, tx, c.HouseholdID, c.MemberID, body.Events)
 	if err != nil {
 		return 0, nil, err
+	}
+	if n > 0 {
+		s.kickSystem1(ctx, c.HouseholdID, c.MemberID) // cards were answered: re-decide and re-order
 	}
 	return 200, map[string]any{"recorded": n}, nil
 }

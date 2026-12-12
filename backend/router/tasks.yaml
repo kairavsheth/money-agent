@@ -172,3 +172,16 @@ tasks:
     shadow_rate: 0
     fixed: true
     candidates: [claude-sonnet-5-5]
+
+  # System 1 (backend/system1): which chip, how many, which look-alike payments are one, and the order
+  # of Home's cards below the pinned safety band. Run ahead of time on new events and stored; Home
+  # never waits on it. Every failure falls back to the rules, so nothing here can block a card.
+  - id: s1_decide
+    needs: [decisions]
+    risk: context
+    latency_ms: 1000
+    timeout_ms: 8000
+    quality_floor: 0.90
+    shadow_rate: 0
+    fixed: true                   # Clef, then Jev (Kairav chose the order)
+    candidates: [clef, jev]

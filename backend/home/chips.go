@@ -81,6 +81,8 @@ type Ask struct {
 	Steps []Step `json:"steps"`
 	// P1: how likely the top answer is (0 for a payee never filed), for ordering cards.
 	P1 float64 `json:"p1"`
+	// By: "system1" when System 1's probabilities chose the chips (else the counting rules).
+	By string `json:"by,omitempty"`
 	// Note: a line about the person on the other side ("Ravi owes you ₹5,000", "Ravi gave you
 	// ₹5,100 at the wedding, Feb 2025"), shown under the question.
 	Note string `json:"note,omitempty"`
@@ -203,28 +205,8 @@ func buildAsk(p capture.Proposal, t *Txn, env Env) Ask {
 	if spend && len(plans) > 0 {
 		a.Slots = append(a.Slots, SlotContext)
 	}
-	active := map[int64]bool{}
-	for _, pl := range env.Plans {
-		active[pl.ID] = true
-	}
-
 	// The whole answers this payee was filed with before.
-	var list []cand
-	for _, h := range hist {
-		f := Fills{SlotCategory: h.Category}
-		if spend {
-			if h.For != "" {
-				f[SlotFor] = h.For
-			}
-			if h.For == "shared" && h.Split != "" {
-				f[SlotSplit] = h.Split
-			}
-			if h.ContextID != 0 && active[h.ContextID] && len(plans) > 0 {
-				f[SlotContext] = strconv.FormatInt(h.ContextID, 10)
-			}
-		}
-		list = append(list, cand{fills: f, w: weight(h.AgeDays), n: 1})
-	}
+	list := histCands(hist, spend, plans, env)
 	ranked, total := rank(list)
 	if total > 0 {
 		a.P1 = ranked[0].w / total
@@ -264,6 +246,8 @@ func buildAsk(p capture.Proposal, t *Txn, env Env) Ask {
 				a.Chips = append(a.Chips, Chip{Label: chipLabel(c.fills, env, names, true), Fills: c.fills, P: round(c.w / total)})
 			}
 		}
+	} else if d, ok := env.S1[p.ID]; ok && s1Ask(&a, d, ranked, env, names) {
+		// System 1 gave the probabilities; Go checked every answer against the candidates.
 	} else {
 		chips, sure := pick(ranked, total, len(hist))
 		switch {
@@ -315,6 +299,10 @@ func buildAsk(p capture.Proposal, t *Txn, env Env) Ask {
 		}
 		for _, o := range cats {
 			addCat(o.Key)
+		}
+		if d, ok := env.S1[p.ID]; ok && len(d.Categories) > 0 && !filed {
+			// System 1's order for the categories it was asked about; the rest keep theirs after them.
+			sort.SliceStable(order, func(i, j int) bool { return d.Categories[order[i].Key] > d.Categories[order[j].Key] })
 		}
 		if person {
 			// Money with a person: the loan and gift answers, first for a payee never filed before,
