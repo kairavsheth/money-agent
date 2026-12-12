@@ -150,6 +150,7 @@ Keys in the bundle:
 | `ANTHROPIC_API_KEY` | Claude API | at least one of Claude API / Bedrock |
 | `BEDROCK_ACCESS_KEY_ID`, `BEDROCK_SECRET_ACCESS_KEY` | IAM user keys for Bedrock (or one `BEDROCK_API_KEY` instead) | see *Amazon Bedrock* |
 | `WORKERS_AI_TOKEN` | Cloudflare API token with Workers AI read | for Qwen, embeddings, Whisper |
+| `AI_GATEWAY_API_KEY` | Vercel AI Gateway key (optional `AI_GATEWAY_ZDR=1` line too) | see *Vercel AI Gateway* |
 
 ```sh
 # Write the KEY=value lines to a file outside the repo (drop the ones you don't use, e.g. the
@@ -365,6 +366,29 @@ The variables are `BEDROCK_`-prefixed on purpose, so they never mix with the R2 
 Bedrock routes are skipped like any unconfigured provider. The first call with a new output schema
 can take up to about 90 seconds while Bedrock compiles it (cached for 24 hours after); a call that
 times out meanwhile falls through to the next route or model as usual.
+
+## Vercel AI Gateway (optional AI provider)
+
+One key reaches many vendors; every Vercel team gets USD 5 of free gateway credit a month. In
+`backend/router/models.yaml` the gateway is the backup route of Gemma 4 26B, gpt-oss-120b and the
+Qwen3 0.6B embeddings (Workers AI first, so the gateway takes over when Workers AI is out of its
+daily neurons, errors or rate limits), and the third route of Claude Haiku and Sonnet (through the
+gateway's Anthropic Messages API, so tool loops work). The `vercel` provider cap is USD 5, the free
+credit, so it never bills on its own.
+
+Every call sets `providerOptions.gateway.disallowPromptTraining`, so the gateway only routes to
+vendors that don't train on prompts (for Gemma it skips Novita, for example); a model with no such
+vendor fails and the router moves on. `AI_GATEWAY_ZDR=1` also asks for zero data retention, which
+Vercel offers to Pro teams or teams that bought credits: leave it off on a free Hobby team, where
+calls asking for it may be refused. The "-free" promotional models (for example `nvidia/nemotron-3.5-lightning-free`)
+may keep prompts for training and are deliberately not listed. System One models (Clef, Jev) and
+Whisper stay Workers AI only.
+
+1. vercel.com, signed in, **AI Gateway**, **API Keys**, **Create key**. Copy it once.
+2. Add a line `AI_GATEWAY_API_KEY=<key>` to the `BACKEND_ENV` bundle (a new version of the same
+   secret, then disable the old version to stay inside the free six) and redeploy.
+3. Check `model_call` for rows with provider `vercel` after the next Workers AI outage, and the
+   gateway's own usage page for credit left.
 
 ## Email intake
 
