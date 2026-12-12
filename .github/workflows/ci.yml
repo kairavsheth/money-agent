@@ -25,7 +25,12 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install -r requirements-books.txt
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends poppler-utils
+      # The runner image lists Microsoft's package repo, which answered 403 on 2026-12-12 and failed the
+      # whole job before any test ran. Only Ubuntu's own archive is needed for poppler-utils.
+      - run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources
+          sudo apt-get update || echo "apt-get update reported errors; installing from what was fetched"
+          sudo apt-get install -y --no-install-recommends poppler-utils
       - name: gofmt
         run: test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
       - run: go vet ./...

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -81,7 +82,9 @@ func (s *Server) decidePending(ctx context.Context, hh, member int64, limit int)
 			    WHERE h.household_id = t.household_id AND h.merchant_key = t.merchant_key AND h.id <> t.id
 			      AND ((h.status IN ('confirmed','edited') AND h.decided_at > d.created_at)
 			        OR (h.status = 'pending' AND h.member_id = t.member_id AND h.created_at > d.created_at))))
-			ORDER BY t.id DESC LIMIT $4`, hh, member, s.now(), limit)
+			ORDER BY EXISTS (SELECT 1 FROM txn_proposal o WHERE o.household_id = t.household_id AND o.member_id = t.member_id
+			    AND o.merchant_key = t.merchant_key AND o.status = 'pending' AND o.id <> t.id) DESC, t.id DESC
+			LIMIT $4`, hh, member, s.now(), limit)
 		if err != nil {
 			return err
 		}
@@ -94,19 +97,17 @@ func (s *Server) decidePending(ctx context.Context, hh, member int64, limit int)
 	var ins []system1.PaymentIn
 	err = db.InTx(ctx, s.Sys, func(tx pgx.Tx) error {
 		c := capture.Caller{HouseholdID: hh, MemberID: member}
-		props, err := capture.ListProposals(ctx, tx, c, "pending", 200)
-		if err != nil {
-			return err
-		}
-		want := map[int64]bool{}
-		for _, id := range ids {
-			want[id] = true
-		}
+		// By id: a member with hundreds of open payments (a backfill) has more than any list page holds.
 		var list []capture.Proposal
-		for _, p := range props {
-			if want[p.ID] {
-				list = append(list, p)
+		for _, id := range ids {
+			p, err := capture.GetProposal(ctx, tx, c, id)
+			if errors.Is(err, capture.ErrNotFound) {
+				continue
 			}
+			if err != nil {
+				return err
+			}
+			list = append(list, p)
 		}
 		if len(list) == 0 {
 			return nil
@@ -136,15 +137,38 @@ func (s *Server) decidePending(ctx context.Context, hh, member int64, limit int)
 	if err != nil {
 		return 0, err
 	}
-	n := 0
+	// A few at a time: a backlog (hundreds of payments from a backfill) clears in a few ticks.
+	var (
+		mu    sync.Mutex
+		n     int
+		first error
+		wg    sync.WaitGroup
+	)
+	sem := make(chan struct{}, decideParallel)
 	for _, in := range ins {
-		if err := s.System1.DecidePayment(ctx, in); err != nil {
-			return n, err
+		if ctx.Err() != nil {
+			break
 		}
-		n++
+		sem <- struct{}{}
+		wg.Add(1)
+		go func(in system1.PaymentIn) {
+			defer func() { <-sem; wg.Done() }()
+			err := s.System1.DecidePayment(ctx, in)
+			mu.Lock()
+			defer mu.Unlock()
+			if err == nil {
+				n++
+			} else if first == nil {
+				first = err
+			}
+		}(in)
 	}
-	return n, nil
+	wg.Wait()
+	return n, first
 }
+
+// decideParallel: decisions in flight at once.
+const decideParallel = 4
 
 // s1Names labels the graph's ids for the model's state.
 func s1Names(env home.Env) map[string]string {
@@ -203,7 +227,7 @@ func (s *Server) RunSystem1(ctx context.Context, hh int64, until time.Time) (any
 		if ctx.Err() != nil {
 			break
 		}
-		n, err := s.decidePending(ctx, hh, m, 30)
+		n, err := s.decidePending(ctx, hh, m, 300)
 		out["decided"] += n
 		if err != nil && ctx.Err() == nil {
 			return out, err
