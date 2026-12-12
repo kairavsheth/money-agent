@@ -117,5 +117,31 @@ models:
     status: active
     latency_ms: 8000
 
-# Jev (calibrated yes/no and pick-one decisions) is optional and shadow-only. Add it here with
-# status candidate once it has a provider client.
+  # System One decision models (Kairav, 2026-12-11): typed questions in, a calibrated probability
+  # per allowed option out, no text; output tokens are free. Clef first, then Jev, then the rules.
+  # Both on Workers AI (billed past the free 10k neurons a day; Kairav agreed 2026-12-11).
+  - id: clef
+    provider: workers_ai
+    endpoint: "@cf/cloudflare/clef"
+    price_in: "0.24"
+    price_out: "0"
+    context_tokens: 32768
+    capabilities: [decisions]
+    privacy: {region: cloudflare-global, retention: none}
+    quota: {free_daily: "10000 neurons", requests_per_minute: 300}
+    status: active
+    latency_ms: 210
+
+  # Jev on Workers AI. The model id is not confirmed from Cloudflare's catalog: a wrong id answers an
+  # error, which the router logs and steps past to the rules.
+  - id: jev
+    provider: workers_ai
+    endpoint: "@cf/typesafe/jev"
+    price_in: "0.042"
+    price_out: "0"
+    context_tokens: 32768
+    capabilities: [decisions]
+    privacy: {region: cloudflare-global, retention: none}
+    quota: {free_daily: "10000 neurons", requests_per_minute: 300}
+    status: active
+    latency_ms: 520

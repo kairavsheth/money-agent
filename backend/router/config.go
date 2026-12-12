@@ -30,9 +30,11 @@ const (
 	CapReasoning   = "reasoning"
 	CapEmbeddings  = "embeddings"
 	CapASR         = "asr"
+	// CapDecisions: a System One decision model (typed questions in, probabilities out).
+	CapDecisions = "decisions"
 )
 
-var knownCaps = []string{CapJSONSchema, CapTools, CapLongContext, CapReasoning, CapEmbeddings, CapASR}
+var knownCaps = []string{CapJSONSchema, CapTools, CapLongContext, CapReasoning, CapEmbeddings, CapASR, CapDecisions}
 
 // Model statuses. A candidate model only runs in shadow until it is promoted on a task.
 const (
@@ -232,6 +234,8 @@ func (t Task) kind() Kind {
 		return KindEmbed
 	case slices.Contains(t.Needs, CapASR):
 		return KindASR
+	case slices.Contains(t.Needs, CapDecisions):
+		return KindDecide
 	}
 	return KindJSON
 }

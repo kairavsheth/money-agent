@@ -16,6 +16,7 @@ import (
 	"github.com/kairavsheth/money-agent/backend/config"
 	"github.com/kairavsheth/money-agent/backend/dictation"
 	"github.com/kairavsheth/money-agent/backend/migrate"
+	"github.com/kairavsheth/money-agent/backend/system1"
 )
 
 func main() {
@@ -74,6 +75,9 @@ func main() {
 	if rt, err := config.Router(sys, log); err == nil && len(rt.Providers) > 0 {
 		s.Dictation.Models = dictation.RouterModels{R: rt}
 		s.Agent = &agent.Agent{Sys: sys, App: app, Models: rt, Log: log}
+		// System 1: chips, look-alike groups and card order, decided ahead of time (Clef, then Jev).
+		s.System1 = &system1.Engine{Sys: sys, Models: rt, Log: log}
+		runner.System1 = s.RunSystem1
 	}
 	srv := &http.Server{Addr: ":" + env.Port, Handler: s.Handler(), ReadHeaderTimeout: 10 * time.Second}
 	go func() {

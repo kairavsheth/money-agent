@@ -76,3 +76,25 @@ func TestMoneyTerm(t *testing.T) {
 		t.Fatal("money term")
 	}
 }
+
+// Below the pinned safety band System 1 alone orders; a card it hasn't scored keeps its rule score.
+func TestApplyS1PinsSafety(t *testing.T) {
+	now := time.Date(2026, 12, 11, 9, 0, 0, 0, time.UTC)
+	list := Rank([]home.Card{
+		{ID: "bill", Kind: "bill_due", At: now},
+		{ID: "goal", Kind: "goal_found", At: now},
+		{ID: "pay", Kind: "new_spend", At: now},
+		{ID: "new", Kind: "context_proposed", At: now},
+	}, Stats{}, now)
+	out := ApplyS1(list, S1Order{Scores: map[string]float64{"goal": 0.95, "pay": 0.1}, Why: map[string]string{"goal": "Needs you now"}})
+	var ids []string
+	for _, c := range out {
+		ids = append(ids, c.ID)
+	}
+	if ids[0] != "bill" || ids[1] != "goal" || ids[len(ids)-1] != "pay" || out[1].Why != "Needs you now" {
+		t.Fatalf("order %v", ids)
+	}
+	if got := ApplyS1(list, S1Order{}); got[0].ID != list[0].ID || len(got) != len(list) {
+		t.Fatal("no scores must keep the rules' order")
+	}
+}

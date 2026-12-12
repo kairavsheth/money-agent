@@ -29,6 +29,8 @@ const (
 //     content:[{type:"output_text",text}]}], usage:{input_tokens, output_tokens}} (gpt-oss). All are handled.
 //   - embeddings (qwen3-embedding): {text: [input]} -> result {data: [[...]], shape: [n, d]}.
 //   - ASR (whisper-large-v3-turbo): {audio: <base64 string>} -> result {text, transcription_info:{duration}}.
+//   - decisions (Clef, Jev): {state, questions:{name:{type, instructions, criteria}}} -> result with a
+//     probability per option of every question (read leniently, decide.go). Output tokens are free.
 type WorkersAI struct {
 	AccountID string
 	Token     string
@@ -78,6 +80,11 @@ func (w *WorkersAI) Call(ctx context.Context, req Request) (Response, error) {
 		}
 	case KindEmbed:
 		body = map[string]any{"text": []string{req.Input}}
+	case KindDecide:
+		if len(req.Questions) == 0 {
+			return Response{}, &ProviderError{Provider: "workers_ai", Msg: "no questions"}
+		}
+		body = decisionBody(req.Input, req.Questions)
 	case KindASR:
 		if len(req.Audio) == 0 {
 			return Response{}, &ProviderError{Provider: "workers_ai", Msg: "no audio provided"}
@@ -135,6 +142,15 @@ func (w *WorkersAI) Call(ctx context.Context, req Request) (Response, error) {
 		return w.parseEmbed(resp.StatusCode, env.Result, req)
 	case KindASR:
 		return w.parseASR(resp.StatusCode, env.Result)
+	case KindDecide:
+		d, in, err := parseDecision(env.Result, req.Questions)
+		if err != nil {
+			return Response{}, w.fail(resp.StatusCode, err.Error())
+		}
+		if in == 0 {
+			in = estimateTokens(req.Input, questionsText(req.Questions))
+		}
+		return Response{Decision: d, TokensIn: in}, nil
 	}
 	return w.parseJSON(resp.StatusCode, env.Result, req)
 }

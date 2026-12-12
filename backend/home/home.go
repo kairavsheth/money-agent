@@ -93,6 +93,8 @@ type Card struct {
 	// card, which can't be muted or faded, only snoozed to a date.
 	Why   string `json:"-"`
 	Fixed bool   `json:"-"`
+	// Score: the rule ranker's score (backend/cards), the fallback when System 1 has none.
+	Score float64 `json:"-"`
 }
 
 // Reply is where a card's free-text answer goes.
@@ -141,6 +143,11 @@ type Env struct {
 	// People: for payments with a person (not a business), who they are, open loans with them and
 	// what they gave last (backend/people).
 	People map[int64]people.Hint
+	// S1: System 1's stored decision for each pending payment (backend/system1); a payment without
+	// one gets the counting rules.
+	S1 map[int64]S1Payment
+	// NoGroup: look-alike groups the member split up ("One at a time"), by card id.
+	NoGroup map[string]bool
 }
 
 // InboxItem is an open inbox row the member can see.
@@ -190,7 +197,7 @@ func CardsFor(props []capture.Proposal, items []InboxItem, env Env) []Card {
 		return out[i].At.After(out[j].At)
 	})
 	orderPayments(out)
-	return out
+	return groupLookAlikes(out, props, env)
 }
 
 // orderPayments reorders the payment cards within each rank by urgency (how unsure the guess is

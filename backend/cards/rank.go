@@ -54,7 +54,7 @@ var low = map[string]bool{
 	"allowance_budget": true, "warranty_ending": true, "context_budget": true,
 }
 
-var payment = map[string]bool{"new_spend": true, "who_made": true, "shared_payment": true}
+var payment = map[string]bool{"new_spend": true, "who_made": true, "shared_payment": true, "payment_group": true}
 
 // ClassOf is the ranker's class for a card kind.
 func ClassOf(kind string) Class {
@@ -219,8 +219,43 @@ func Rank(list []home.Card, st Stats, now time.Time) []home.Card {
 	res := make([]home.Card, len(out))
 	for i, x := range out {
 		res[i] = x.c
+		res[i].Score = x.s
 	}
 	return res
+}
+
+// S1Order is System 1's stored order for a member: a 0..1 score per card id, worked out ahead of
+// time (backend/system1).
+type S1Order struct {
+	Scores map[string]float64
+	// Why: per card id, the line its ⋮ menu shows.
+	Why map[string]string
+}
+
+// ApplyS1 orders ranked cards (Rank's output) with System 1 (Kairav 2026-12-11, point 5): safety and
+// deadline cards stay pinned at the top in the rules' order; below them System 1's score alone sets
+// the order. A card System 1 hasn't scored yet (it arrived after the last run) keeps its rule score
+// until the next run, so nothing waits on a model. Without any stored scores the rules' order stands.
+func ApplyS1(list []home.Card, o S1Order) []home.Card {
+	if len(o.Scores) == 0 {
+		return list
+	}
+	var pinned, rest []home.Card
+	for _, c := range list {
+		if c.Fixed {
+			pinned = append(pinned, c)
+			continue
+		}
+		if s, ok := o.Scores[c.ID]; ok {
+			if w := o.Why[c.ID]; w != "" {
+				c.Why = w
+			}
+			c.Score = s
+		}
+		rest = append(rest, c)
+	}
+	sort.SliceStable(rest, func(i, j int) bool { return rest[i].Score > rest[j].Score })
+	return append(pinned, rest...)
 }
 
 // learned: the member's own act rate for the kind once there's enough, else the household's.

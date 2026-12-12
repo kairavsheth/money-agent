@@ -30,6 +30,7 @@ import (
 	"github.com/kairavsheth/money-agent/backend/oblig"
 	"github.com/kairavsheth/money-agent/backend/secrets"
 	"github.com/kairavsheth/money-agent/backend/splitwise"
+	"github.com/kairavsheth/money-agent/backend/system1"
 	"github.com/kairavsheth/money-agent/backend/tick"
 )
 
@@ -58,8 +59,11 @@ type Server struct {
 	Agent *agent.Agent
 	// AppFiles holds the Android app's releases (/app/...); nil answers 404.
 	AppFiles AppFiles
-	Now      func() time.Time
-	Log      *slog.Logger
+	// System1 decides chips, look-alike groups and card order ahead of time (backend/system1); nil
+	// or without models: the rules decide.
+	System1 *system1.Engine
+	Now     func() time.Time
+	Log     *slog.Logger
 }
 
 func (s *Server) now() time.Time {
@@ -87,6 +91,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /inbox", s.member(s.inbox))
 	mux.HandleFunc("GET /balances", s.member(s.balances))
 	mux.HandleFunc("POST /events", s.system(s.events))
+	mux.HandleFunc("POST /proposals/group/file", s.system(s.fileGroup))
+	mux.HandleFunc("POST /proposals/group/split", s.system(s.splitGroup))
+	mux.HandleFunc("POST /proposals/group/reply", s.system(s.replyToGroup))
 	mux.HandleFunc("POST /answers", s.system(s.answers))
 	mux.HandleFunc("GET /proposals", s.system(s.proposals))
 	mux.HandleFunc("POST /proposals/{id}/ask", s.system(s.askMember))
@@ -186,6 +193,7 @@ func (s *Server) member(h memberHandler) http.HandlerFunc {
 		}
 		var status int
 		var out any
+		ctx, after := withAfter(ctx)
 		err = db.AsMember(ctx, s.App, c.HouseholdID, c.MemberID, func(tx pgx.Tx) (err error) {
 			status, out, err = h(ctx, tx, c, r)
 			return
@@ -194,6 +202,7 @@ func (s *Server) member(h memberHandler) http.HandlerFunc {
 			s.fail(w, err)
 			return
 		}
+		after.run(ctx)
 		writeJSON(w, status, out)
 	}
 }
