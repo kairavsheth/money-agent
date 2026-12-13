@@ -309,6 +309,56 @@ class MainViewModel @Inject constructor(
         "Saved. Locked statements are tried again within 15 minutes."
     }
 
+    // ---- Family info: medical claims and the emergency list (open to every member) ----
+
+    private val _claims = MutableStateFlow<money.agent.core.api.ClaimList?>(null)
+    val claims: StateFlow<money.agent.core.api.ClaimList?> = _claims
+    private val _emergency = MutableStateFlow<money.agent.core.api.EmergencyList?>(null)
+    val emergency: StateFlow<money.agent.core.api.EmergencyList?> = _emergency
+
+    fun refreshFamilyInfo() = work {
+        val api = engine.api() ?: return@work "Register this phone first"
+        _claims.value = api.claims()
+        _emergency.value = api.emergency()
+        null
+    }
+
+    fun addClaim(c: money.agent.core.api.ClaimInput) = work {
+        val api = engine.api() ?: return@work "Register this phone first"
+        api.addClaim(c)
+        _claims.value = api.claims()
+        "Added. I'll follow it from the insurer's messages."
+    }
+
+    fun updateClaim(id: Long, c: money.agent.core.api.ClaimInput) = work {
+        val api = engine.api() ?: return@work "Register this phone first"
+        api.updateClaim(id, c)
+        _claims.value = api.claims()
+        null
+    }
+
+    /** claim | cashless | no */
+    fun answerClaim(id: Long, answer: String) = work {
+        val api = engine.api() ?: return@work "Register this phone first"
+        api.answerClaim(id, answer)
+        _claims.value = api.claims()
+        null
+    }
+
+    fun saveEmergency(id: Long?, i: money.agent.core.api.EmergencyInput) = work {
+        val api = engine.api() ?: return@work "Register this phone first"
+        if (id == null) api.addEmergency(i) else api.updateEmergency(id, i)
+        _emergency.value = api.emergency()
+        "Saved for the family"
+    }
+
+    fun removeEmergency(id: Long) = work {
+        val api = engine.api() ?: return@work "Register this phone first"
+        api.removeEmergency(id)
+        _emergency.value = api.emergency()
+        null
+    }
+
     // ---- Subscriptions and autopay mandates ----
 
     private val _subs = MutableStateFlow<SubscriptionList?>(null)

@@ -77,7 +77,7 @@ class CapturePolicy(
                 // An unknown business header (a bank we have no template for yet) that reads like a
                 // transaction: captured unparsed so the backend's fallback can read it. A biller's
                 // or insurer's due notice goes up unparsed too (H1).
-                else -> looksLikeTxn(text) || looksLikeNotice(text)
+                else -> looksLikeTxn(text) || looksLikeNotice(text) || looksLikeClaim(text)
             }
         }
     }
@@ -96,6 +96,14 @@ class CapturePolicy(
         RegexOption.IGNORE_CASE,
     )
     private val creditCard = Regex("""\bcredit ?card\b|\bcard (?:ending|no|xx)""", RegexOption.IGNORE_CASE)
+
+    private val claimWord = Regex("""\bclaim\b|pre-?auth|cashless""", RegexOption.IGNORE_CASE)
+    private val claimHealth = Regex("""health|medi ?claim|hospital|patient|\btpa\b|insur""", RegexOption.IGNORE_CASE)
+    private val claimPromo = Regex("""claim (?:your|now|free|the offer|reward|cashback|voucher|coupon|bonus)""", RegexOption.IGNORE_CASE)
+
+    /** A health-insurance claim update from an insurer or TPA (L1): registered, query, approved, settled, rejected. */
+    fun looksLikeClaim(text: String): Boolean =
+        claimWord.containsMatchIn(text) && claimHealth.containsMatchIn(text) && !claimPromo.containsMatchIn(text)
 
     /** A bill or deadline notice worth sending up even though it is no transaction. */
     fun looksLikeNotice(text: String): Boolean =

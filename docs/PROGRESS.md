@@ -858,3 +858,31 @@ Kairav, 2026-12-11, design doc "System 1 model driving the app UI" (points 1 to 
   change: built from existing blocks and actions). Auto-fill (stage C) is off.
 - Tests: graph and decay (`system1`), decision parsing and step-up (`router/decide_test.go`), chip count and
   dropped ids, grouping (`home/s1_test.go`), pinned order (`cards`), and the API flow from sync to one-tap filing.
+
+## L1 medical claims and emergency information (built, synthetic data only)
+
+Phase 4 package from the next-phases plan. Migrations 113–114, `backend/medical`, `agent/medical.go`, app 0.25.0.
+Open to every member of the household with no gated access (Kairav, 2026-12-07).
+
+- Claims found from sources: insurer and TPA SMS and mail are read in code by the family job (`medical_scan`
+  cursor): registered or intimated, documents asked for, approved, settled, rejected, cashless pre-auth. One
+  `medical_claim` per claim number (redacted numbers keep their last 4); each message once
+  (`medical_claim_event`). Motor and travel claims and "claim your cashback" offers are skipped. Gmail triage keeps
+  claim, cashless and pre-auth mail; the phone sends claim SMS up unparsed.
+- Hospital bills: once a day, hospital, clinic or lab payments of ₹3,000+ filed under Expenses:Health:Medical in the
+  last 45 days are asked about when the household shows health cover (a claim, a health policy deadline or
+  emergency item, or a premium under Expenses:Health:Insurance). A later claim message whose amount is within 15%
+  of the bill, or that names the hospital, takes that payment over.
+- Money owed: a filed or approved reimbursement opens a `reimbursement` obligation from the insurer (approved amount
+  with 5% room, else claimed with 60%; insurer words, claim number as reference, open-ended window), closed by the
+  bank credit through the obligation matcher, which then marks the claim settled. Rejected, dropped or cashless
+  cancels it. Nothing writes the ledger.
+- Cards without a model: `medical_bill` (I'll claim it / Cashless, covered / Not claiming), `medical_to_file` after
+  7 days, `medical_query`, `medical_rejected`, and `emergency_nominee` (one per holder at a time; words are the
+  nominee). Words on claim cards go to the model with read tools `medical_claims` and `emergency_info`.
+- Emergency list: every registry account, card, demat and loan, insurance and FD deadlines, and claim insurers,
+  plus what members add (lockers, property, papers, contacts, notes). Nominee, where kept, whom to call. Last digits
+  only, never balances. A found row a member hides stays hidden.
+- Tests: reader fixtures (`medical/read_test.go`), bill to claim to approved to bank credit settled, rejection,
+  emergency sync and edits under row-level security (`medical_test.go`), cards and replies (`agent/medical_test.go`),
+  API (`api/medical_api_test.go`), Gmail triage and phone capture words.

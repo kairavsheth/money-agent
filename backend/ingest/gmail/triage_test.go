@@ -34,6 +34,8 @@ func TestFirstPass(t *testing.T) {
 		{"always rule", Header{From: "tickets@events.example", Subject: "See you Saturday"}, true, "other", true},
 		{"registry sender", Header{From: "noreply@mail.mybank.example", Subject: "Important update"}, true, "other", true},
 		{"order", Header{From: "Amazon.in <auto-confirm@amazon.in>", Subject: "Your Amazon.in order #403-123 has shipped"}, true, "other", true},
+		{"health claim", Header{From: "Medi Assist <claims@tpa.example>", Subject: "Claim No XX4471: documents required"}, true, "other", true},
+		{"cashless", Header{From: "noreply@insurer.example", Subject: "Cashless request approved at City Hospital"}, true, "other", true},
 		{"booking", Header{From: "bookings@airline.example", Subject: "Your e-ticket, PNR ABC123"}, true, "other", true},
 		{"promotions skipped", Header{From: "deals@shop.example", Subject: "Order now: 50% off", Labels: []string{"CATEGORY_PROMOTIONS"}}, false, "", true},
 		{"bank promo with alert words kept", Header{From: "alerts@hdfcbank.net", Subject: "Rs 499 debited for subscription", Labels: []string{"CATEGORY_PROMOTIONS"}}, true, "alert", true},

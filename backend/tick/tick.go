@@ -33,6 +33,7 @@ import (
 	"github.com/kairavsheth/money-agent/backend/invest"
 	"github.com/kairavsheth/money-agent/backend/invtrack"
 	"github.com/kairavsheth/money-agent/backend/ledger"
+	"github.com/kairavsheth/money-agent/backend/medical"
 	"github.com/kairavsheth/money-agent/backend/oblig"
 	"github.com/kairavsheth/money-agent/backend/orders"
 	"github.com/kairavsheth/money-agent/backend/parsers"
@@ -555,7 +556,12 @@ func (r *Runner) runOne(ctx context.Context, c *claimed) (any, error) {
 		}
 		// Accounts whose statements stopped coming: a card with a request to the bank.
 		stmts, err := agent.ReviewStatements(ctx, r.Sys, *c.hh, r.now())
-		return map[string]any{"obligations": res, "flags": flags, "subscriptions": subs, "purchases": buys, "statements": stmts}, err
+		if err != nil {
+			return map[string]any{"obligations": res, "flags": flags, "subscriptions": subs, "purchases": buys, "statements": stmts}, err
+		}
+		// Hospital payments to claim, claims to file or stuck on documents, nominees to note.
+		med, err := agent.ReviewMedical(ctx, r.Sys, *c.hh, r.now())
+		return map[string]any{"obligations": res, "flags": flags, "subscriptions": subs, "purchases": buys, "statements": stmts, "medical": med}, err
 
 	case KindFamily:
 		var low int
@@ -565,6 +571,7 @@ func (r *Runner) runOne(ctx context.Context, c *claimed) (any, error) {
 		var al allow.Result
 		var st staff.Result
 		var pl people.Result
+		var md medical.Result
 		err := db.InTx(ctx, r.Sys, func(tx pgx.Tx) (err error) {
 			// Pocket money due, requests paid, pocket-money budgets.
 			if al, err = allow.Run(ctx, tx, *c.hh, r.now()); err != nil {
@@ -575,6 +582,10 @@ func (r *Runner) runOne(ctx context.Context, c *claimed) (any, error) {
 			}
 			// Bills and deadlines found in new mail, SMS and payments first: they move due dates.
 			if f, err = found.Run(ctx, tx, *c.hh, r.now()); err != nil {
+				return
+			}
+			// Health-insurance claims in new mail and SMS, hospital payments, the emergency list.
+			if md, err = medical.Run(ctx, tx, *c.hh, r.now()); err != nil {
 				return
 			}
 			if b, err = bills.Run(ctx, tx, *c.hh, r.now()); err != nil {
@@ -591,7 +602,7 @@ func (r *Runner) runOne(ctx context.Context, c *claimed) (any, error) {
 			pl, err = people.Run(ctx, tx, *c.hh, r.now())
 			return
 		})
-		return map[string]any{"floats_low": low, "found": f, "bills": b, "deadlines": d, "allowances": al, "staff": st, "people": pl}, err
+		return map[string]any{"floats_low": low, "found": f, "bills": b, "deadlines": d, "allowances": al, "staff": st, "people": pl, "medical": md}, err
 
 	case KindPlan:
 		var res plan.Result

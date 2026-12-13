@@ -348,8 +348,9 @@ func (a *Agent) Reply(ctx context.Context, hh, member, itemID int64, req ReplyRe
 			return ans, err
 		}
 	}
-	if card.Flag != nil && strings.TrimSpace(req.Text) == "" {
-		// A tap on a flag card is handled here, without a model; words go to the model below.
+	if card.Flag != nil && (strings.TrimSpace(req.Text) == "" || card.Flag.Kind == KindEmergencyNom) {
+		// A tap on a flag card is handled here, without a model; words go to the model below (on a
+		// nominee card, words are the nominee).
 		if ans, ok, err := a.answerFlag(ctx, hh, member, itemID, title, card, said); ok || err != nil {
 			return ans, err
 		}
