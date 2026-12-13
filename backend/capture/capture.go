@@ -25,10 +25,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/kairavsheth/money-agent/backend/attrib"
-	"github.com/kairavsheth/money-agent/backend/cardstmt"
+	"github.com/kairavsheth/money-agent/backend/classify"
 	"github.com/kairavsheth/money-agent/backend/contexts"
 	"github.com/kairavsheth/money-agent/backend/db"
-	"github.com/kairavsheth/money-agent/backend/found"
 	"github.com/kairavsheth/money-agent/backend/gate"
 	"github.com/kairavsheth/money-agent/backend/ingest"
 	"github.com/kairavsheth/money-agent/backend/oblig"
@@ -204,18 +203,12 @@ func ingestOne(ctx context.Context, q db.Q, c Caller, ev Event) (Result, error) 
 	if _, _, err := oblig.FromMessage(ctx, q, msg); err != nil {
 		return res, fmt.Errorf("obligation: %w", err)
 	}
-	if ev.Parsed == nil && cardstmt.IsNotice(text, ev.ReceivedAt) {
-		// A card statement, payment due or reward points notice: not a payment. Kept as a source;
-		// cardstmt.Scan reads it into the card's statement and points.
+	if ev.Parsed == nil && classify.Classify(classify.Event{Source: "sms", Sender: ev.Sender, From: ev.Sender, Text: text,
+		Received: ev.ReceivedAt, Sent: ev.ReceivedAt}).NotPayment() {
+		// A card statement, payment due, reward points, bill or deadline notice: not a payment. Kept as a
+		// source; the classifier pass (package classify) reads it from raw_event.
 		res.Status = "ignored"
 		return res, nil
-	}
-	if ev.Parsed == nil {
-		if _, ok := found.Read(ev.Sender, text, ev.ReceivedAt); ok {
-			// A bill or deadline notice (H1): package found reads it from raw_event; no transaction to parse.
-			res.Status = "ignored"
-			return res, nil
-		}
 	}
 	if ev.Parsed == nil {
 		// Kept for the server's templates and then the LLM fallback (parsers.Fallback).

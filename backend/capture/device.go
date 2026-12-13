@@ -18,7 +18,8 @@ type Heartbeat struct {
 
 // RecordHeartbeat stamps the device and opens an item when capture is switched off on the phone.
 func RecordHeartbeat(ctx context.Context, q db.Q, c Caller, hb Heartbeat, now time.Time) error {
-	if _, err := q.Exec(ctx, `UPDATE member_device SET last_heartbeat_at = $2 WHERE id = $1`, c.DeviceID, now); err != nil {
+	if _, err := q.Exec(ctx, `UPDATE member_device SET last_heartbeat_at = $2, app_version = NULLIF($3, ''),
+		sms_permission = $4, listener_enabled = $5 WHERE id = $1`, c.DeviceID, now, hb.AppVersion, hb.SMSPermission, hb.ListenerEnabled); err != nil {
 		return err
 	}
 	if hb.SMSPermission && hb.ListenerEnabled {

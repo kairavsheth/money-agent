@@ -123,47 +123,30 @@ type Stats struct {
 	Purchases PurchaseStats `json:"purchases"`
 }
 
-// Process reads the household's new 'other' emails and matches the open ones. pool is the owner role.
+// Keep stores what one 'other' email says about its order (o, from Read). The one classifier pass
+// over raw_event (package classify) calls it for each such email; ON CONFLICT keeps it idempotent.
+func Keep(ctx context.Context, q db.Q, hh, rawID, member int64, sent time.Time, o Order, st *Stats) error {
+	status := "none"
+	var amt *int64
+	if o.AmountPaise > 0 {
+		status, amt = "unmatched", &o.AmountPaise
+		st.WithTotal++
+	}
+	if _, err := q.Exec(ctx, `INSERT INTO order_email (raw_event_id, household_id, member_id, merchant, order_ref, amount_paise, sent_at, status)
+		VALUES ($1, $2, $3, NULLIF($4, ''), NULLIF($5, ''), $6, $7, $8) ON CONFLICT DO NOTHING`,
+		rawID, hh, member, o.Merchant, o.Ref, amt, sent, status); err != nil {
+		return err
+	}
+	st.Read++
+	return nil
+}
+
+// Process matches the household's open order emails (kept by the classifier pass) to payments, then
+// reads what each says about its purchase. pool is the owner role.
 func Process(ctx context.Context, pool *pgxpool.Pool, hh int64, now time.Time, limit int) (Stats, error) {
 	var st Stats
-	err := db.InTx(ctx, pool, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `SELECT m.raw_event_id, m.member_id, coalesce(nullif(m.header_from, ''), r.sender, m.envelope_from, ''),
-			m.subject, r.body_redacted, coalesce(m.sent_at, r.received_at)
-			FROM email_message m JOIN raw_event r ON r.id = m.raw_event_id
-			WHERE m.household_id = $1 AND m.kind = 'other'
-			  AND NOT EXISTS (SELECT 1 FROM order_email o WHERE o.raw_event_id = m.raw_event_id)
-			ORDER BY m.created_at, m.raw_event_id LIMIT $2`, hh, limit)
-		if err != nil {
-			return err
-		}
-		type mail struct {
-			id, member          int64
-			from, subject, text string
-			sent                time.Time
-		}
-		list, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (mail, error) {
-			var m mail
-			return m, r.Scan(&m.id, &m.member, &m.from, &m.subject, &m.text, &m.sent)
-		})
-		if err != nil {
-			return err
-		}
-		for _, m := range list {
-			o := Read(m.from, m.subject, m.text)
-			status := "none"
-			var amt *int64
-			if o.AmountPaise > 0 {
-				status, amt = "unmatched", &o.AmountPaise
-				st.WithTotal++
-			}
-			if _, err := tx.Exec(ctx, `INSERT INTO order_email (raw_event_id, household_id, member_id, merchant, order_ref, amount_paise, sent_at, status)
-				VALUES ($1, $2, $3, NULLIF($4, ''), NULLIF($5, ''), $6, $7, $8) ON CONFLICT DO NOTHING`,
-				m.id, hh, m.member, o.Merchant, o.Ref, amt, m.sent, status); err != nil {
-				return err
-			}
-			st.Read++
-		}
-		if err := Match(ctx, tx, hh, now, &st); err != nil {
+	err := db.InTx(ctx, pool, func(tx pgx.Tx) (err error) {
+		if err = Match(ctx, tx, hh, now, &st); err != nil {
 			return err
 		}
 		st.Purchases, err = ReadPurchases(ctx, tx, hh, limit)

@@ -352,6 +352,8 @@ class ApiClient(
     fun saveDetails(u: DetailsUpdate): DetailsView =
         call("PUT", "/me/details", u, DetailsUpdate.serializer(), DetailsView.serializer())
 
+    fun sourcesHealth(): SourcesHealth = call("GET", "/sources/health", null, null, SourcesHealth.serializer())
+
     fun backfill(): BackfillStatus = call("GET", "/backfill", null, null, BackfillStatus.serializer())
 
     fun startBackfill(since: String): BackfillStatus =

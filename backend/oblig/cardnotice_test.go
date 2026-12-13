@@ -20,7 +20,7 @@ func TestCardStatementSMSOpensBillAndWarns(t *testing.T) {
 	// The same bill again by email-like text on another message: still one bill.
 	e.sms("Reminder: Payment of INR 10,000.00 towards your Credit Card XX4417 is due on 20-12-2026.", at(2026, 12, 2))
 	res := e.run(at(2026, 12, 2))
-	if res.CardNotices.Statements != 3 || res.CardBillsOpened != 1 {
+	if e.read.Cards.Statements != 3 || res.CardBillsOpened != 1 {
 		t.Fatalf("run %+v", res)
 	}
 	os := e.obligations(oblig.CardBill)

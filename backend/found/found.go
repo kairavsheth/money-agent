@@ -26,9 +26,6 @@ var (
 	ErrDecided  = errors.New("already answered")
 )
 
-// Batch: messages read per run (the cursor moves on; the next tick reads the rest).
-const Batch = 500
-
 // PayLookBack: payments to known billers this far back are looked at for bills nobody added.
 const PayLookBack = 100
 
@@ -47,56 +44,23 @@ func day(t time.Time) time.Time {
 	return time.Date(l.Year(), l.Month(), l.Day(), 0, 0, 0, 0, time.UTC)
 }
 
-// Run reads the household's new messages and payments (q: the owner role).
+// Keep handles a bill or deadline notice one message states (n, from Read). The one classifier pass
+// over raw_event (package classify) calls it; the ref raw:<id> keeps it idempotent. q: the owner role.
+func Keep(ctx context.Context, q db.Q, hh, rawID, member int64, n Notice, now time.Time, res *Result) error {
+	res.Notices++
+	raw := rawID
+	if err := handle(ctx, q, hh, member, n, fmt.Sprintf("raw:%d", raw), &raw, nil, now, res); err != nil {
+		return fmt.Errorf("found: raw event %d: %w", raw, err)
+	}
+	return nil
+}
+
+// Run reads the household's payments to known billers for bills nobody added, once a day. New
+// messages are read by the classifier pass (package classify, Keep). q: the owner role.
 func Run(ctx context.Context, q db.Q, hh int64, now time.Time) (Result, error) {
 	var res Result
-	var last int64
-	if err := q.QueryRow(ctx, `INSERT INTO found_scan (household_id) VALUES ($1)
-		ON CONFLICT (household_id) DO UPDATE SET household_id = EXCLUDED.household_id RETURNING last_raw_event_id`, hh).Scan(&last); err != nil {
+	if _, err := q.Exec(ctx, `INSERT INTO found_scan (household_id) VALUES ($1) ON CONFLICT (household_id) DO NOTHING`, hh); err != nil {
 		return res, err
-	}
-	rows, err := q.Query(ctx, `SELECT r.id, r.member_id, COALESCE(NULLIF(m.header_from, ''), r.sender, m.envelope_from, ''),
-		r.body_redacted, COALESCE(m.sent_at, r.received_at)
-		FROM raw_event r LEFT JOIN email_message m ON m.raw_event_id = r.id
-		WHERE r.household_id = $1 AND r.id > $2 AND r.source IN ('sms','notification','email','gmail')
-		ORDER BY r.id LIMIT $3`, hh, last, Batch)
-	if err != nil {
-		return res, err
-	}
-	type msg struct {
-		id     int64
-		member *int64
-		from   string
-		text   string
-		sent   time.Time
-	}
-	list, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (msg, error) {
-		var m msg
-		return m, r.Scan(&m.id, &m.member, &m.from, &m.text, &m.sent)
-	})
-	if err != nil {
-		return res, err
-	}
-	for _, m := range list {
-		last = m.id
-		res.Read++
-		if m.member == nil {
-			continue
-		}
-		n, ok := Read(m.from, m.text, m.sent)
-		if !ok {
-			continue
-		}
-		res.Notices++
-		raw := m.id
-		if err := handle(ctx, q, hh, *m.member, n, fmt.Sprintf("raw:%d", raw), &raw, nil, now, &res); err != nil {
-			return res, fmt.Errorf("found: raw event %d: %w", raw, err)
-		}
-	}
-	if len(list) > 0 {
-		if _, err := q.Exec(ctx, `UPDATE found_scan SET last_raw_event_id = $2, updated_at = now() WHERE household_id = $1`, hh, last); err != nil {
-			return res, err
-		}
 	}
 	// Payments once a day.
 	tag, err := q.Exec(ctx, `UPDATE found_scan SET pay_scanned_on = $2 WHERE household_id = $1

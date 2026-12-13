@@ -18,10 +18,7 @@ const KindPointsExpiring = "reward_points_expiring"
 // Points warnings, in days before they expire.
 const pointsFirstWarn, pointsLastWarn = 30, 7
 
-// scanBatch bounds one pass; the cursor carries on next tick.
-const scanBatch = 2000
-
-// Result counts one Scan.
+// Result counts what the household's messages said about its cards in one pass.
 type Result struct {
 	Read       int `json:"read"`
 	Statements int `json:"statements"`
@@ -29,81 +26,45 @@ type Result struct {
 	Warned     int `json:"warned"`
 }
 
-// Scan reads the household's new SMS, notifications and emails (by a cursor over raw_event, so a
-// backfill's older messages are read too) for card statements and reward points, keeps what it
-// finds, then warns about points expiring within 30 and 7 days. q is the system pool. Idempotent.
-func Scan(ctx context.Context, q db.Q, hh int64, now time.Time) (Result, error) {
-	var res Result
-	var cur int64
-	if err := q.QueryRow(ctx, `SELECT COALESCE((SELECT last_raw_event_id FROM card_notice_cursor WHERE household_id = $1), 0)`,
-		hh).Scan(&cur); err != nil {
-		return res, err
-	}
-	type ev struct {
-		id       int64
-		member   *int64
-		source   string
-		sender   string
-		body     string
-		received time.Time
-	}
-	rows, err := q.Query(ctx, `SELECT id, member_id, source, COALESCE(sender, ''), body_redacted, received_at FROM raw_event
-		WHERE household_id = $1 AND id > $2 AND source IN ('sms','notification','email') ORDER BY id LIMIT $3`, hh, cur, scanBatch)
+// Keep stores the card statement and reward points one message states (n, from Read). The one
+// classifier pass over raw_event (package classify) calls it for each SMS, notification and email it
+// reads; ON CONFLICT on raw_event_id keeps it idempotent. q is the system pool.
+func Keep(ctx context.Context, q db.Q, hh, rawID int64, member *int64, source string, received time.Time, n Notice, res *Result) error {
+	reg, err := findCard(ctx, q, hh, n.Institution, n.Last4)
 	if err != nil {
-		return res, err
+		return err
 	}
-	var evs []ev
-	var e ev
-	if _, err := pgx.ForEachRow(rows, []any{&e.id, &e.member, &e.source, &e.sender, &e.body, &e.received}, func() error {
-		evs = append(evs, e)
-		return nil
-	}); err != nil {
-		return res, err
-	}
-	for _, e := range evs {
-		cur = e.id
-		res.Read++
-		n, ok := Read(e.body, e.sender, e.received)
-		if !ok {
-			continue
+	if s := n.Statement; s != nil {
+		stmtDate := s.StatementDate
+		if stmtDate == nil {
+			d := day(received)
+			stmtDate = &d
 		}
-		reg, err := findCard(ctx, q, hh, n.Institution, n.Last4)
+		tag, err := q.Exec(ctx, `INSERT INTO card_statement (household_id, member_id, registry_id, institution, last4,
+			statement_date, due_date, total_due_paise, minimum_due_paise, source, raw_event_id)
+			VALUES ($1, $2, $3, $4, NULLIF($5, ''), $6, $7, $8, $9, $10, $11) ON CONFLICT (raw_event_id) DO NOTHING`,
+			hh, member, reg, n.Institution, n.Last4, stmtDate, s.DueDate, s.TotalPaise, s.MinimumPaise, source, rawID)
 		if err != nil {
-			return res, err
+			return fmt.Errorf("card statement: %w", err)
 		}
-		if s := n.Statement; s != nil {
-			stmtDate := s.StatementDate
-			if stmtDate == nil {
-				d := day(e.received)
-				stmtDate = &d
-			}
-			tag, err := q.Exec(ctx, `INSERT INTO card_statement (household_id, member_id, registry_id, institution, last4,
-				statement_date, due_date, total_due_paise, minimum_due_paise, source, raw_event_id)
-				VALUES ($1, $2, $3, $4, NULLIF($5, ''), $6, $7, $8, $9, $10, $11) ON CONFLICT (raw_event_id) DO NOTHING`,
-				hh, e.member, reg, n.Institution, n.Last4, stmtDate, s.DueDate, s.TotalPaise, s.MinimumPaise, e.source, e.id)
-			if err != nil {
-				return res, fmt.Errorf("card statement: %w", err)
-			}
-			res.Statements += int(tag.RowsAffected())
-		}
-		if p := n.Points; p != nil {
-			tag, err := q.Exec(ctx, `INSERT INTO reward_points (household_id, member_id, registry_id, institution, last4,
-				balance_points, expiring_points, expires_on, source, raw_event_id, stated_at)
-				VALUES ($1, $2, $3, $4, NULLIF($5, ''), $6, $7, $8, $9, $10, $11) ON CONFLICT (raw_event_id) DO NOTHING`,
-				hh, e.member, reg, n.Institution, n.Last4, p.Balance, p.Expiring, p.ExpiresOn, e.source, e.id, e.received)
-			if err != nil {
-				return res, fmt.Errorf("reward points: %w", err)
-			}
-			res.Points += int(tag.RowsAffected())
-		}
+		res.Statements += int(tag.RowsAffected())
 	}
-	if len(evs) > 0 {
-		if _, err := q.Exec(ctx, `INSERT INTO card_notice_cursor (household_id, last_raw_event_id) VALUES ($1, $2)
-			ON CONFLICT (household_id) DO UPDATE SET last_raw_event_id = EXCLUDED.last_raw_event_id, updated_at = now()`,
-			hh, cur); err != nil {
-			return res, err
+	if p := n.Points; p != nil {
+		tag, err := q.Exec(ctx, `INSERT INTO reward_points (household_id, member_id, registry_id, institution, last4,
+			balance_points, expiring_points, expires_on, source, raw_event_id, stated_at)
+			VALUES ($1, $2, $3, $4, NULLIF($5, ''), $6, $7, $8, $9, $10, $11) ON CONFLICT (raw_event_id) DO NOTHING`,
+			hh, member, reg, n.Institution, n.Last4, p.Balance, p.Expiring, p.ExpiresOn, source, rawID, received)
+		if err != nil {
+			return fmt.Errorf("reward points: %w", err)
 		}
+		res.Points += int(tag.RowsAffected())
 	}
+	return nil
+}
+
+// After runs once a pass has kept the new notices: ties notices to cards added since, then warns
+// about points expiring within 30 and 7 days. Idempotent.
+func After(ctx context.Context, q db.Q, hh int64, now time.Time, res *Result) error {
 	// A card added since a notice arrived: tie the notice to it.
 	for _, t := range []string{"card_statement", "reward_points"} {
 		if _, err := q.Exec(ctx, `UPDATE `+t+` c SET registry_id = r.id FROM account_registry r
@@ -112,12 +73,12 @@ func Scan(ctx context.Context, q db.Q, hh int64, now time.Time) (Result, error) 
 			  AND r.id = (SELECT r2.id FROM account_registry r2 WHERE r2.household_id = c.household_id AND r2.kind = 'card'
 			    AND r2.last4 = c.last4 ORDER BY (c.institution <> '' AND r2.institution ILIKE '%' || split_part(c.institution, ' ', 1) || '%') DESC, r2.id LIMIT 1)`,
 			hh); err != nil {
-			return res, err
+			return err
 		}
 	}
 	n, err := warnExpiring(ctx, q, hh, now)
-	res.Warned = n
-	return res, err
+	res.Warned += n
+	return err
 }
 
 // findCard is the household's card with these last 4 digits (the one from the same bank first).
