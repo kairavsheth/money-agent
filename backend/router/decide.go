@@ -144,20 +144,24 @@ func cleanDecision(qs []Question, got map[string]map[string]float64) (map[string
 }
 
 // decisionBody is the Jev-style request: {"state": ..., "questions": {name: {type, instructions,
-// criteria}}}. A choice's criteria map each option id to when it applies; a score's map each level
-// ("0".."n-1") to its description.
+// criteria}}}. A choice's criteria map each option id to when it applies; a score's are the
+// levels' descriptions as a list, lowest first (answers name them "0".."n-1").
 func decisionBody(state string, qs []Question) map[string]any {
 	questions := map[string]any{}
 	for _, q := range qs {
 		x := map[string]any{"type": q.Type, "instructions": q.Instructions}
-		if len(q.Options) > 0 {
-			crit := map[string]string{}
+		switch {
+		case len(q.Options) > 0 && q.Type == QuestionScore:
+			// Workers AI wants a score's levels as a list, lowest first (a map answers 422).
+			levels := make([]string, len(q.Options))
 			for i, o := range q.Options {
-				k := o.ID
-				if q.Type == QuestionScore {
-					k = levelID(i)
-				}
-				crit[k] = o.Desc
+				levels[i] = o.Desc
+			}
+			x["criteria"] = levels
+		case len(q.Options) > 0:
+			crit := map[string]string{}
+			for _, o := range q.Options {
+				crit[o.ID] = o.Desc
 			}
 			x["criteria"] = crit
 		}

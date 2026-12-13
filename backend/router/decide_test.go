@@ -103,7 +103,7 @@ func TestWorkersAIDecide(t *testing.T) {
 				t.Errorf("answer question %v", a)
 			}
 			sc, _ := qs["c0"].(map[string]any)
-			if c, _ := sc["criteria"].(map[string]any); c["1"] != "n" {
+			if c, _ := sc["criteria"].([]any); len(c) != 2 || c[1] != "n" {
 				t.Errorf("score levels %v", sc)
 			}
 		})
