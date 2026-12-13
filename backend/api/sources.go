@@ -17,6 +17,7 @@ func (s *Server) sourceRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /txn/{id}/sources", s.member(s.entrySources))
 	mux.HandleFunc("GET /proposals/{id}/sources", s.member(s.proposalSources))
 	mux.HandleFunc("POST /locations", s.system(s.locations))
+	mux.HandleFunc("GET /sources/health", s.device(s.sourcesHealth))
 }
 
 // entrySources: everything a posted transaction was read from. The member must see the entry
@@ -95,4 +96,12 @@ func (s *Server) locations(ctx context.Context, tx pgx.Tx, c capture.Caller, r *
 		return 0, nil, err
 	}
 	return 200, map[string]any{"stored": n}, nil
+}
+
+// sourcesHealth: which source is working for each member of the caller's household (phones, SMS,
+// notifications, mailboxes, Splitwise), when each was last seen and its last error. Counts and
+// labels only, never message text.
+func (s *Server) sourcesHealth(ctx context.Context, c auth.Caller, r *http.Request) (int, any, error) {
+	h, err := sources.ForHousehold(ctx, s.Sys, c.HouseholdID, s.now())
+	return 200, h, err
 }

@@ -22,6 +22,7 @@ import (
 	"github.com/kairavsheth/money-agent/backend/booking"
 	"github.com/kairavsheth/money-agent/backend/books"
 	"github.com/kairavsheth/money-agent/backend/capture"
+	"github.com/kairavsheth/money-agent/backend/classify"
 	"github.com/kairavsheth/money-agent/backend/contexts"
 	"github.com/kairavsheth/money-agent/backend/db"
 	"github.com/kairavsheth/money-agent/backend/deadlines"
@@ -526,31 +527,37 @@ func (r *Runner) runOne(ctx context.Context, c *claimed) (any, error) {
 	case KindOblig:
 		// Subscriptions detected, entries matched, card bills opened, then escalations.
 		var res oblig.RunResult
+		var read classify.Result
 		err := db.InTx(ctx, r.Sys, func(tx pgx.Tx) (err error) {
+			// New messages read once (card notices, bills and deadlines, order emails) so the card
+			// bills below open from them too.
+			if read, err = classify.Run(ctx, tx, *c.hh, r.now()); err != nil {
+				return
+			}
 			res, err = oblig.Run(ctx, tx, *c.hh, r.now())
 			return
 		})
 		if err != nil || r.App == nil {
-			return res, err
+			return map[string]any{"messages": read, "obligations": res}, err
 		}
 		// Then duplicate, unknown-payee and above-usual charges become cards (no model).
 		flags, err := agent.FlagCharges(ctx, r.Sys, r.App, *c.hh, r.now())
 		if err != nil {
-			return map[string]any{"obligations": res, "flags": flags}, err
+			return map[string]any{"messages": read, "obligations": res, "flags": flags}, err
 		}
 		// Subscription creep: trials ending, services maybe unused, paid twice, splits to repeat.
 		subs, err := agent.ReviewSubscriptions(ctx, r.Sys, *c.hh, r.now())
 		if err != nil {
-			return map[string]any{"obligations": res, "flags": flags, "subscriptions": subs}, err
+			return map[string]any{"messages": read, "obligations": res, "flags": flags, "subscriptions": subs}, err
 		}
 		// Return windows closing, warranties ending, orders paid for that never came.
 		buys, err := agent.ReviewPurchases(ctx, r.Sys, *c.hh, r.now())
 		if err != nil {
-			return map[string]any{"obligations": res, "flags": flags, "subscriptions": subs, "purchases": buys}, err
+			return map[string]any{"messages": read, "obligations": res, "flags": flags, "subscriptions": subs, "purchases": buys}, err
 		}
 		// Accounts whose statements stopped coming: a card with a request to the bank.
 		stmts, err := agent.ReviewStatements(ctx, r.Sys, *c.hh, r.now())
-		return map[string]any{"obligations": res, "flags": flags, "subscriptions": subs, "purchases": buys, "statements": stmts}, err
+		return map[string]any{"messages": read, "obligations": res, "flags": flags, "subscriptions": subs, "purchases": buys, "statements": stmts}, err
 
 	case KindFamily:
 		var low int

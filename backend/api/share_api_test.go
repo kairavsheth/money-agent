@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/kairavsheth/money-agent/backend/api"
+	"github.com/kairavsheth/money-agent/backend/classify"
 	"github.com/kairavsheth/money-agent/backend/db"
 	"github.com/kairavsheth/money-agent/backend/household"
 	"github.com/kairavsheth/money-agent/backend/orders"
@@ -180,7 +181,7 @@ func TestSharedPayments(t *testing.T) {
 		'Amazon.in <auto-confirm@amazon.in>', 'Your Amazon.in order of 1 item', $4, 'mail/raw/x', 100, 'other')`, ev, hh, dadID, at); err != nil {
 		t.Fatal(err)
 	}
-	stats, err := orders.Process(ctx, d.Sys, hh, time.Now(), 50)
+	stats, err := processOrders(ctx, d, hh)
 	if err != nil || stats.Matched != 1 {
 		t.Fatalf("orders: %+v %v", stats, err)
 	}
@@ -223,7 +224,7 @@ func TestSharedPayments(t *testing.T) {
 		'Nykaa <orders@nykaa.com>', 'Your Nykaa order', $4, 'mail/raw/y', 100, 'other')`, ev2, hh, dadID, at.Add(-50*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	if stats, err := orders.Process(ctx, d.Sys, hh, time.Now(), 50); err != nil || stats.Read != 1 || stats.Matched != 0 {
+	if stats, err := processOrders(ctx, d, hh); err != nil || stats.Read != 1 || stats.Matched != 0 {
 		t.Fatalf("amount-only order: %+v %v", stats, err)
 	}
 	if seesAsDad(friend) {
@@ -231,7 +232,22 @@ func TestSharedPayments(t *testing.T) {
 	}
 
 	// Running again changes nothing.
-	if stats, err := orders.Process(ctx, d.Sys, hh, time.Now(), 50); err != nil || stats.Read != 0 || stats.Matched != 0 {
+	if stats, err := processOrders(ctx, d, hh); err != nil || stats.Read != 0 || stats.Matched != 0 {
 		t.Fatalf("second run: %+v %v", stats, err)
 	}
+}
+
+// processOrders runs what the tick does for order mail: the classifier pass keeps new mail, then
+// orders.Process matches it. Read counts the mail the pass kept.
+func processOrders(ctx context.Context, d *testdb.DB, hh int64) (orders.Stats, error) {
+	var read classify.Result
+	if err := db.InTx(ctx, d.Sys, func(tx pgx.Tx) (err error) {
+		read, err = classify.Run(ctx, tx, hh, time.Now())
+		return
+	}); err != nil {
+		return orders.Stats{}, err
+	}
+	st, err := orders.Process(ctx, d.Sys, hh, time.Now(), 50)
+	st.Read, st.WithTotal = read.Orders.Read, read.Orders.WithTotal
+	return st, err
 }
