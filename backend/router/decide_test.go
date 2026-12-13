@@ -103,7 +103,7 @@ func TestWorkersAIDecide(t *testing.T) {
 				t.Errorf("answer question %v", a)
 			}
 			sc, _ := qs["c0"].(map[string]any)
-			if c, _ := sc["criteria"].(map[string]any); c["1"] != "n" {
+			if c, _ := sc["criteria"].([]any); len(c) != 2 || c[1] != "n" {
 				t.Errorf("score levels %v", sc)
 			}
 		})
@@ -125,7 +125,7 @@ func TestDecisionTaskConfigured(t *testing.T) {
 		t.Fatal(err)
 	}
 	task := cfg.Tasks["s1_decide"]
-	if task.kind() != KindDecide || len(task.Candidates) != 2 || task.Candidates[0] != "clef" || task.Candidates[1] != "jev" || !task.Fixed {
+	if task.kind() != KindDecide || len(task.Candidates) != 3 || task.Candidates[0] != "clef2" || task.Candidates[1] != "clef" || !task.Fixed {
 		t.Fatalf("%+v", task)
 	}
 }
