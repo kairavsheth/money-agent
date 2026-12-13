@@ -16,6 +16,7 @@ import (
 
 	"github.com/kairavsheth/money-agent/backend/db"
 	"github.com/kairavsheth/money-agent/backend/router"
+	"github.com/kairavsheth/money-agent/backend/splitwise"
 )
 
 // Runner runs a tool-using model task (router.Router does).
@@ -31,6 +32,9 @@ type Agent struct {
 	Models Runner
 	Now    func() time.Time
 	Log    *slog.Logger
+	// Splitwise opens a member's Splitwise connection; only an approved settle-up (and its undo)
+	// writes through it. Nil: settle-ups can be asked about but not recorded.
+	Splitwise func(splitwise.Connection) (splitwise.API, error)
 }
 
 var (
@@ -337,6 +341,12 @@ func (a *Agent) Reply(ctx context.Context, hh, member, itemID int64, req ReplyRe
 	_ = json.Unmarshal(payload, &card)
 	if status != "open" {
 		return Answer{Answer: "That card is already closed.", EntryIDs: []int64{}, Done: "Already done"}, nil
+	}
+	if card.Proposal != nil && strings.TrimSpace(req.Text) == "" {
+		// A tap on an approval card applies (or declines) the change in Go, without a model.
+		if ans, ok, err := a.answerApproval(ctx, hh, member, itemID, card, *card.Proposal, said); ok || err != nil {
+			return ans, err
+		}
 	}
 	if card.Flag != nil && strings.TrimSpace(req.Text) == "" {
 		// A tap on a flag card is handled here, without a model; words go to the model below.

@@ -31,6 +31,9 @@ type Tools struct {
 	// CreateExpense adds an expense the member confirmed (SPLITWISE_CREATE_EXPENSE): never run
 	// without the member's tap on a draft.
 	CreateExpense string
+	// DeleteExpense removes an expense this app added (SPLITWISE_DELETE_EXPENSE): only to undo a
+	// settle-up the member recorded here, on their tap.
+	DeleteExpense string
 
 	// Argument names for Expenses. An argument the tool's input schema doesn't declare is not
 	// sent: without updated_after every expense is read (sync skips versions it has seen), and
@@ -47,6 +50,7 @@ var ComposioTools = Tools{
 	Friends:         "SPLITWISE_GET_FRIENDS",
 	Groups:          "SPLITWISE_GET_GROUPS",
 	CreateExpense:   "SPLITWISE_CREATE_EXPENSE",
+	DeleteExpense:   "SPLITWISE_DELETE_EXPENSE",
 	ArgUpdatedAfter: "updated_after",
 	ArgLimit:        "limit",
 	ArgOffset:       "offset",
