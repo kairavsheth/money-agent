@@ -176,5 +176,5 @@ models:
     capabilities: [decisions]
     privacy: {region: cloudflare-global, retention: none}
     quota: {free_daily: "10000 neurons", requests_per_minute: 300}
-    status: active
+    status: disabled  # "@cf/typesafe/jev" answers 400 No route: the real id is not known yet
     latency_ms: 520

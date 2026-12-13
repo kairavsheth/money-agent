@@ -299,3 +299,103 @@ func groupCard(list []Card, fills Fills, env Env) Card {
 	c.urgency = float64(total) * 0.5
 	return c
 }
+
+// S1Auto: how sure System 1 must be of one slot's answer to fill it without asking, in a slot
+// whose sure answers have proved right (Env.S1Trust).
+const S1Auto = 0.95
+
+// SlotAnswer is the most likely value of one slot and how likely it is.
+type SlotAnswer struct {
+	Value string
+	P     float64
+}
+
+// SlotMarginals adds up the whole answers' probabilities slot by slot: for each slot, its most
+// likely value. A slot an answer leaves out counts as not known for that answer.
+func SlotMarginals(d S1Payment) map[string]SlotAnswer {
+	sum := map[string]map[string]float64{}
+	for _, a := range d.Answers {
+		for slot, v := range a.Fills {
+			if sum[slot] == nil {
+				sum[slot] = map[string]float64{}
+			}
+			sum[slot][v] += a.P
+		}
+	}
+	for name, p := range d.Categories {
+		if sum[SlotCategory] == nil {
+			sum[SlotCategory] = map[string]float64{}
+		}
+		// The category question is asked on its own: take whichever says more.
+		if p > sum[SlotCategory][name] {
+			sum[SlotCategory][name] = p
+		}
+	}
+	out := map[string]SlotAnswer{}
+	for slot, vs := range sum {
+		best := SlotAnswer{}
+		for v, p := range vs {
+			if p > best.P || p == best.P && v < best.Value {
+				best = SlotAnswer{v, p}
+			}
+		}
+		out[slot] = best
+	}
+	return out
+}
+
+// s1AutoFill fills the trusted slots System 1 is sure of: each becomes a sure step (filled without
+// asking and shown, so it can be changed), and the whole-answer chips that disagree with it go.
+// Filing still waits for the member's tap.
+func s1AutoFill(a *Ask, d S1Payment, env Env, names map[string]string) {
+	if len(env.S1Trust) == 0 {
+		return
+	}
+	auto := Fills{}
+	marg := SlotMarginals(d)
+	for _, slot := range a.Slots {
+		m, ok := marg[slot]
+		if !ok || !env.S1Trust[slot] || m.P < S1Auto {
+			continue
+		}
+		if slot == SlotCategory && !categorize.Pickable(m.Value) {
+			continue
+		}
+		auto[slot] = m.Value
+	}
+	if len(auto) == 0 {
+		return
+	}
+	var keep []Chip
+	for _, c := range a.Chips {
+		agree := true
+		for slot, v := range auto {
+			if have, ok := c.Fills[slot]; ok && have != v {
+				agree = false
+			}
+		}
+		if agree {
+			keep = append(keep, c)
+		}
+	}
+	if len(keep) > 0 {
+		keep[0].Primary = true
+	}
+	a.Chips = append([]Chip{}, keep...)
+	var steps []Step
+	for _, slot := range a.Slots {
+		v, ok := auto[slot]
+		if !ok {
+			continue
+		}
+		f := Fills{slot: v}
+		steps = append(steps, Step{Slot: slot, Question: "Filled for you", Sure: true,
+			Chips: []Chip{{Label: chipLabel(f, env, names, false), Fills: f, P: round(marg[slot].P), Primary: true}}})
+	}
+	a.Steps = append(steps, a.Steps...)
+	for _, slot := range a.Slots {
+		if _, ok := auto[slot]; ok {
+			a.Auto = append(a.Auto, slot)
+		}
+	}
+}

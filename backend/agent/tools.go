@@ -158,6 +158,7 @@ func (s *session) tools() []router.Tool {
 	out = append(out, purchaseTool)
 	out = append(out, peopleTools...)
 	out = append(out, planTools...)
+	out = append(out, notePayeeTool)
 	out = append(out, proposeTools...)
 	if s.cards {
 		out = append(out, cardTool)
@@ -184,6 +185,8 @@ func (s *session) run(ctx context.Context, c router.ToolCall) (string, error) {
 		return s.result(out, err)
 	}
 	switch c.Name {
+	case "note_payee":
+		out, err = s.notePayee(ctx, c.Input)
 	case "household_overview":
 		out, err = s.overview(ctx)
 	case "find_transactions":

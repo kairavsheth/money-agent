@@ -83,6 +83,8 @@ type Ask struct {
 	P1 float64 `json:"p1"`
 	// By: "system1" when System 1's probabilities chose the chips (else the counting rules).
 	By string `json:"by,omitempty"`
+	// Auto: the slots System 1 filled without asking (stage C), shown as changeable steps.
+	Auto []string `json:"auto,omitempty"`
 	// Note: a line about the person on the other side ("Ravi owes you ₹5,000", "Ravi gave you
 	// ₹5,100 at the wedding, Feb 2025"), shown under the question.
 	Note string `json:"note,omitempty"`
@@ -377,6 +379,9 @@ func buildAsk(p capture.Proposal, t *Txn, env Env) Ask {
 	}
 	if a.Question == "" {
 		a.Question = cat.Question
+	}
+	if d, ok := env.S1[p.ID]; ok && a.By == "system1" && !filed {
+		s1AutoFill(&a, d, env, names)
 	}
 	return a
 }

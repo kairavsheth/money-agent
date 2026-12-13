@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -199,6 +200,15 @@ func TestIntegrationDecidePayment(t *testing.T) {
 	if err := e.d.Sys.QueryRow(e.ctx, `SELECT outcome FROM s1_decision WHERE subject = $1`, fmt.Sprintf("proposal:%d", p)).Scan(&outcome); err != nil || len(outcome) == 0 {
 		t.Fatalf("outcome %s %v", outcome, err)
 	}
+	if !strings.Contains(string(outcome), `"category_name": "Expenses:Food:Dining"`) {
+		t.Fatalf("outcome lacks the category name: %s", outcome)
+	}
+	if tl, err := eng.UpdateTrust(e.ctx, e.hh); err != nil || tl[home.SlotCategory].N != 0 {
+		t.Fatalf("trust %+v %v", tl, err) // 0.9 is not sure enough to count
+	}
+	if tr, err := LoadTrust(e.ctx, e.d.Sys, e.hh); err != nil || len(tr) != 0 {
+		t.Fatalf("trusted %v %v", tr, err)
+	}
 	// The cost view names the member.
 	e.exec(`INSERT INTO model_call (household_id, at, task_id, model_id, provider, subject, attempt, shadow, tokens_in, tokens_out, audio_ms, cost_nanousd, latency_ms, outcome)
 		VALUES ($1, now(), 's1_decide', 'clef', 'workers_ai', $2, 0, false, 900, 0, 0, 216, 200, 'ok')`, e.hh, fmt.Sprintf("s1:m%d:proposal:%d", e.me, p))
@@ -282,4 +292,26 @@ func TestIntegrationRefreshOrder(t *testing.T) {
 
 func cardsOrder(s map[string]float64) cards.S1Order {
 	return cards.S1Order{Scores: s, Why: map[string]string{}}
+}
+
+func TestTrustTally(t *testing.T) {
+	pay := func(cat string, p float64) home.S1Payment {
+		return home.S1Payment{Answers: []home.S1Answer{{Fills: home.Fills{home.SlotCategory: cat}, P: p}}}
+	}
+	var ds []checked
+	for i := 0; i < 40; i++ {
+		filed := "Expenses:Food:Dining"
+		if i < 2 {
+			filed = "Expenses:Food:Groceries"
+		}
+		ds = append(ds, checked{member: 1, pay: pay("Expenses:Food:Dining", 0.97), out: outcome{CategoryName: filed, Direction: "debit"}})
+	}
+	ds = append(ds, checked{member: 1, pay: pay("Expenses:Food:Dining", 0.5), out: outcome{CategoryName: "x", Direction: "debit"}})
+	got := tally(ds)[home.SlotCategory]
+	if got.N != 40 || got.Right != 38 || !got.Trusted() {
+		t.Fatalf("%+v", got)
+	}
+	if (Tally{N: 29, Right: 29}).Trusted() || (Tally{N: 40, Right: 37}).Trusted() {
+		t.Fatal("trusted too early")
+	}
 }
