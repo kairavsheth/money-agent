@@ -228,6 +228,31 @@ class ApiClient(
     /** accept | dismiss | close */
     fun setGoalStatus(id: Long, action: String): Goal = call("POST", "/goals/$id/$action", null, null, Goal.serializer())
 
+    /** Medical bills and health-insurance claims (L1). */
+    fun claims(): ClaimList = call("GET", "/medical/claims", null, null, ClaimList.serializer())
+
+    fun addClaim(c: ClaimInput): MedicalClaim = call("POST", "/medical/claims", c, ClaimInput.serializer(), MedicalClaim.serializer())
+
+    fun updateClaim(id: Long, c: ClaimInput): MedicalClaim =
+        call("PATCH", "/medical/claims/$id", c, ClaimInput.serializer(), MedicalClaim.serializer())
+
+    /** A hospital payment asked about: claim | cashless | no. */
+    fun answerClaim(id: Long, answer: String): MedicalClaim =
+        call("POST", "/medical/claims/$id/answer", ClaimAnswer(answer), ClaimAnswer.serializer(), MedicalClaim.serializer())
+
+    /** The household's emergency list. */
+    fun emergency(): EmergencyList = call("GET", "/emergency", null, null, EmergencyList.serializer())
+
+    fun addEmergency(i: EmergencyInput): EmergencyItem =
+        call("POST", "/emergency/items", i, EmergencyInput.serializer(), EmergencyItem.serializer())
+
+    fun updateEmergency(id: Long, i: EmergencyInput): EmergencyItem =
+        call("PATCH", "/emergency/items/$id", i, EmergencyInput.serializer(), EmergencyItem.serializer())
+
+    fun removeEmergency(id: Long) {
+        call<Unit, Unit>("DELETE", "/emergency/items/$id", null, null, null)
+    }
+
     /** Domestic staff: who works for the household, pay, advances, leave. */
     fun staff(): StaffList = call("GET", "/staff?all=1", null, null, StaffList.serializer())
 

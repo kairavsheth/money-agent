@@ -1,6 +1,7 @@
 // Package classify is the one pass that reads each new message (SMS, notification, email) once and
 // hands what it says to the package that keeps it: card statements and reward points (cardstmt),
-// bills and deadlines (found), and order, invoice and bill emails (orders). One cursor over raw_event
+// bills and deadlines (found), order, invoice and bill emails (orders), and health-insurance claim
+// updates (medical). One cursor over raw_event
 // (raw_event_scan, migration 270) replaces the three each kept before, so a message is read once, in
 // id order, and a backfill's older messages are read too.
 //
@@ -18,6 +19,7 @@ import (
 	"github.com/kairavsheth/money-agent/backend/cardstmt"
 	"github.com/kairavsheth/money-agent/backend/db"
 	"github.com/kairavsheth/money-agent/backend/found"
+	"github.com/kairavsheth/money-agent/backend/medical"
 	"github.com/kairavsheth/money-agent/backend/orders"
 )
 
@@ -43,6 +45,7 @@ type Verdict struct {
 	Card  *cardstmt.Notice
 	Found *found.Notice
 	Order *orders.Order
+	Claim *medical.Notice // a health-insurance claim update (L1)
 }
 
 // NotPayment: the message is a notice (card statement, points, bill or deadline) and states no payment.
@@ -59,6 +62,9 @@ func Classify(e Event) Verdict {
 	if n, ok := found.Read(e.From, e.Text, e.Sent); ok {
 		v.Found = &n
 	}
+	if n, ok := medical.Read(e.From, e.Subject+"\n"+e.Text, e.Sent); ok {
+		v.Claim = &n
+	}
 	if e.EmailKind == "other" {
 		o := orders.Read(e.From, e.Subject, e.Text)
 		v.Order = &o
@@ -72,6 +78,7 @@ type Result struct {
 	Cards  cardstmt.Result `json:"cards"`
 	Found  found.Result    `json:"found"`
 	Orders orders.Stats    `json:"orders"`
+	Claims medical.Result  `json:"claims"`
 }
 
 // Run reads the household's new messages once and keeps what each says, then runs the card
@@ -124,6 +131,13 @@ func keep(ctx context.Context, q db.Q, hh int64, e Event, v Verdict, now time.Ti
 	}
 	if v.Found != nil && e.Member != nil {
 		if err := found.Keep(ctx, q, hh, e.ID, *e.Member, *v.Found, now, &res.Found); err != nil {
+			return err
+		}
+	}
+	if v.Claim != nil {
+		raw := e.ID
+		res.Claims.Notices++
+		if err := medical.File(ctx, q, hh, e.Member, *v.Claim, &raw, now, &res.Claims); err != nil {
 			return err
 		}
 	}

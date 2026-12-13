@@ -31,6 +31,8 @@ type Flag struct {
 	EntryIDs     []int64 `json:"entry_ids,omitempty"`
 	ObligationID int64   `json:"obligation_id,omitempty"` // refund_watch: the refund being watched
 	PurchaseID   int64   `json:"purchase_id,omitempty"`   // purchase_*: the purchase (purchases.go)
+	ClaimID      int64   `json:"claim_id,omitempty"`      // medical_*: the claim (medical.go)
+	ItemID       int64   `json:"item_id,omitempty"`       // emergency_nominee: the emergency item (medical.go)
 }
 
 type flagCopy struct {
@@ -175,6 +177,9 @@ func (a *Agent) answerFlag(ctx context.Context, hh, member, itemID int64, title 
 	}
 	if strings.HasPrefix(f.Kind, "purchase_") {
 		return a.answerPurchase(ctx, hh, member, itemID, card, option)
+	}
+	if strings.HasPrefix(f.Kind, "medical_") || f.Kind == KindEmergencyNom {
+		return a.answerMedical(ctx, hh, member, itemID, card, option)
 	}
 	s := a.session(hh, member, 0)
 	if f.Kind == oblig.KindRefundWatch {

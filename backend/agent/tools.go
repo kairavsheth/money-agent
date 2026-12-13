@@ -156,6 +156,7 @@ var cardTool = router.Tool{Name: "post_card", Description: "Put a card on the me
 func (s *session) tools() []router.Tool {
 	out := append(append(append(append([]router.Tool{}, readTools...), recordTools...), subTools...), append(append(writeTools, updateSubTool), allowTools...)...)
 	out = append(out, purchaseTool)
+	out = append(out, medicalTools...)
 	out = append(out, peopleTools...)
 	out = append(out, planTools...)
 	out = append(out, notePayeeTool)

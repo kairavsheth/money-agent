@@ -134,4 +134,12 @@ class P4Test {
         assertNull(p.capture(Source.SMS, "VM-AIRTEL", "Get 5G now at Rs 299 only!", at, "b3"))
         assertTrue(!p.looksLikeNotice("Credit card XX4417 bill: min due Rs 600, due date 15/12/2026"))
     }
+
+    @Test fun healthClaimUpdatesGoUpUnparsed() {
+        val at = OffsetDateTime.parse("2026-12-01T09:00:00+05:30")
+        val p = CapturePolicy()
+        assertNotNull(p.capture(Source.SMS, "VM-STARHL", "Your claim no. CLI/2026/481122 for patient R Shah has been approved for Rs 41,200. Star Health Insurance", at, "c1"))
+        assertNotNull(p.capture(Source.SMS, "TM-MEDIAS", "Cashless pre-auth request at City Hospital is under process. Medi Assist TPA", at, "c2"))
+        assertNull(p.capture(Source.SMS, "VM-SHOPPY", "Claim your cashback of Rs 500 on health products now!", at, "c3"))
+    }
 }
