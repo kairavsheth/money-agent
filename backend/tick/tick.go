@@ -379,7 +379,12 @@ func (r *Runner) runOne(ctx context.Context, c *claimed) (any, error) {
 			exp, err = splitwise.Expect(ctx, tx, *c.hh, r.now())
 			return
 		})
-		return map[string]any{"match": res, "expect": exp}, err
+		if err != nil {
+			return nil, err
+		}
+		// A bank payment that settles a Splitwise balance asks to be recorded there (on a tap only).
+		settles, err := agent.SuggestSettleUps(ctx, r.Sys, *c.hh, r.now())
+		return map[string]any{"match": res, "expect": exp, "settle_up_cards": settles}, err
 
 	case KindBooks:
 		hh := *c.hh

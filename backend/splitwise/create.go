@@ -26,6 +26,8 @@ type NewExpense struct {
 	GroupID     int64 // 0: outside groups
 	PayerID     int64 // the member's Splitwise user id
 	Shares      []Share
+	// Payment: a settle-up (PayerID paid the one person in Shares back), not a shared cost.
+	Payment bool
 }
 
 // Share is what one Splitwise user owes on a new expense.
@@ -129,6 +131,9 @@ func (c *Client) CreateExpense(ctx context.Context, x NewExpense) (int64, error)
 	}
 	form := url.Values{"cost": {decimal(x.CostPaise)}, "description": {x.Description}, "currency_code": {"INR"},
 		"date": {x.Date.UTC().Format(time.RFC3339)}, "group_id": {strconv.FormatInt(x.GroupID, 10)}}
+	if x.Payment {
+		form.Set("payment", "true")
+	}
 	for i, u := range x.users() {
 		for k, v := range u {
 			form.Set(fmt.Sprintf("users__%d__%s", i, k), fmt.Sprint(v))
@@ -186,6 +191,9 @@ func createExpense(ctx context.Context, r toolRunner, tool string, x NewExpense,
 	}
 	args := map[string]any{"cost": decimal(x.CostPaise), "description": x.Description, "currency_code": "INR",
 		"date": x.Date.UTC().Format(time.RFC3339)}
+	if x.Payment {
+		args["payment"] = true
+	}
 	if x.GroupID != 0 {
 		args["group_id"] = x.GroupID
 	} else if ok, err := r.accepts(ctx, tool, "group_id"); err != nil {

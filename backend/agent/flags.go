@@ -226,8 +226,9 @@ func (a *Agent) answerFlag(ctx context.Context, hh, member, itemID int64, title 
 // flagCard is an agent card's payload with its flag, if any.
 type flagCard struct {
 	CardPayload
-	Flag   *Flag       `json:"flag"`
-	Thread []replyTurn `json:"thread"`
+	Flag     *Flag       `json:"flag"`
+	Proposal *Proposal   `json:"proposal"`
+	Thread   []replyTurn `json:"thread"`
 }
 
 // expectRefund opens a refund to expect from a payee (logged, and undone by cancelling it). It

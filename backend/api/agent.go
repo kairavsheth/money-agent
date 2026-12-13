@@ -57,10 +57,17 @@ func agentErr(err error) error {
 
 // agentService is the configured agent, else one without models (no Ask, no passes).
 func (s *Server) agentService() *agent.Agent {
+	ag := &agent.Agent{Sys: s.Sys, App: s.App, Now: s.Now, Log: s.Log}
 	if s.Agent != nil {
-		return s.Agent
+		ag = s.Agent
 	}
-	return &agent.Agent{Sys: s.Sys, App: s.App, Now: s.Now, Log: s.Log}
+	if ag.Splitwise == nil && s.Tick != nil && s.Tick.Splitwise != nil {
+		// Approved settle-ups write through the same connections the Splitwise jobs read.
+		c := *ag
+		c.Splitwise = s.Tick.Splitwise
+		ag = &c
+	}
+	return ag
 }
 
 // ask: POST /ask {question, conversation_id?, deep?}. The agent answers with its tools over what the

@@ -10,10 +10,12 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/kairavsheth/money-agent/backend/allow"
+	"github.com/kairavsheth/money-agent/backend/capture"
 	"github.com/kairavsheth/money-agent/backend/db"
 	"github.com/kairavsheth/money-agent/backend/oblig"
 	"github.com/kairavsheth/money-agent/backend/people"
 	"github.com/kairavsheth/money-agent/backend/router"
+	"github.com/kairavsheth/money-agent/backend/splitwise"
 )
 
 // Pass kinds, and when they run (IST).
@@ -205,6 +207,15 @@ func (a *Agent) Actions(ctx context.Context, hh, member int64, limit int) ([]Act
 // Undo reverses one of the agent's context-lane writes. Undoing twice is a no-op.
 func (a *Agent) Undo(ctx context.Context, hh, member, actionID int64) (Action, error) {
 	var x Action
+	// A Splitwise write is taken back in Splitwise first, outside any transaction.
+	if ok, err := a.undoSplitwise(ctx, hh, member, actionID); err != nil {
+		return x, err
+	} else if ok {
+		_, err := a.Sys.Exec(ctx, `UPDATE agent_log SET undone_at = now() WHERE id = $1 AND undone_at IS NULL`, actionID)
+		if err != nil {
+			return x, err
+		}
+	}
 	err := db.InTx(ctx, a.Sys, func(tx pgx.Tx) error {
 		var undo []byte
 		var undone *time.Time
@@ -223,6 +234,10 @@ func (a *Agent) Undo(ctx context.Context, hh, member, actionID int64) (Action, e
 		}
 		var u struct {
 			Dismiss *int64 `json:"dismiss_inbox"`
+			// Refile: payments the member approved moving, with the category each had.
+			Refile []refile `json:"refile"`
+			// Unsplit: a payment the member approved marking as split.
+			Unsplit *int64 `json:"unsplit_entry"`
 			Forget  *int64 `json:"forget_note"`
 			Cancel  *int64 `json:"cancel_obligation"`
 			// Withdraw: a money request the agent made for the member.
@@ -247,6 +262,20 @@ func (a *Agent) Undo(ctx context.Context, hh, member, actionID int64) (Action, e
 			return fmt.Errorf("%w: this action can't be undone", ErrInvalid)
 		}
 		switch {
+		case u.Refile != nil:
+			c := capture.Caller{HouseholdID: hh, MemberID: member}
+			for _, r := range u.Refile {
+				if r.Category == "" {
+					continue
+				}
+				if _, err := capture.Apply(ctx, tx, c, capture.Answer{ProposalID: r.ProposalID, Action: "change", Category: r.Category}, a.now()); err != nil {
+					return fmt.Errorf("%w: %v", ErrInvalid, err)
+				}
+			}
+		case u.Unsplit != nil:
+			if err := splitwise.NotSplitting(ctx, tx, hh, member, *u.Unsplit); err != nil {
+				return fmt.Errorf("%w: %v", ErrInvalid, err)
+			}
 		case u.Dismiss != nil:
 			if _, err := tx.Exec(ctx, `UPDATE inbox_item SET status = 'dismissed', resolved_at = now()
 				WHERE id = $1 AND household_id = $2 AND status = 'open'`, *u.Dismiss, hh); err != nil {
