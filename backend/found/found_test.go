@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/kairavsheth/money-agent/backend/bills"
+	"github.com/kairavsheth/money-agent/backend/classify"
 	"github.com/kairavsheth/money-agent/backend/db"
 	"github.com/kairavsheth/money-agent/backend/found"
 	"github.com/kairavsheth/money-agent/backend/household"
@@ -76,7 +77,20 @@ func (e *env) msg(member int64, source, sender, text, date string) int64 {
 func (e *env) run(date string) found.Result {
 	e.t.Helper()
 	var res found.Result
-	e.must(db.InTx(e.ctx, e.d.Sys, func(tx pgx.Tx) (err error) { res, err = found.Run(e.ctx, tx, e.hh, at(date)); return }))
+	e.must(db.InTx(e.ctx, e.d.Sys, func(tx pgx.Tx) error {
+		// New messages through the one classifier pass, then the daily payments look.
+		c, err := classify.Run(e.ctx, tx, e.hh, at(date))
+		if err != nil {
+			return err
+		}
+		p, err := found.Run(e.ctx, tx, e.hh, at(date))
+		res = c.Found
+		res.Updated += p.Updated
+		res.Asked += p.Asked
+		res.Jumps += p.Jumps
+		res.FromPayments += p.FromPayments
+		return err
+	}))
 	return res
 }
 

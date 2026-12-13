@@ -1,6 +1,6 @@
 -- 113_medical_claims.sql: medical bills and health-insurance claims (package L1).
 --
--- Package medical reads every new SMS, notification and email once (medical_scan is its cursor) in
+-- Package classify (the one pass over raw_event) reads each new SMS, notification and email once in
 -- code for health-insurance claim messages from insurers and TPAs: a claim registered or intimated,
 -- a query for documents, approved, settled, rejected, and cashless pre-authorisations. Messages with
 -- the same claim number are one medical_claim. A reimbursement claim that is filed or approved opens
@@ -53,9 +53,9 @@ CREATE TABLE medical_claim_event (
   UNIQUE (claim_id, raw_event_id)
 );
 
+-- When hospital payments were last looked at (once a day).
 CREATE TABLE medical_scan (
   household_id       BIGINT PRIMARY KEY REFERENCES household(id),
-  last_raw_event_id  BIGINT NOT NULL DEFAULT 0,
   pay_scanned_on     DATE,
   updated_at         TIMESTAMPTZ NOT NULL DEFAULT now()
 );

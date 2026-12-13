@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/kairavsheth/money-agent/backend/capture"
+	"github.com/kairavsheth/money-agent/backend/classify"
 	"github.com/kairavsheth/money-agent/backend/db"
 	"github.com/kairavsheth/money-agent/backend/household"
 	"github.com/kairavsheth/money-agent/backend/ingest"
@@ -28,6 +29,7 @@ type env struct {
 	bankReg, bankAcc int64
 	cardReg, cardAcc int64
 	seq              int
+	read             classify.Result // the last run's classifier pass
 }
 
 func key(seed byte) []byte {
@@ -123,6 +125,10 @@ func (e *env) run(now time.Time) oblig.RunResult {
 	e.t.Helper()
 	var res oblig.RunResult
 	e.must(db.InTx(e.ctx, e.d.Sys, func(tx pgx.Tx) (err error) {
+		// As the tick does: new messages read once, then obligations.
+		if e.read, err = classify.Run(e.ctx, tx, e.hh, now); err != nil {
+			return
+		}
 		res, err = oblig.Run(e.ctx, tx, e.hh, now)
 		return
 	}))

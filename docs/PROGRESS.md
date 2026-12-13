@@ -859,13 +859,22 @@ Kairav, 2026-12-11, design doc "System 1 model driving the app UI" (points 1 to 
 - Tests: graph and decay (`system1`), decision parsing and step-up (`router/decide_test.go`), chip count and
   dropped ids, grouping (`home/s1_test.go`), pinned order (`cards`), and the API flow from sync to one-tap filing.
 
+## System 1 stages C, D, E (built, synthetic data only)
+
+Kairav, 2026-12-13 ("build all what's left"). Migration 230.
+
+- C: per-slot trust (`s1_trust`) from sure answers vs what was filed; trusted slots auto-fill as sure steps. Filing still needs a tap.
+- D: agent tool `note_payee` writes undoable `note` edges; System 1 reads them.
+- E: payment page orders plan/Splitwise/people editors by the payee's graph.
+- Jev disabled (wrong Workers AI id). No app change.
+
 ## L1 medical claims and emergency information (built, synthetic data only)
 
 Phase 4 package from the next-phases plan. Migrations 113–114, `backend/medical`, `agent/medical.go`, app 0.25.0.
 Open to every member of the household with no gated access (Kairav, 2026-12-07).
 
-- Claims found from sources: insurer and TPA SMS and mail are read in code by the family job (`medical_scan`
-  cursor): registered or intimated, documents asked for, approved, settled, rejected, cashless pre-auth. One
+- Claims found from sources: insurer and TPA SMS and mail are read in code by the one classify pass over
+  raw_event (`classify.Classify` hands them to `medical.File`): registered or intimated, documents asked for, approved, settled, rejected, cashless pre-auth. One
   `medical_claim` per claim number (redacted numbers keep their last 4); each message once
   (`medical_claim_event`). Motor and travel claims and "claim your cashback" offers are skipped. Gmail triage keeps
   claim, cashless and pre-auth mail; the phone sends claim SMS up unparsed.

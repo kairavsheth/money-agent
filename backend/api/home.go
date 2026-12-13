@@ -71,6 +71,7 @@ func (s *Server) buildHome(ctx context.Context, c auth.Caller, useS1 bool) (home
 	var hints map[int64]people.Hint
 	var splits map[string][]home.Past
 	var s1 map[int64]home.S1Payment
+	var s1Trust map[string]bool
 	var order cards.S1Order
 	err := db.InTx(ctx, s.Sys, func(tx pgx.Tx) error {
 		cc := capture.Caller{HouseholdID: c.HouseholdID, MemberID: c.MemberID, DeviceID: c.DeviceID}
@@ -107,6 +108,9 @@ func (s *Server) buildHome(ctx context.Context, c auth.Caller, useS1 bool) (home
 		if s1, err = system1.LoadPayments(ctx, tx, c.HouseholdID, ids); err != nil {
 			return err
 		}
+		if s1Trust, err = system1.LoadTrust(ctx, tx, c.HouseholdID); err != nil {
+			return err
+		}
 		if useS1 {
 			if order, _, err = system1.LoadOrder(ctx, tx, c.MemberID); err != nil {
 				return err
@@ -135,7 +139,7 @@ func (s *Server) buildHome(ctx context.Context, c auth.Caller, useS1 bool) (home
 		if err != nil {
 			return err
 		}
-		env := home.Env{Members: members, Me: c.MemberID, History: hist, ForPrior: prior, SplitPrior: splits, People: hints, S1: s1}
+		env := home.Env{Members: members, Me: c.MemberID, History: hist, ForPrior: prior, SplitPrior: splits, People: hints, S1: s1, S1Trust: s1Trust}
 		if env.NoGroup, err = splitGroups(ctx, tx); err != nil {
 			return err
 		}
@@ -441,7 +445,10 @@ func (s *Server) cardEnv(ctx context.Context, tx pgx.Tx, c capture.Caller, pid i
 	if env.Splitwise, err = splitwise.Contacts(ctx, tx, c.MemberID); err != nil {
 		return env, err
 	}
-	env.S1, err = system1.LoadPayments(ctx, tx, c.HouseholdID, []int64{pid})
+	if env.S1, err = system1.LoadPayments(ctx, tx, c.HouseholdID, []int64{pid}); err != nil {
+		return env, err
+	}
+	env.S1Trust, err = system1.LoadTrust(ctx, tx, c.HouseholdID)
 	return env, err
 }
 

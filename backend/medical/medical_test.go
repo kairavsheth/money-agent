@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/kairavsheth/money-agent/backend/classify"
 	"github.com/kairavsheth/money-agent/backend/db"
 	"github.com/kairavsheth/money-agent/backend/household"
 	"github.com/kairavsheth/money-agent/backend/ledger"
@@ -91,8 +92,22 @@ func (e *env) post(date string, paise int64, other, narration string) int64 {
 
 func (e *env) run(date string) medical.Result {
 	e.t.Helper()
+	// The one pass over raw_event hands claim messages to medical.File; then the daily part.
 	var res medical.Result
-	e.must(db.InTx(e.ctx, e.d.Sys, func(tx pgx.Tx) (err error) { res, err = medical.Run(e.ctx, tx, e.hh, at(date)); return }))
+	e.must(db.InTx(e.ctx, e.d.Sys, func(tx pgx.Tx) error {
+		c, err := classify.Run(e.ctx, tx, e.hh, at(date))
+		if err != nil {
+			return err
+		}
+		if res, err = medical.Run(e.ctx, tx, e.hh, at(date)); err != nil {
+			return err
+		}
+		res.Notices += c.Claims.Notices
+		res.Claims += c.Claims.Claims
+		res.Moved += c.Claims.Moved
+		res.Owed += c.Claims.Owed
+		return nil
+	}))
 	return res
 }
 
@@ -141,7 +156,7 @@ func TestHospitalBillToClaimToReimbursement(t *testing.T) {
 		t.Fatalf("approved: %+v", cs[0])
 	}
 	// Re-running reads nothing twice.
-	if r := e.run("2026-11-20"); r.Read != 0 || r.Moved != 0 {
+	if r := e.run("2026-11-20"); r.Notices != 0 || r.Moved != 0 {
 		t.Fatalf("rerun %+v", r)
 	}
 	// The bank credit closes the reimbursement; the claim is settled.

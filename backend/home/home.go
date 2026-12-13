@@ -146,6 +146,9 @@ type Env struct {
 	// S1: System 1's stored decision for each pending payment (backend/system1); a payment without
 	// one gets the counting rules.
 	S1 map[int64]S1Payment
+	// S1Trust: the slots whose sure System 1 answers have proved right (stage C), so a sure answer
+	// for them is filled without asking.
+	S1Trust map[string]bool
 	// NoGroup: look-alike groups the member split up ("One at a time"), by card id.
 	NoGroup map[string]bool
 }

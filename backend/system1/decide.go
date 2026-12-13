@@ -195,6 +195,14 @@ func (e *Engine) DecidePayment(ctx context.Context, in PaymentIn) error {
 			}
 		}
 	}
+	// Stage D: a category the agent noted for this payee is one of the answers too.
+	for _, ed := range edges {
+		if ed.SrcType == "merchant" && ed.SrcID == p.merchant && ed.Rel == "note" && ed.DstType == "category" {
+			if name := catNames[ed.DstID]; name != "" && categorize.Pickable(name) && !hasCategory(answers, name) && !hasWhole(answers, name) {
+				answers = append(answers, home.S1Answer{Fills: home.Fills{home.SlotCategory: name}})
+			}
+		}
+	}
 	if len(answers) == 0 {
 		return nil // nothing to choose between: the card asks with its steps
 	}
@@ -299,6 +307,16 @@ func orEmpty(m map[string]map[string]float64) map[string]map[string]float64 {
 func mustJSON(v any) string {
 	b, _ := json.Marshal(v)
 	return string(b)
+}
+
+// hasWhole: a whole answer with this category is already offered.
+func hasWhole(list []home.S1Answer, name string) bool {
+	for _, a := range list {
+		if a.Fills[home.SlotCategory] == name {
+			return true
+		}
+	}
+	return false
 }
 
 func hasCategory(list []home.S1Answer, name string) bool {
@@ -426,6 +444,9 @@ func paymentState(p payment, in PaymentIn, edges []Edge, sims []Similar, alikes 
 			st["this_payee"] = h
 		} else {
 			st["this_payee"] = "never filed before"
+		}
+		if n := group(Node{"merchant", p.merchant}, "note"); len(n) > 0 {
+			st["household_notes_on_this_payee"] = n
 		}
 		if d := group(Node{"merchant", p.merchant}, "same_day"); len(d) > 0 {
 			st["often_paid_same_day_as"] = d["merchant"]

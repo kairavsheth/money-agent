@@ -81,6 +81,7 @@ import money.agent.core.api.HomeCard
 import money.agent.core.api.BackfillStatus
 import money.agent.core.api.DetailsUpdate
 import money.agent.core.api.DetailsView
+import money.agent.core.api.SourcesHealth
 import money.agent.app.sync.BackfillProgress
 import money.agent.core.api.TimelineRow
 import money.agent.core.api.CardTxn
@@ -288,6 +289,17 @@ class MainViewModel @Inject constructor(
         _backfill.value = st
         st.run?.let { BackfillProgress.start(app, it.id, it.since) }
         "Reading everything back to $since. Mail is read a batch every 15 minutes, so a long look back takes a while."
+    }
+
+    // ---- Sources health: which source is reading for each member ----
+
+    private val _sourcesHealth = MutableStateFlow<SourcesHealth?>(null)
+    val sourcesHealth: StateFlow<SourcesHealth?> = _sourcesHealth
+
+    fun refreshSourcesHealth() = work {
+        val api = engine.api() ?: return@work "Register this phone first"
+        _sourcesHealth.value = api.sourcesHealth()
+        null
     }
 
     // ---- My details: write-only, for statement passwords ----

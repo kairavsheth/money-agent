@@ -29,8 +29,6 @@ var (
 )
 
 const (
-	// Batch: messages read per run (the cursor moves on; the next tick reads the rest).
-	Batch = 500
 	// BillMinPaise: hospital payments from this much are asked about ("Claim it from insurance?").
 	BillMinPaise = 300000
 	// BillLookBack: payments this many days back are asked about (reimbursement deadlines are 15–30 days).
@@ -56,7 +54,6 @@ var rank = map[string]int{Asked: 0, ToFile: 1, Filed: 2, Query: 3, Approved: 4, 
 
 // Result counts what a run did.
 type Result struct {
-	Read      int `json:"read"`
 	Notices   int `json:"notices"`
 	Claims    int `json:"claims"`    // new claims heard of
 	Moved     int `json:"moved"`     // claims whose status changed
@@ -70,62 +67,22 @@ func day(t time.Time) time.Time {
 	return time.Date(l.Year(), l.Month(), l.Day(), 0, 0, 0, 0, time.UTC)
 }
 
-// Run reads the household's new messages, closes claims whose money arrived, asks about new
-// hospital payments once a day, and refreshes the emergency list (q: the owner role).
+// Run closes claims whose money arrived, asks about new hospital payments once a day, and refreshes
+// the emergency list (q: the owner role). Claim messages are read by package classify, the one pass
+// over raw_event, which hands each to File.
 func Run(ctx context.Context, q db.Q, hh int64, now time.Time) (Result, error) {
 	var res Result
-	var last int64
 	var scanned *time.Time
 	if err := q.QueryRow(ctx, `INSERT INTO medical_scan (household_id) VALUES ($1)
-		ON CONFLICT (household_id) DO UPDATE SET household_id = EXCLUDED.household_id RETURNING last_raw_event_id, pay_scanned_on`, hh).Scan(&last, &scanned); err != nil {
+		ON CONFLICT (household_id) DO UPDATE SET household_id = EXCLUDED.household_id RETURNING pay_scanned_on`, hh).Scan(&scanned); err != nil {
 		return res, err
-	}
-	rows, err := q.Query(ctx, `SELECT r.id, r.member_id, COALESCE(NULLIF(m.header_from, ''), r.sender, m.envelope_from, ''),
-		COALESCE(m.subject, '') || ' ' || r.body_redacted, COALESCE(m.sent_at, r.received_at)
-		FROM raw_event r LEFT JOIN email_message m ON m.raw_event_id = r.id
-		WHERE r.household_id = $1 AND r.id > $2 AND r.source IN ('sms','notification','email','gmail')
-		ORDER BY r.id LIMIT $3`, hh, last, Batch)
-	if err != nil {
-		return res, err
-	}
-	type msg struct {
-		id     int64
-		member *int64
-		from   string
-		text   string
-		sent   time.Time
-	}
-	list, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (msg, error) {
-		var m msg
-		return m, r.Scan(&m.id, &m.member, &m.from, &m.text, &m.sent)
-	})
-	if err != nil {
-		return res, err
-	}
-	for _, m := range list {
-		last = m.id
-		res.Read++
-		n, ok := Read(m.from, m.text, m.sent)
-		if !ok {
-			continue
-		}
-		res.Notices++
-		raw := m.id
-		if err := File(ctx, q, hh, m.member, n, &raw, now, &res); err != nil {
-			return res, fmt.Errorf("medical: raw event %d: %w", raw, err)
-		}
-	}
-	if len(list) > 0 {
-		if _, err := q.Exec(ctx, `UPDATE medical_scan SET last_raw_event_id = $2, updated_at = now() WHERE household_id = $1`, hh, last); err != nil {
-			return res, err
-		}
 	}
 	if err := settleFromObligations(ctx, q, hh, now, &res); err != nil {
 		return res, err
 	}
 	today := day(now)
 	if scanned == nil || scanned.Before(today) {
-		if _, err := q.Exec(ctx, `UPDATE medical_scan SET pay_scanned_on = $2 WHERE household_id = $1`, hh, today.Format("2006-01-02")); err != nil {
+		if _, err := q.Exec(ctx, `UPDATE medical_scan SET pay_scanned_on = $2, updated_at = now() WHERE household_id = $1`, hh, today.Format("2006-01-02")); err != nil {
 			return res, err
 		}
 		if err := askBills(ctx, q, hh, now, &res); err != nil {

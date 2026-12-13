@@ -27,7 +27,7 @@ func CardBills(ctx context.Context, q db.Q, hh int64, now time.Time) (int, error
 		rawEvent        int64
 	}
 	// Imported statements, and the statements the bank's SMS and emails state (card_statement, read by
-	// cardstmt.Scan) for a card on file with a due date and an amount.
+	// cardstmt.Keep) for a card on file with a due date and an amount.
 	rows, err := q.Query(ctx, `SELECT i.id, i.registry_id, i.period_to, i.due_date, i.minimum_due_paise, i.total_due_paise,
 		  r.institution, r.last4, i.raw_event_id
 		FROM statement_import i JOIN account_registry r ON r.id = i.registry_id

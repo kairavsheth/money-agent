@@ -11,6 +11,7 @@ import (
 	"github.com/kairavsheth/money-agent/backend/db"
 	"github.com/kairavsheth/money-agent/backend/home"
 	"github.com/kairavsheth/money-agent/backend/splitwise"
+	"github.com/kairavsheth/money-agent/backend/system1"
 )
 
 //	GET /txn/{id}/page        a posted transaction as one card of blocks (home.TxnPage)
@@ -96,6 +97,19 @@ func (s *Server) txnPage(proposal bool) func(ctx context.Context, tx pgx.Tx, c a
 				case err == nil:
 					f.SplitStatus, f.SplitDiffers = st.Status, st.Differs != ""
 				case !errors.Is(err, splitwise.ErrNoExpect):
+					return 0, nil, err
+				}
+			}
+		}
+		if f.ProposalID > 0 {
+			// The association graph orders the editors that aren't urgent (System 1, no model call).
+			var merchant *string
+			if err := s.Sys.QueryRow(ctx, `SELECT merchant_key FROM txn_proposal WHERE id = $1 AND household_id = $2`,
+				f.ProposalID, c.HouseholdID).Scan(&merchant); err != nil {
+				return 0, nil, err
+			}
+			if merchant != nil {
+				if f.Usual, err = system1.Usual(ctx, s.Sys, c.HouseholdID, *merchant, s.now()); err != nil {
 					return 0, nil, err
 				}
 			}

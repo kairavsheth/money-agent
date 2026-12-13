@@ -6,7 +6,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/kairavsheth/money-agent/backend/agent"
+	"github.com/kairavsheth/money-agent/backend/classify"
+	"github.com/kairavsheth/money-agent/backend/db"
 	"github.com/kairavsheth/money-agent/backend/orders"
 	"github.com/kairavsheth/money-agent/backend/router"
 )
@@ -44,6 +48,9 @@ func TestIntegrationPurchaseCards(t *testing.T) {
 	mail("2026-11-28", amz, `Your Amazon.in order of "Phone Case"`, "Order ID 408-7654321-1234567\nOrder Total: ₹999.00\nArriving 2 December")
 	mail("2025-12-20", "noreply@flipkart.com", "Tax Invoice for your purchase", "Order ID OD1234567890\nWarranty valid till 25/12/2026")
 
+	if err := db.InTx(e.ctx, e.d.Sys, func(tx pgx.Tx) error { _, err := classify.Run(e.ctx, tx, e.hh, e.now); return err }); err != nil {
+		t.Fatal(err)
+	}
 	st, err := orders.Process(e.ctx, e.d.Sys, e.hh, e.now, 50)
 	if err != nil || st.Matched != 2 || st.Purchases.Purchases != 4 {
 		t.Fatalf("orders: %+v %v", st, err)

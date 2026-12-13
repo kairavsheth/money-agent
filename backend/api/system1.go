@@ -233,6 +233,18 @@ func (s *Server) RunSystem1(ctx context.Context, hh int64, until time.Time) (any
 	if err != nil && ctx.Err() == nil {
 		s.log().Warn("system1: embeddings", "err", err)
 	}
+	// Stage C: re-count how often sure answers were right, slot by slot.
+	if t, err := s.System1.UpdateTrust(ctx, hh); err != nil {
+		if ctx.Err() == nil {
+			s.log().Warn("system1: trust", "err", err)
+		}
+	} else {
+		for slot, x := range t {
+			if x.Trusted() {
+				out["trusted:"+slot] = x.N
+			}
+		}
+	}
 	for _, m := range members {
 		if ctx.Err() != nil {
 			break
