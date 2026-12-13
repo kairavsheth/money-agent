@@ -87,10 +87,10 @@ func Runner(e Env, sys, app *pgxpool.Pool, log *slog.Logger) *tick.Runner {
 		r.Shadows = func(ctx context.Context, deadline time.Time) (any, error) {
 			return rt.RunShadows(ctx, 50, deadline)
 		}
-		r.LLM = &router.SMSParser{R: rt}                             // unparsed messages: sms_parse (Qwen3, then Haiku)
-		r.Bookings = &booking.RouterLLM{R: rt}                       // booking emails the templates can't read: email_extract
-		r.Payouts = &invest.PayoutRouterLLM{R: rt}                   // broker payout emails the templates can't read: email_extract
-		ag := &agent.Agent{Sys: sys, App: app, Models: rt, Log: log} // passes after new payments, evenings, Sundays
+		r.LLM = &router.SMSParser{R: rt}                                                     // unparsed messages: sms_parse (Qwen3, then Haiku)
+		r.Bookings = &booking.RouterLLM{R: rt}                                               // booking emails the templates can't read: email_extract
+		r.Payouts = &invest.PayoutRouterLLM{R: rt}                                           // broker payout emails the templates can't read: email_extract
+		ag := &agent.Agent{Sys: sys, App: app, Models: rt, Log: log, Splitwise: r.Splitwise} // passes after new payments, evenings, Sundays
 		r.AgentPasses = func(ctx context.Context, hh int64, until time.Time) (any, error) {
 			return ag.RunDue(ctx, hh, until)
 		}
