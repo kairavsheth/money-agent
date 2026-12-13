@@ -86,3 +86,35 @@ func Filed(edges []Edge, merchant string) bool {
 	}
 	return false
 }
+
+// Usual: how often a payee was split or put in a plan, as a share (0..1) of its filed weight, for
+// ordering the transaction page's editors.
+func Usual(ctx context.Context, q db.Q, hh int64, merchant string, now time.Time) (map[string]float64, error) {
+	out := map[string]float64{}
+	if merchant == "" {
+		return out, nil
+	}
+	edges, err := Edges(ctx, q, hh, []Node{{"merchant", merchant}}, now)
+	if err != nil {
+		return nil, err
+	}
+	var total, split, plan float64
+	for _, e := range edges {
+		if e.Rel != "filed" {
+			continue
+		}
+		switch e.DstType {
+		case "category":
+			total += e.W
+		case "group", "person":
+			split = math.Max(split, e.W)
+		case "plan":
+			plan += e.W
+		}
+	}
+	if total > 0 {
+		out["split"] = math.Min(1, split/total)
+		out["plan"] = math.Min(1, plan/total)
+	}
+	return out, nil
+}

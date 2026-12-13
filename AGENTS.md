@@ -286,12 +286,16 @@ No code calls a model provider directly. Everything goes through `router.run(tas
 
 ## System 1 (fast decisions driving Home)
 
-Kairav, 2026-12-11 (design doc "System 1 model driving the app UI"). Stages A and B are built; auto-fill (C) stays off.
+Kairav, 2026-12-11 (design doc "System 1 model driving the app UI"). Stages A to E are built (C, D, E in migration 230).
 
 - **Graph**: one Postgres edge table, `assoc` (migration 210), of decayed counts (60-day half-life): merchant → category, for, person, group, plan, account; place → plan, merchant; person → group; merchant ↔ merchant (same member, same day). A trigger on `txn_proposal` updates it in the same transaction as each filing, and takes a re-filed answer's old edges back out. No graph database. Embeddings (`embed_text`, stored as `real[]` in `merchant_embedding`) only find similar payees for a payee never filed.
 - **Decisions**: router task `s1_decide` (kind `decide`, capability `decisions`): Clef, then Jev, both on Workers AI, then the rules. The model gets a state built in Go from the graph and typed questions (choice, yes/no, score) and returns only probabilities over the ids it was given; unknown ids are dropped and Go fills every label and figure.
 - **Ahead of time**: decisions run after a phone's `POST /events` and `POST /cards/events` commit, and in the `system1` /tick job (catch-up, embeddings, card order). Home only reads `s1_decision` and `s1_order` and never waits on a model.
 - **Live straight away**: chips (top answer ≥ 0.85 is one chip, else up to 3 of ≥ 0.10 covering 0.85), card order below the pinned safety band (score per card, stored with 0.08 hysteresis so nothing flickers), and look-alike grouping. Every card keeps its reply box. A payment without a stored decision, or one whose answers are no longer candidates, gets the counting rules.
+- **Auto-fill (C)**: the `system1` job tallies, per slot (category, for, split, plan), the latest 60 answers System 1 was ≥ 0.95 sure of against what was filed (`s1_trust`). A slot is trusted at ≥ 30 checked and ≥ 95% right. Then a ≥ 0.95 answer for it comes as a sure step (filled, shown, changeable; `ask.auto` names the slots) and chips that disagree go. Nothing is filed without the member's tap.
+- **Agent notes (D)**: the agent's `note_payee` tool (also nudged in the evening pass) adds `note` edges (merchant → category, for). System 1 sees them in the state and the noted category becomes a candidate answer. Each note is an agent action: listed in `GET /agent/actions`, undone with `POST /agent/actions/{id}/undo`.
+- **Payment page (E)**: the non-urgent editors (plan, Splitwise, people) are ordered by how often the payee is split or put in a plan in the graph. Urgent ones (open question, split missing on Splitwise) stay first.
+- **Jev** is disabled in models.yaml: `@cf/typesafe/jev` answers 400 No route. Find the real id before turning it on.
 - **Logging**: `s1_decision` keeps the state, candidates, probabilities, what Go showed and what the member filed. Calls name the member in their subject (`s1:m<member>:...`), so `model_cost` shows System 1's cost per member.
 
 ## Tax rule system

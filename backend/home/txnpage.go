@@ -1,6 +1,9 @@
 package home
 
-import "fmt"
+import (
+	"fmt"
+	"sort"
+)
 
 // PageFacts is what decides a transaction page's blocks and their order.
 type PageFacts struct {
@@ -19,6 +22,9 @@ type PageFacts struct {
 	// UnpairedPicks are the payments it may be, best first.
 	UnpairedLink  int64
 	UnpairedPicks []BlockItem
+	// Usual: from the association graph, how often this payee is split ("split") or put in a plan
+	// ("plan"), 0..1. The editors that are not urgent come in that order, most usual first.
+	Usual map[string]float64
 }
 
 // PageHead is the figure and name a page opens with: what the member paid, else their share,
@@ -84,14 +90,23 @@ func TxnPage(f PageFacts) []Block {
 	case f.SplitwiseShare && f.UnpairedLink == 0:
 		out = append(out, editor("category"))
 	}
+	type opt struct {
+		b   Block
+		use string
+	}
+	var rest []opt
 	if f.EntryID > 0 {
-		out = append(out, editor("plan"))
+		rest = append(rest, opt{editor("plan"), "plan"})
 	}
 	if split && !splitOpen {
-		out = append(out, editor("splitwise"))
+		rest = append(rest, opt{editor("splitwise"), "split"})
 	}
 	if f.ProposalID > 0 {
-		out = append(out, editor("people"))
+		rest = append(rest, opt{editor("people"), "split"})
+	}
+	sort.SliceStable(rest, func(i, j int) bool { return f.Usual[rest[i].use] > f.Usual[rest[j].use] })
+	for _, o := range rest {
+		out = append(out, o.b)
 	}
 	return append(out, editor("comments"), editor("facts"), editor("sources"))
 }

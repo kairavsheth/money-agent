@@ -66,7 +66,8 @@ from %s to see what is new, and find_unusual since %s. Post a card only for some
 		input = fmt.Sprintf(`Evening look at %s. Call household_overview, then find_unusual since %s, and look at
 today's spending, any budget running hot (budget_status), and dues, bills and deadlines in the next 3 days or
 overdue (list_dues, list_bills, list_deadlines with within_days 3). Post at most a few cards, only for what the member would want to know
-tonight.`, today.Format("Mon 2 Jan"), today.AddDate(0, 0, -2).Format("2006-01-02"))
+tonight. If today's payments show a payee that is plainly always filed one way, or the member told you how they file one,
+call note_payee once for it so the payment cards learn it.`, today.Format("Mon 2 Jan"), today.AddDate(0, 0, -2).Format("2006-01-02"))
 	case PassWeekly:
 		task = "weekly_review"
 		input = fmt.Sprintf(`Weekly review for the week %s to %s. Call household_overview, compare this week with the
@@ -229,7 +230,9 @@ func (a *Agent) Undo(ctx context.Context, hh, member, actionID int64) (Action, e
 			Withdraw *int64 `json:"withdraw_request"`
 			// DeleteGift: a gift the agent noted.
 			DeleteGift *int64 `json:"delete_gift"`
-			Restore    *struct {
+			// Unnote: what a note_payee taught the payment cards.
+			Unnote  []noteEdge `json:"unnote"`
+			Restore *struct {
 				ObligationID int64         `json:"obligation_id"`
 				Before       oblig.SubInfo `json:"before"`
 			} `json:"restore_subscription"`
@@ -250,6 +253,10 @@ func (a *Agent) Undo(ctx context.Context, hh, member, actionID int64) (Action, e
 		case u.Dismiss != nil:
 			if _, err := tx.Exec(ctx, `UPDATE inbox_item SET status = 'dismissed', resolved_at = now()
 				WHERE id = $1 AND household_id = $2 AND status = 'open'`, *u.Dismiss, hh); err != nil {
+				return err
+			}
+		case len(u.Unnote) > 0:
+			if err := unnote(ctx, tx, hh, u.Unnote); err != nil {
 				return err
 			}
 		case u.DeleteGift != nil:

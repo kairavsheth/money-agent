@@ -858,3 +858,12 @@ Kairav, 2026-12-11, design doc "System 1 model driving the app UI" (points 1 to 
   change: built from existing blocks and actions). Auto-fill (stage C) is off.
 - Tests: graph and decay (`system1`), decision parsing and step-up (`router/decide_test.go`), chip count and
   dropped ids, grouping (`home/s1_test.go`), pinned order (`cards`), and the API flow from sync to one-tap filing.
+
+## System 1 stages C, D, E (built, synthetic data only)
+
+Kairav, 2026-12-13 ("build all what's left"). Migration 230.
+
+- C: per-slot trust (`s1_trust`) from sure answers vs what was filed; trusted slots auto-fill as sure steps. Filing still needs a tap.
+- D: agent tool `note_payee` writes undoable `note` edges; System 1 reads them.
+- E: payment page orders plan/Splitwise/people editors by the payee's graph.
+- Jev disabled (wrong Workers AI id). No app change.
