@@ -228,7 +228,7 @@ func TestRouterLLM(t *testing.T) {
 		"amount": "` + amount + `", "refund_amount": null, "refund_by": null, "refund_within_days": null,
 		"cancellation_terms": null, "confidence": 0.93}`
 	}
-	r := &router.Router{Cfg: cfg, Sys: e.d.Sys, Providers: map[string]router.Provider{"anthropic": provider{answer("8,200")}},
+	r := &router.Router{Cfg: cfg, Sys: e.d.Sys, Providers: map[string]router.Provider{"bedrock": provider{answer("8,200")}},
 		Rand: func() float64 { return 1 }}
 	x, err := (&booking.RouterLLM{R: r}).ExtractBooking(e.ctx, e.hh, 1, `"Quiet Pines" <hello@quietpines.example>`, text)
 	if err != nil {
@@ -239,7 +239,7 @@ func TestRouterLLM(t *testing.T) {
 		t.Fatalf("got %+v", x)
 	}
 	// An amount the email doesn't contain fails validation on every model: the owner is asked.
-	r.Providers = map[string]router.Provider{"anthropic": provider{answer("9,200")}}
+	r.Providers = map[string]router.Provider{"bedrock": provider{answer("9,200")}}
 	if _, err := (&booking.RouterLLM{R: r}).ExtractBooking(e.ctx, e.hh, 2, "", text); !errors.Is(err, router.ErrNeedsOwner) {
 		t.Fatalf("invented amount: %v", err)
 	}

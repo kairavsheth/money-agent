@@ -19,7 +19,7 @@ func newSMSIT(t *testing.T) *itEnv {
 		t.Fatal(err)
 	}
 	e.r.Cfg = cfg
-	e.r.Providers = map[string]Provider{"workers_ai": e.f, "anthropic": e.f}
+	e.r.Providers = map[string]Provider{"workers_ai": e.f, "bedrock": e.f}
 	return e
 }
 
