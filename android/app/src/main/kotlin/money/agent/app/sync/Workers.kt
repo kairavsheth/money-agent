@@ -49,13 +49,7 @@ class HeartbeatWorker @AssistedInject constructor(
     override suspend fun doWork(): Result {
         val api = engine.api() ?: return Result.success()
         return try {
-            api.heartbeat(
-                Heartbeat(
-                    appVersion = BuildConfig.VERSION_NAME,
-                    smsPermission = Health.smsPermission(applicationContext),
-                    listenerEnabled = Health.listenerEnabled(applicationContext),
-                ),
-            )
+            PhoneReport.send(applicationContext, api)
             // A heartbeat is also a chance to flush anything the immediate path missed.
             engine.sync()
             // ...and to pick up a backfill another phone of the household started.
@@ -66,6 +60,66 @@ class HeartbeatWorker @AssistedInject constructor(
         } catch (e: IOException) {
             Result.retry()
         }
+    }
+}
+
+/**
+ * Tells the server this phone's app version and whether SMS and notification access are on, right
+ * away. Queued on app open and resume, after an update and when notification access is switched on,
+ * so the "What's being read" page doesn't wait for the 6-hourly heartbeat.
+ */
+@HiltWorker
+class ReportWorker @AssistedInject constructor(
+    @Assisted context: Context,
+    @Assisted params: WorkerParameters,
+    private val engine: SyncEngine,
+) : CoroutineWorker(context, params) {
+    override suspend fun doWork(): Result {
+        val api = engine.api() ?: return Result.success()
+        val force = inputData.getBoolean(KEY_FORCE, false)
+        return try {
+            if (force || PhoneReport.due(applicationContext)) PhoneReport.send(applicationContext, api)
+            Result.success()
+        } catch (e: ApiException) {
+            if (e.retryable) Result.retry() else Result.failure()
+        } catch (e: IOException) {
+            Result.retry()
+        }
+    }
+
+    companion object {
+        const val KEY_FORCE = "force"
+    }
+}
+
+/** What the heartbeat says about this phone, and when it was last said. */
+object PhoneReport {
+    private const val PREFS = "phone_report"
+    private const val LAST = "last"
+    private const val AT = "at"
+
+    /** Resend at least this often while the app is in use, even with nothing changed. */
+    private const val MAX_AGE_MS = 60 * 60 * 1000L
+
+    fun now(c: Context) = Heartbeat(
+        appVersion = BuildConfig.VERSION_NAME,
+        smsPermission = Health.smsPermission(c),
+        listenerEnabled = Health.listenerEnabled(c),
+    )
+
+    private fun key(h: Heartbeat) = "${h.appVersion}|${h.smsPermission}|${h.listenerEnabled}"
+
+    /** True when the version or a permission changed since the last report, or it's an hour old. */
+    fun due(c: Context, at: Long = System.currentTimeMillis()): Boolean {
+        val p = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        return p.getString(LAST, null) != key(now(c)) || at - p.getLong(AT, 0) > MAX_AGE_MS
+    }
+
+    fun send(c: Context, api: money.agent.core.api.ApiClient) {
+        val h = now(c)
+        api.heartbeat(h)
+        c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString(LAST, key(h)).putLong(AT, System.currentTimeMillis()).apply()
     }
 }
 
@@ -94,6 +148,19 @@ object SyncScheduler {
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
             .build()
         WorkManager.getInstance(context).enqueueUniqueWork("sync", ExistingWorkPolicy.APPEND_OR_REPLACE, req)
+    }
+
+    /**
+     * Reports this phone's version and permissions once there is a network. Without [force] it
+     * only goes out when something changed or the last report is an hour old.
+     */
+    fun reportSoon(context: Context, force: Boolean = false) {
+        val req = OneTimeWorkRequestBuilder<ReportWorker>()
+            .setConstraints(network)
+            .setInputData(androidx.work.workDataOf(ReportWorker.KEY_FORCE to force))
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
+            .build()
+        WorkManager.getInstance(context).enqueueUniqueWork("report", ExistingWorkPolicy.REPLACE, req)
     }
 
     /** The backstop sync every 15 minutes and the heartbeat every 6 hours (AGENTS.md). */

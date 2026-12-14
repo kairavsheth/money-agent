@@ -117,7 +117,11 @@ private fun App(vm: MainViewModel) {
             var tabs by rememberSaveable { mutableStateOf(mapOf<String, Int>()) }
             val lifecycle = LocalLifecycleOwner.current.lifecycle
             LaunchedEffect(reg?.serverUrl) {
-                lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { vm.checkForUpdate() }
+                lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                    vm.checkForUpdate()
+                    // Coming back from the permission settings (or a fresh update) shows up on the server.
+                    vm.reportPhone()
+                }
             }
             UpdateBar(vm)
             Box(Modifier.weight(1f).fillMaxWidth()) {
