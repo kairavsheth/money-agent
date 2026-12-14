@@ -25,13 +25,16 @@ var peopleTools = []router.Tool{
 		"back\". person narrows it to one person (a name or part of one).",
 		Schema: json.RawMessage(`{"type": "object", "additionalProperties": false, "properties": {
   "person": {"type": "string", "maxLength": 80}}}`)},
-	{Name: "record_gift", Description: "Note a gift the member told you about that has no payment in the books: an envelope " +
-		"of cash at a wedding, a present that was a thing, a gift the household got. Gifts paid by bank or card are recorded " +
-		"when that payment is filed as a gift, so don't note those. amount_rupees is the amount the member said; item " +
-		"when it was a thing. household: from or to the whole household. Can be undone.",
-		Schema: json.RawMessage(`{"type": "object", "additionalProperties": false, "required": ["person", "direction"], "properties": {
+	{Name: "record_gift", Description: "Record a gift the member told you about. how says how it was paid: cash (an " +
+		"envelope, notes handed over) puts a card on their home screen to book it from or into their cash wallet with one " +
+		"tap, so it shows in History; nothing is booked until they tap. bank (UPI, bank or card) is noted now and taken over " +
+		"by its payment once that is filed as a gift, so it never counts twice. none: a present that was a thing, or money " +
+		"that didn't pass through the household's accounts. amount_rupees is the amount the member said; item when it was a " +
+		"thing. household: from or to the whole household. Can be undone.",
+		Schema: json.RawMessage(`{"type": "object", "additionalProperties": false, "required": ["person", "direction", "how"], "properties": {
   "person": {"type": "string", "minLength": 1, "maxLength": 80},
   "direction": {"type": "string", "enum": ["given", "received"]},
+  "how": {"type": "string", "enum": ["cash", "bank", "none"]},
   "amount_rupees": {"type": "integer", "minimum": 1, "maximum": 100000000},
   "item": {"type": "string", "maxLength": 100},
   "occasion": {"type": "string", "maxLength": 100},
@@ -147,14 +150,28 @@ func (s *session) recordGift(ctx context.Context, raw json.RawMessage) (any, err
 		Occasion     string `json:"occasion"`
 		On           string `json:"on"`
 		Household    bool   `json:"household"`
+		How          string `json:"how"`
 	}
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return nil, err
 	}
 	var out any
 	err := db.InTx(ctx, s.sys, func(tx pgx.Tx) error {
-		e, err := people.AddGift(ctx, tx, s.hh, s.member, people.GiftInput{Person: in.Person, Direction: in.Direction,
-			AmountPaise: in.AmountRupees * 100, Item: in.Item, Occasion: in.Occasion, On: in.On, Household: in.Household}, "agent", s.now)
+		gi := people.GiftInput{Person: in.Person, Direction: in.Direction, AmountPaise: in.AmountRupees * 100, Item: in.Item,
+			Occasion: in.Occasion, On: in.On, Household: in.Household, How: in.How}
+		if in.How == people.GiftCash {
+			// Money lane: a card the member taps; nothing is booked until then.
+			id, err := people.GiftConfirmCard(ctx, tx, s.hh, s.member, gi, s.now)
+			if err != nil {
+				return fmt.Errorf("%w: %v", ErrInvalid, err)
+			}
+			aid, err := s.logAction(ctx, tx, "record_gift", in, fmt.Sprintf("Asked to record a cash gift %s %s, %s",
+				map[string]string{"given": "to", "received": "from"}[in.Direction], in.Person, Rupees(in.AmountRupees*100)),
+				map[string]any{"dismiss_inbox": id})
+			out = map[string]any{"done": "card posted; it is booked from their cash when the member taps Record it", "card_id": id, "action_id": aid}
+			return err
+		}
+		e, err := people.AddGift(ctx, tx, s.hh, s.member, gi, "agent", s.now)
 		if err != nil {
 			return fmt.Errorf("%w: %v", ErrInvalid, err)
 		}

@@ -717,6 +717,27 @@ func findCapture(ctx context.Context, q db.Q, c capture.Caller, amount int64, at
 	return &ids[0], nil
 }
 
+// findCredit: like findCapture, a credit of the amount that came in up to a day before.
+func findCredit(ctx context.Context, q db.Q, c capture.Caller, amount int64, at time.Time) (*int64, error) {
+	rows, err := q.Query(ctx, `SELECT p.id FROM txn_proposal p JOIN raw_event r ON r.id = p.raw_event_id
+		JOIN account_registry g ON g.id = p.registry_id
+		WHERE p.household_id = $1 AND p.amount_paise = $2 AND p.direction = 'credit' AND r.source <> 'dictation'
+		  AND p.status = 'pending' AND p.occurred_at BETWEEN $3 AND $4
+		  AND (g.legal_owner_member_id = $5 OR EXISTS (SELECT 1 FROM account_access x WHERE x.registry_id = g.id
+		       AND x.member_id = $5 AND x.role IN ('manager','user')))
+		  AND NOT EXISTS (SELECT 1 FROM dictation d WHERE d.proposal_id = p.id)
+		ORDER BY abs(extract(epoch FROM p.occurred_at - $6)) LIMIT 2`,
+		c.HouseholdID, amount, at.Add(-24*time.Hour), at.Add(2*time.Hour), c.MemberID, at)
+	if err != nil {
+		return nil, err
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil || len(ids) != 1 {
+		return nil, err
+	}
+	return &ids[0], nil
+}
+
 // enrich puts what the member said on a proposal: its category suggestion (when merchant memory
 // has none), a note, and who it was for while the proposal is pending.
 func enrich(ctx context.Context, q db.Q, pid int64, in Intent) error {
@@ -1071,8 +1092,10 @@ func (s *Service) loan(ctx context.Context, tx pgx.Tx, c capture.Caller, id int6
 	return save(ctx, tx, id, transcript, in, by, "done", OutPeople, result)
 }
 
-// gift: a gift given in cash goes through the usual card (filed as a gift, from the wallet); one
-// given by bank shows up from the bank; one received is noted (an envelope or a thing).
+// gift: a gift given goes through the usual card (filed as a gift; from the wallet when said in
+// cash). One received in cash (said, or an envelope or shagun) is booked into the member's wallet; one
+// whose credit has already come in is suggested on that payment's card; any other is noted, and the
+// credit takes the note over when it is filed as a gift.
 func (s *Service) gift(ctx context.Context, tx pgx.Tx, c capture.Caller, id int64, transcript string, in Intent, by string, at time.Time, ask askFn) (Response, error) {
 	if in.Person == "" {
 		return ask("Who was the gift for, or from?", nil)
@@ -1085,14 +1108,41 @@ func (s *Service) gift(ctx context.Context, tx pgx.Tx, c capture.Caller, id int6
 		}
 		return s.expense(ctx, tx, c, id, transcript, in, by, at, ask)
 	}
+	result := map[string]any{"person": person}
+	how := people.GiftBank
+	msg := "Noted: " + person + " gave " + splitwise.Rupees(in.AmountPaise) + ". When the money shows up in your bank, I'll file it as this gift."
+	if in.PaidWith == "cash" {
+		how = people.GiftCash
+		msg = "Recorded: " + person + " gave " + splitwise.Rupees(in.AmountPaise) + " in cash, into your wallet"
+	} else {
+		pid, err := findCredit(ctx, tx, c, in.AmountPaise, at)
+		if err != nil {
+			return Response{}, err
+		}
+		if pid != nil {
+			gifts, err := ledger.EnsureAccount(ctx, tx, c.HouseholdID, people.GiftsIncome, "income", nil)
+			if err != nil {
+				return Response{}, err
+			}
+			if _, err := tx.Exec(ctx, `UPDATE txn_proposal SET suggested_account_id = $2 WHERE id = $1 AND status = 'pending'`, *pid, gifts); err != nil {
+				return Response{}, err
+			}
+			if _, err := tx.Exec(ctx, `UPDATE dictation SET proposal_id = $2 WHERE id = $1`, id, *pid); err != nil {
+				return Response{}, err
+			}
+			result["proposal_id"] = *pid
+			result["message"] = "Already came in from your bank alert: its card now suggests a gift from " + person + "."
+			return save(ctx, tx, id, transcript, in, by, "done", OutLinkedCapture, result)
+		}
+	}
 	e, err := people.AddGift(ctx, tx, c.HouseholdID, c.MemberID, people.GiftInput{Person: person, Direction: "received",
-		AmountPaise: in.AmountPaise, Occasion: in.Occasion, On: at.In(IST).Format("2006-01-02")}, "member", at)
+		AmountPaise: in.AmountPaise, Occasion: in.Occasion, On: at.In(IST).Format("2006-01-02"), How: how}, "member", at)
 	if err != nil {
 		if errors.Is(err, people.ErrInvalid) {
 			return ask(strings.TrimPrefix(err.Error(), "invalid: "), nil)
 		}
 		return Response{}, err
 	}
-	return save(ctx, tx, id, transcript, in, by, "done", OutPeople, map[string]any{"person": person, "event_id": e.ID,
-		"message": "Noted: " + person + " gave " + splitwise.Rupees(in.AmountPaise)})
+	result["event_id"], result["entry_id"], result["message"] = e.ID, e.EntryID, msg
+	return save(ctx, tx, id, transcript, in, by, "done", OutPeople, result)
 }

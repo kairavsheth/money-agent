@@ -289,7 +289,7 @@ func (a *Agent) Undo(ctx context.Context, hh, member, actionID int64) (Action, e
 				return err
 			}
 		case u.DeleteGift != nil:
-			if err := people.DeleteNote(ctx, tx, hh, member, *u.DeleteGift); err != nil && !errors.Is(err, people.ErrNotFound) {
+			if err := people.DeleteGift(ctx, tx, hh, member, *u.DeleteGift); err != nil && !errors.Is(err, people.ErrNotFound) {
 				return err
 			}
 		case u.Cancel != nil:
