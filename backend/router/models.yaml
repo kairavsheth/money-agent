@@ -228,8 +228,8 @@ models:
     latency_ms: 210
 
   # Jev on Workers AI. It is a partner model, so its id has no @cf/ prefix: "typesafe/jev" (the old
-  # "@cf/typesafe/jev" answered 400 No route). Not yet confirmed by a live call from here, so it stays
-  # off until one works in prod; a wrong id still only costs an error before the rules decide.
+  # "@cf/typesafe/jev" answered 400 No route). On (Kairav, 2026-12-14) before a live check: a wrong id
+  # only costs an error, after which the rules decide. Check model_call for jev rows after deploy.
   - id: jev
     provider: workers_ai
     endpoint: "typesafe/jev"
@@ -239,5 +239,5 @@ models:
     capabilities: [decisions]
     privacy: {region: cloudflare-global, retention: none}
     quota: {free_daily: "10000 neurons", requests_per_minute: 300}
-    status: disabled  # turn on once a live call to "typesafe/jev" answers
+    status: active
     latency_ms: 520
