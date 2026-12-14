@@ -53,7 +53,7 @@ func (a *Anthropic) Call(ctx context.Context, req Request) (Response, error) {
 	}
 	// Structured outputs reject some validation keywords (numeric and length bounds). The router
 	// validates the full schema locally, so they are dropped from what is sent, not from what is checked.
-	wire, err := stripKeys(req.Schema, "minimum", "maximum", "minLength", "maxLength", "minItems", "maxItems")
+	wire, err := stripKeys(req.Schema, "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "minLength", "maxLength", "minItems", "maxItems")
 	if err != nil {
 		return Response{}, &ProviderError{Provider: "anthropic", Msg: "invalid JSON schema"}
 	}
@@ -137,13 +137,13 @@ type anthropicStepResponse struct {
 // by output_config.format; tool_choice stays auto (forced tool use is refused by current models).
 // Assistant content (thinking and tool_use blocks) is sent back verbatim on the next step.
 func (a *Anthropic) Step(ctx context.Context, req StepRequest) (StepResponse, error) {
-	wire, err := stripKeys(req.Schema, "minimum", "maximum", "minLength", "maxLength", "minItems", "maxItems")
+	wire, err := stripKeys(req.Schema, "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "minLength", "maxLength", "minItems", "maxItems")
 	if err != nil {
 		return StepResponse{}, &ProviderError{Provider: "anthropic", Msg: "invalid JSON schema"}
 	}
 	var tools []map[string]any
 	for _, t := range req.Tools {
-		in, err := stripKeys(t.Schema, "minimum", "maximum", "minLength", "maxLength", "minItems", "maxItems")
+		in, err := stripKeys(t.Schema, "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "minLength", "maxLength", "minItems", "maxItems")
 		if err != nil {
 			return StepResponse{}, &ProviderError{Provider: "anthropic", Msg: "invalid tool schema " + t.Name}
 		}

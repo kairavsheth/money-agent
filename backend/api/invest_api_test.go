@@ -52,6 +52,7 @@ func (p *phone) raw(method, path string) (int, []byte) {
 }
 
 func TestInvestAPI(t *testing.T) {
+	t.Setenv("TAX_FEATURES", "on")
 	d := testdb.New(t)
 	ctx := context.Background()
 	var code string

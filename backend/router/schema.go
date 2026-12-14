@@ -34,6 +34,8 @@ type schema struct {
 	constVal any
 	hasConst bool
 	min, max *float64
+	exMin    *float64 // exclusiveMinimum
+	exMax    *float64 // exclusiveMaximum
 	minLen   *int
 	maxLen   *int
 	pattern  *regexp.Regexp
@@ -44,8 +46,14 @@ type schema struct {
 }
 
 var schemaKeys = []string{"type", "properties", "required", "additionalProperties", "items", "enum", "const",
-	"minimum", "maximum", "minLength", "maxLength", "pattern", "minItems", "maxItems", "anyOf", literalKey,
+	"minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "minLength", "maxLength", "pattern", "minItems", "maxItems", "anyOf", literalKey,
 	"description", "title", "examples", "$schema", "default"}
+
+// CheckSchema reports whether the router can use a schema (as an output or a tool input schema).
+func CheckSchema(raw json.RawMessage) error {
+	_, err := compileSchema(raw)
+	return err
+}
 
 // compileSchema parses a schema document.
 func compileSchema(raw json.RawMessage) (*schema, error) {
@@ -149,6 +157,12 @@ func compileNode(v any, path string) (*schema, error) {
 		return nil, err
 	}
 	if s.max, err = numKey(m, "maximum", path); err != nil {
+		return nil, err
+	}
+	if s.exMin, err = numKey(m, "exclusiveMinimum", path); err != nil {
+		return nil, err
+	}
+	if s.exMax, err = numKey(m, "exclusiveMaximum", path); err != nil {
 		return nil, err
 	}
 	if s.minLen, err = intKey(m, "minLength", path); err != nil {
@@ -322,6 +336,12 @@ func (s *schema) validate(v any, path string, lits *[]literalField) error {
 		}
 		if s.max != nil && f > *s.max {
 			return fmt.Errorf("%s: above %v", path, *s.max)
+		}
+		if s.exMin != nil && f <= *s.exMin {
+			return fmt.Errorf("%s: not above %v", path, *s.exMin)
+		}
+		if s.exMax != nil && f >= *s.exMax {
+			return fmt.Errorf("%s: not below %v", path, *s.exMax)
 		}
 		if s.literal != "" {
 			*lits = append(*lits, literalField{path, s.literal, x})

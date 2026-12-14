@@ -359,3 +359,22 @@ func TestDecodeJSONTrailingCloser(t *testing.T) {
 		}
 	}
 }
+
+func TestExclusiveBounds(t *testing.T) {
+	s, err := compileSchema(json.RawMessage(`{"type":"object","properties":{"rupees":{"type":"number","exclusiveMinimum":0,"exclusiveMaximum":100}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for in, ok := range map[string]bool{`{"rupees": 5}`: true, `{"rupees": 0}`: false, `{"rupees": 100}`: false, `{"rupees": -1}`: false} {
+		var v any
+		dec := json.NewDecoder(strings.NewReader(in))
+		dec.UseNumber()
+		if err := dec.Decode(&v); err != nil {
+			t.Fatal(err)
+		}
+		var lits []literalField
+		if err := s.validate(v, "$", &lits); (err == nil) != ok {
+			t.Errorf("%s: err %v, want ok=%v", in, err, ok)
+		}
+	}
+}

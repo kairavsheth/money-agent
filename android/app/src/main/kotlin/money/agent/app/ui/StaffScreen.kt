@@ -1,5 +1,6 @@
 package money.agent.app.ui
 
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -49,9 +50,13 @@ fun StaffScreen(vm: MainViewModel) {
     LaunchedEffect(Unit) { vm.refreshStaff() }
     val l = list
     var adding by remember { mutableStateOf(false) }
-    LazyColumn(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    LazyColumn(
+        Modifier.fillMaxSize(),
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 80.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
         if (l == null) {
-            item { Text(if (busy) "Loading…" else "Nothing yet.", color = HomeColors.Muted) }
+            item { if (busy) LoadingLine() else EmptyState("Couldn't load this", "Check the connection and try again.", "Try again") { vm.refreshStaff() } }
             return@LazyColumn
         }
         val found = l.staff.filter { it.status == "suggested" }

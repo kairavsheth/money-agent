@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"github.com/kairavsheth/money-agent/backend/features"
 	"net/http"
 	"strconv"
 	"time"
@@ -21,9 +22,9 @@ import (
 func (s *Server) taxViewRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /invest/overview", s.taxCall(s.investOverview))
 	mux.HandleFunc("POST /invest/instruments/{isin}/confirm", s.taxCall(s.confirmInstrument))
-	mux.HandleFunc("GET /tax/rules", s.taxCall(s.taxRules))
-	mux.HandleFunc("POST /tax/rules/{id}/approve", s.taxCall(s.approveRule))
-	mux.HandleFunc("POST /tax/rules/{id}/reject", s.taxCall(s.rejectRule))
+	mux.HandleFunc("GET /tax/rules", taxOnly(s.taxCall(s.taxRules)))
+	mux.HandleFunc("POST /tax/rules/{id}/approve", taxOnly(s.taxCall(s.approveRule)))
+	mux.HandleFunc("POST /tax/rules/{id}/reject", taxOnly(s.taxCall(s.rejectRule)))
 }
 
 type taxHandler func(ctx context.Context, tx pgx.Tx, c auth.Caller, day time.Time, r *http.Request) (int, any, error)
@@ -72,6 +73,12 @@ func (s *Server) investOverview(ctx context.Context, tx pgx.Tx, c auth.Caller, d
 	o, err := taxview.Load(ctx, tx, c.HouseholdID, c.MemberID, c.IsAdmin, day, fy)
 	if err != nil && fy != "" {
 		return 0, nil, bad("fy must look like 2025-26")
+	}
+	if o != nil {
+		o.TaxEnabled = features.Tax()
+		if !o.TaxEnabled {
+			o.HideTax()
+		}
 	}
 	return 200, o, err
 }
@@ -124,4 +131,15 @@ func (s *Server) rejectRule(ctx context.Context, tx pgx.Tx, c auth.Caller, _ tim
 		return 0, nil, err
 	}
 	return 200, map[string]any{"id": id, "status": "rejected"}, nil
+}
+
+// taxOnly answers 404 while tax calculations are turned off (features.Tax).
+func taxOnly(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !features.Tax() {
+			http.Error(w, `{"error":"tax calculations are turned off"}`, http.StatusNotFound)
+			return
+		}
+		h(w, r)
+	}
 }

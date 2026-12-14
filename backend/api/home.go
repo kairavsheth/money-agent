@@ -20,6 +20,7 @@ import (
 	"github.com/kairavsheth/money-agent/backend/contexts"
 	"github.com/kairavsheth/money-agent/backend/db"
 	"github.com/kairavsheth/money-agent/backend/dictation"
+	"github.com/kairavsheth/money-agent/backend/features"
 	"github.com/kairavsheth/money-agent/backend/home"
 	"github.com/kairavsheth/money-agent/backend/household"
 	"github.com/kairavsheth/money-agent/backend/people"
@@ -157,11 +158,20 @@ func (s *Server) buildHome(ctx context.Context, c auth.Caller, useS1 bool) (home
 		if env.Splitwise, err = splitwise.Contacts(ctx, tx, c.MemberID); err != nil {
 			return err
 		}
+		if !features.Tax() {
+			kept := items[:0]
+			for _, it := range items {
+				if !features.TaxCardKinds[it.Kind] {
+					kept = append(kept, it)
+				}
+			}
+			items = kept
+		}
 		out.Cards = home.CardsFor(props, items, env)
 		if out.Cards, err = cards.Visible(ctx, tx, out.Cards, now); err != nil {
 			return err
 		}
-		if c.IsAdmin {
+		if c.IsAdmin && features.Tax() {
 			y, m, d := now.In(dictation.IST).Date()
 			n, blocking, err := taxview.Pending(ctx, s.Sys, time.Date(y, m, d, 0, 0, 0, 0, time.UTC))
 			if err != nil {

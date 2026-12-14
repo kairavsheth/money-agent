@@ -21,6 +21,8 @@ data class InvestOverview(
     val rules: RuleState = RuleState(),
     @SerialName("previous_fy") val previousFy: String = "",
     @SerialName("previous_fy_sales") val previousFySales: Int = 0,
+    /** Tax calculations are on. Off (the default, and older servers), only the CA's inputs show. */
+    @SerialName("tax_enabled") val taxEnabled: Boolean = false,
 )
 
 @Serializable

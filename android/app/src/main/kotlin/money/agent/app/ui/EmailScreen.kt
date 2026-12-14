@@ -63,10 +63,6 @@ fun EmailScreen(vm: MainViewModel) {
 
     LazyColumn(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item {
-            Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("Mailboxes", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                TextButton(onClick = { vm.refreshEmail() }, enabled = !busy) { Text("Refresh") }
-            }
             Text(
                 "Only money mail is read: alerts, statements, orders, bookings, bills, subscriptions and refunds. " +
                     "Everything else is skipped and nothing of it is kept.",

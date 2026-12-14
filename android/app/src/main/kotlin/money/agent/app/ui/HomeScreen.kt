@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,12 +31,12 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.Badge
-import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -48,7 +49,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.NavigationDrawerItem
@@ -63,7 +63,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.rememberDrawerState
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -120,19 +119,44 @@ object HomeColors {
     val Line = Color(0xFFD9D7D0)
 }
 
-/** Pages the menu opens over the home screen; null is home. */
-enum class Page(val title: String) {
-    ACCOUNTS("Accounts and cards"), PLANS("Plans, budgets and bills"), AHEAD("Money ahead and goals"), SUBSCRIPTIONS("Subscriptions and autopay"), INVEST("Investments and tax"), STAFF("Staff: cook, driver, help"), FAMILY("Family info: claims, nominees, papers"), PEOPLE("People and Splitwise"), EMAIL("Email"), CAPTURED("Captured messages"), SOURCES("Sources: what's reading"), BACKFILL("Read past history"), DETAILS("My details"), SETUP("Settings")
+/**
+ * Pages opened over the home screen; null is home. The menu lists those without a [parent]; the
+ * rest open from Settings and go back to it. A page with [tabs] shows them as chips under its title.
+ */
+enum class Page(val title: String, val parent: Page? = null, val tabs: List<String> = emptyList()) {
+    COMING_UP("Coming up", tabs = listOf("Next 30 days", "Bills and dues", "Subscriptions")),
+    BUDGETS("Budgets and goals", tabs = listOf("Budgets", "Goals")),
+    PEOPLE("People", tabs = listOf("Friends and family", "Staff", "Household cash")),
+    ACCOUNTS("Accounts and cards"),
+    INVEST("Investments"),
+    FAMILY("Family info"),
+    SETTINGS("Settings"),
+    PHONE("This phone", SETTINGS),
+    SOURCES("What's being read", SETTINGS),
+    EMAIL("Mailboxes", SETTINGS),
+    BACKFILL("Read past history", SETTINGS),
+    DETAILS("My details", SETTINGS),
+    CAPTURED("Captured messages", SETTINGS),
 }
 
-private enum class Sheet { PENDING }
+/** What each menu entry says under its name. */
+private val Page.note: String
+    get() = when (this) {
+        Page.COMING_UP -> "Bills, dues, subscriptions, next 30 days"
+        Page.BUDGETS -> "Trips, events, savings goals"
+        Page.PEOPLE -> "Who owes whom, loans, staff, pocket money"
+        Page.ACCOUNTS -> "Banks, cards and wallets"
+        Page.INVEST -> "Holdings, SIPs, dividends, AIS"
+        Page.FAMILY -> "Claims, policies, nominees, papers"
+        else -> ""
+    }
 
 /** Full screens drawn over home: Ask, the weekly review and History (opened on search or not). */
 private enum class Overlay { ASK, REVIEW, HISTORY, SEARCH }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun HomeScreen(vm: MainViewModel, openPage: (Page) -> Unit, openTxn: (entryId: Long?, proposalId: Long?) -> Unit = { _, _ -> }) {
+fun HomeScreen(vm: MainViewModel, openPage: (Page, Int?) -> Unit, openTxn: (entryId: Long?, proposalId: Long?) -> Unit = { _, _ -> }) {
     val ui by vm.home.collectAsStateWithLifecycle()
     val plans by vm.plans.collectAsStateWithLifecycle()
     val toast by vm.toast.collectAsStateWithLifecycle()
@@ -140,7 +164,6 @@ fun HomeScreen(vm: MainViewModel, openPage: (Page) -> Unit, openTxn: (entryId: L
     val scope = rememberCoroutineScope()
     val drawer = rememberDrawerState(DrawerValue.Closed)
     val snackbar = remember { SnackbarHostState() }
-    var sheet by remember { mutableStateOf<Sheet?>(null) }
     var overlay by rememberSaveable { mutableStateOf<Overlay?>(null) }
     var askSeed by remember { mutableStateOf<String?>(null) }
     val review by vm.review.collectAsStateWithLifecycle()
@@ -162,7 +185,10 @@ fun HomeScreen(vm: MainViewModel, openPage: (Page) -> Unit, openTxn: (entryId: L
     val questions by vm.cardQuestions.collectAsStateWithLifecycle()
 
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    LaunchedEffect(Unit) { lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { vm.refreshHome(); vm.refreshReview() } }
+    var setupMissing by remember { mutableStateOf(emptyList<String>()) }
+    LaunchedEffect(Unit) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { setupMissing = missingSetup(context); vm.refreshHome(); vm.refreshReview() }
+    }
     LaunchedEffect(toast) {
         toast?.let { snackbar.showSnackbar(it); vm.toast.value = null }
     }
@@ -205,9 +231,11 @@ fun HomeScreen(vm: MainViewModel, openPage: (Page) -> Unit, openTxn: (entryId: L
                 vm.toast.value = "No mail app on this phone. The email is copied"
             }
             CardAction.OPEN -> when (a.page) {
-                "invest" -> openPage(Page.INVEST)
-                "ahead" -> openPage(Page.AHEAD)
-                "details" -> openPage(Page.DETAILS)
+                "invest" -> openPage(Page.INVEST, null)
+                "ahead" -> openPage(Page.COMING_UP, 0)
+                "goals" -> openPage(Page.BUDGETS, 1)
+                "details" -> openPage(Page.DETAILS, null)
+                "sources" -> openPage(Page.SOURCES, null)
                 "spending" -> overlay = Overlay.REVIEW
             }
             CardAction.LINK_SPLITWISE -> vm.linkSplitwise { url -> openUrl(context, url) }
@@ -221,50 +249,29 @@ fun HomeScreen(vm: MainViewModel, openPage: (Page) -> Unit, openTxn: (entryId: L
     ModalNavigationDrawer(
         drawerState = drawer,
         drawerContent = {
-            ModalDrawerSheet {
-                Text("Money agent", Modifier.padding(start = 28.dp, top = 24.dp, bottom = 12.dp), style = MaterialTheme.typography.titleLarge)
-                Page.entries.forEach { p ->
-                    NavigationDrawerItem(
-                        label = { Text(p.title) },
-                        selected = false,
-                        onClick = { scope.launch { drawer.close() }; openPage(p) },
-                        modifier = Modifier.padding(horizontal = 12.dp),
-                    )
+            ModalDrawerSheet(drawerContainerColor = HomeColors.Ground) {
+              Column(Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState()).padding(bottom = 16.dp)) {
+                MenuHeader(vm) { scope.launch { drawer.close() }; vm.syncNow(); vm.refreshHome() }
+                // Spending first: the weekly review now, and where spend analytics land.
+                MenuItem("Spending", "Your week, where money went, what changed", HomeIcons.Pie) {
+                    scope.launch { drawer.close() }; overlay = Overlay.REVIEW
                 }
-                HorizontalDivider(Modifier.padding(vertical = 8.dp, horizontal = 24.dp))
-                NavigationDrawerItem(
-                    label = { Text("Ask") },
-                    icon = { Icon(HomeIcons.Sparkle, contentDescription = null) },
-                    selected = false,
-                    onClick = { scope.launch { drawer.close() }; askSeed = null; overlay = Overlay.ASK },
-                    modifier = Modifier.padding(horizontal = 12.dp),
-                )
-                NavigationDrawerItem(
-                    label = { Text("Your week") },
-                    icon = { Icon(HomeIcons.Week, contentDescription = null) },
-                    selected = false,
-                    onClick = { scope.launch { drawer.close() }; overlay = Overlay.REVIEW },
-                    modifier = Modifier.padding(horizontal = 12.dp),
-                )
-                HorizontalDivider(Modifier.padding(vertical = 8.dp, horizontal = 24.dp))
-                NavigationDrawerItem(
-                    label = { Text("Sync now") },
-                    selected = false,
-                    onClick = { scope.launch { drawer.close() }; vm.syncNow(); vm.refreshHome() },
-                    modifier = Modifier.padding(horizontal = 12.dp),
-                )
+                Page.entries.filter { it.parent == null && it != Page.SETTINGS }.forEach { p ->
+                    MenuItem(p.title, p.note, p.icon) { scope.launch { drawer.close() }; openPage(p, null) }
+                }
+                HorizontalDivider(Modifier.padding(vertical = 8.dp, horizontal = 24.dp), color = HomeColors.Line)
+                MenuItem(Page.SETTINGS.title, null, Icons.Default.Settings) { scope.launch { drawer.close() }; openPage(Page.SETTINGS, null) }
+              }
             }
         },
     ) {
         Box(Modifier.fillMaxSize()) {
             Column(Modifier.fillMaxSize()) {
                 TopBar(
-                    pending = vm.pendingCount,
                     onMenu = { scope.launch { drawer.open() } },
-                    onAsk = { askSeed = null; overlay = Overlay.ASK },
                     onSearch = { historyContext = null; overlay = Overlay.SEARCH },
+                    onAsk = { askSeed = null; overlay = Overlay.ASK },
                     onHistory = { historyContext = null; overlay = Overlay.HISTORY },
-                    onPending = { sheet = Sheet.PENDING },
                 )
                 PullToRefreshBox(isRefreshing = ui.loading && ui.home != null, onRefresh = { vm.refreshHome() }, modifier = Modifier.weight(1f)) {
                     LazyColumn(
@@ -275,13 +282,14 @@ fun HomeScreen(vm: MainViewModel, openPage: (Page) -> Unit, openTxn: (entryId: L
                         item {
                             GlanceRow(ui.home?.glance.orEmpty()) { g ->
                                 when (g.key) {
-                                    "people" -> openPage(Page.PEOPLE)
+                                    "people" -> openPage(Page.PEOPLE, 0)
                                     "context" -> { historyContext = g.contextId; overlay = Overlay.HISTORY }
                                     else -> { historyContext = null; overlay = Overlay.HISTORY }
                                 }
                             }
                         }
                         val cards = ui.cards
+                        if (setupMissing.isNotEmpty()) item { SetupStrip(setupMissing) { openPage(Page.PHONE, null) } }
                         review.review?.let { w -> item { WeekStrip(w) { overlay = Overlay.REVIEW } } }
                         item {
                             Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -338,30 +346,90 @@ fun HomeScreen(vm: MainViewModel, openPage: (Page) -> Unit, openTxn: (entryId: L
         }
     }
 
-    when (sheet) {
-        Sheet.PENDING -> PendingSheet(vm, plans, openPage = { sheet = null; openPage(it) }) { sheet = null }
-        null -> {}
-    }
     if (dictating) DictateSheet(vm) { dictating = false; vm.refreshHome() }
     paying?.let { t -> PayDialog(t, onDismiss = { paying = null }) }
     editingAccount?.let { id -> AccountEditor(vm, id.takeIf { it > 0 }) { editingAccount = null } }
 }
 
+/** ☰, one "Search or ask" bar (a question typed there goes to Ask), Ask, and History. */
 @Composable
-private fun TopBar(pending: Int, onMenu: () -> Unit, onAsk: () -> Unit, onSearch: () -> Unit, onHistory: () -> Unit, onPending: () -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+private fun TopBar(onMenu: () -> Unit, onSearch: () -> Unit, onAsk: () -> Unit, onHistory: () -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         IconButton(onClick = onMenu) { Icon(Icons.Default.Menu, contentDescription = "Menu") }
-        Spacer(Modifier.weight(1f))
-        IconButton(onClick = onAsk) { Icon(HomeIcons.Sparkle, contentDescription = "Ask", tint = HomeColors.Accent) }
-        IconButton(onClick = onSearch) { Icon(Icons.Default.Search, contentDescription = "Search or ask") }
-        IconButton(onClick = onHistory) { Icon(HomeIcons.History, contentDescription = "History") }
-        IconButton(onClick = onPending, modifier = Modifier.semantics { contentDescription = "Pending, $pending" }) {
-            BadgedBox(badge = { if (pending > 0) Badge(containerColor = HomeColors.Accent) { Text("$pending") } }) {
-                Icon(HomeIcons.Hourglass, contentDescription = null)
+        Surface(
+            onClick = onSearch,
+            shape = RoundedCornerShape(24.dp),
+            color = Color.White,
+            modifier = Modifier.weight(1f).height(44.dp),
+        ) {
+            Row(Modifier.padding(start = 14.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.Search, contentDescription = null, tint = HomeColors.Muted, modifier = Modifier.size(20.dp))
+                Text("Search or ask", Modifier.padding(start = 10.dp).weight(1f), color = HomeColors.Muted, style = MaterialTheme.typography.bodyLarge)
+                IconButton(onClick = onAsk, modifier = Modifier.size(36.dp)) {
+                    Icon(HomeIcons.Sparkle, contentDescription = "Ask", tint = HomeColors.Accent, modifier = Modifier.size(20.dp))
+                }
             }
+        }
+        IconButton(onClick = onHistory) { Icon(HomeIcons.History, contentDescription = "History") }
+    }
+}
+
+/** The menu's top: the app's name and when this phone last synced; tap to sync now. */
+@Composable
+private fun MenuHeader(vm: MainViewModel, onSync: () -> Unit) {
+    val busy by vm.busy.collectAsStateWithLifecycle()
+    val waiting by vm.pendingEvents.collectAsStateWithLifecycle()
+    Column(Modifier.fillMaxWidth().clickable(enabled = !busy, onClick = onSync).padding(start = 28.dp, end = 20.dp, top = 24.dp, bottom = 16.dp)) {
+        Text("Money agent", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        val last = vm.settings.lastSyncMillis
+        val ago = if (last == 0L) "Not synced yet" else "Synced ${asOfLabel(last)}"
+        Text(
+            if (busy) "Syncing…" else ago + (if (waiting > 0) " · $waiting to send" else "") + " · tap to sync",
+            style = MaterialTheme.typography.bodySmall, color = HomeColors.Muted,
+        )
+    }
+}
+
+@Composable
+private fun MenuItem(title: String, note: String?, icon: ImageVector, onClick: () -> Unit) {
+    NavigationDrawerItem(
+        label = {
+            Column(Modifier.padding(vertical = 4.dp)) {
+                Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                if (!note.isNullOrBlank()) Text(note, style = MaterialTheme.typography.bodySmall, color = HomeColors.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        },
+        icon = { Icon(icon, contentDescription = null, tint = HomeColors.Ink) },
+        selected = false,
+        onClick = onClick,
+        modifier = Modifier.padding(horizontal = 12.dp).height(if (note.isNullOrBlank()) 52.dp else 64.dp),
+    )
+}
+
+/** First run, and whenever this phone loses a permission: what's still off, one tap to fix. */
+@Composable
+private fun SetupStrip(missing: List<String>, onOpen: () -> Unit) {
+    Surface(onClick = onOpen, shape = RoundedCornerShape(16.dp), color = HomeColors.AccentSoft, modifier = Modifier.fillMaxWidth()) {
+        Row(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Finish setting up this phone", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = HomeColors.Ink)
+                Text("${missing.size} left: ${missing.joinToString(", ")}", style = MaterialTheme.typography.bodySmall, color = HomeColors.Muted)
+            }
+            Text("Fix", color = HomeColors.Accent, fontWeight = FontWeight.SemiBold)
         }
     }
 }
+
+private val Page.icon: ImageVector
+    get() = when (this) {
+        Page.COMING_UP -> HomeIcons.Week
+        Page.BUDGETS -> HomeIcons.Wallet
+        Page.PEOPLE -> HomeIcons.Group
+        Page.ACCOUNTS -> HomeIcons.Bank
+        Page.INVEST -> HomeIcons.Trend
+        Page.FAMILY -> Icons.Default.Favorite
+        else -> Icons.Default.Settings
+    }
 
 @Composable
 private fun GlanceRow(list: List<Glance>, onOpen: (Glance) -> Unit) {
@@ -511,70 +579,6 @@ private fun MicDock(modifier: Modifier, onTap: () -> Unit) {
     }
 }
 
-// ---- Pending ----
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun PendingSheet(vm: MainViewModel, plans: MainViewModel.Plans, openPage: (Page) -> Unit, onClose: () -> Unit) {
-    LaunchedEffect(Unit) { vm.refreshPlans() }
-    val waiting = plans.obligations.filter { it.status in OPEN_OBLIGATION }
-    ModalBottomSheet(onDismissRequest = onClose, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = HomeColors.Ground) {
-        LazyColumn(contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 32.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            item {
-                Text("Pending", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                Text("Open, but not waiting on you right now. Anything that needs a tap moves to the home screen.", style = MaterialTheme.typography.bodyMedium, color = HomeColors.Muted)
-            }
-            if (!plans.loaded) item { CircularProgressIndicator(Modifier.padding(16.dp)) }
-            if (plans.loaded && waiting.isEmpty() && plans.deadlines.isEmpty() && plans.floats.isEmpty() && plans.bills.isEmpty()) {
-                item { Text("Nothing pending.", color = HomeColors.Muted, modifier = Modifier.padding(vertical = 8.dp)) }
-            }
-            if (waiting.isNotEmpty()) {
-                item { Group("Waiting on others") }
-                items(waiting, key = { "o${it.id}" }) { o ->
-                    PendingRow(
-                        o.title.ifBlank { o.counterparty ?: o.kind.replace('_', ' ') },
-                        listOfNotNull(KINDS_OBLIGATION[o.kind] ?: o.kind.replace('_', ' '), o.dueBy?.let { "due ${dayLabel(it)}" }, if (o.status == "escalated") "overdue" else null).joinToString(" · "),
-                        o.expectedPaise,
-                    )
-                }
-            }
-            val coming = plans.deadlines.sortedBy { it.dueOn }
-            val bills = plans.bills.sortedBy { it.nextDueOn ?: "9999" }
-            if (coming.isNotEmpty() || bills.isNotEmpty()) {
-                item { Group("Coming up") }
-                items(coming, key = { "d${it.id}" }) { d -> PendingRow(d.title, "due ${dayLabel(d.dueOn)}", d.amountPaise) }
-                items(bills, key = { "b${it.id}" }) { b -> PendingRow(b.name, b.nextDueOn?.let { "due ${dayLabel(it)}" } ?: "${b.cadence}, day ${b.dueDay}", b.expectedPaise ?: b.lastPaidPaise) }
-            }
-            if (plans.floats.isNotEmpty()) {
-                item { Group("Cash with people") }
-                items(plans.floats, key = { "f${it.id}" }) { f -> PendingRow(vm.memberName(f.holderMemberId), "${rupees(f.leftPaise)} left of ${rupees(f.amountPaise)}", null) }
-            }
-            item {
-                Row(Modifier.padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = { openPage(Page.PLANS) }) { Text("Plans and bills") }
-                    OutlinedButton(onClick = { openPage(Page.PEOPLE) }) { Text("People") }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun Group(text: String) =
-    Text(text, style = MaterialTheme.typography.labelLarge, color = HomeColors.Muted, modifier = Modifier.padding(top = 12.dp))
-
-@Composable
-private fun PendingRow(title: String, meta: String, paise: Long?) {
-    Surface(shape = RoundedCornerShape(14.dp), color = Color.White, modifier = Modifier.fillMaxWidth()) {
-        Row(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (meta.isNotBlank()) Text(meta, style = MaterialTheme.typography.labelMedium, color = HomeColors.Muted)
-            }
-            paise?.let { Text(rupees(it), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold) }
-        }
-    }
-}
 
 // ---- Helpers ----
 
@@ -688,8 +692,21 @@ object HomeIcons {
         "Week",
         "M9,11H7v2h2v-2zM13,11h-2v2h2v-2zM17,11h-2v2h2v-2zM19,4h-1V2h-2v2H8V2H6v2H5c-1.11,0 -1.99,0.9 -1.99,2L3,20c0,1.1 0.89,2 2,2h14c1.1,0 2,-0.9 2,-2V6c0,-1.1 -0.9,-2 -2,-2zM19,20H5V9h14v11z",
     )
-    val Hourglass = icon(
-        "Hourglass",
-        "M6,2v6h0.01L6,8.01 10,12l-4,4 0.01,0.01H6V22h12v-5.99h-0.01L18,16l-4,-4 4,-3.99 -0.01,-0.01H18V2H6zM16,16.5V20H8v-3.5l4,-4 4,4zM12,11.5l-4,-4V4h8v3.5l-4,4z",
+    val Pie = icon(
+        "Pie",
+        "M11,2v20c-5.07,-0.5 -9,-4.79 -9,-10s3.93,-9.5 9,-10zM13.03,2v8.99L22,10.99c-0.47,-4.74 -4.24,-8.52 -8.97,-8.99zM13.03,13.01L13.03,22c4.74,-0.47 8.5,-4.25 8.97,-8.99h-8.97z",
+    )
+    val Group = icon(
+        "Group",
+        "M16,11c1.66,0 2.99,-1.34 2.99,-3S17.66,5 16,5c-1.66,0 -3,1.34 -3,3s1.34,3 3,3zM8,11c1.66,0 2.99,-1.34 2.99,-3S9.66,5 8,5C6.34,5 5,6.34 5,8s1.34,3 3,3zM8,13c-2.33,0 -7,1.17 -7,3.5V19h14v-2.5c0,-2.33 -4.67,-3.5 -7,-3.5zM16,13c-0.29,0 -0.62,0.02 -0.97,0.05 1.16,0.84 1.97,1.97 1.97,3.45V19h6v-2.5c0,-2.33 -4.67,-3.5 -7,-3.5z",
+    )
+    val Bank = icon(
+        "Bank",
+        "M4,10v7h3v-7L4,10zM10,10v7h3v-7h-3zM2,22h19v-3L2,19v3zM16,10v7h3v-7h-3zM11.5,1L2,6v2h19L21,6l-9.5,-5z",
+    )
+    val Trend = icon("Trend", "M16,6l2.29,2.29 -4.88,4.88 -4,-4L2,16.59 3.41,18l6,-6 4,4 6.3,-6.29L22,12V6z")
+    val Wallet = icon(
+        "Wallet",
+        "M21,18v1c0,1.1 -0.9,2 -2,2H5c-1.11,0 -2,-0.9 -2,-2V5c0,-1.1 0.89,-2 2,-2h14c1.1,0 2,0.9 2,2v1h-9c-1.11,0 -2,0.9 -2,2v8c0,1.1 0.89,2 2,2h9zM12,16h10V8H12v8zM16,13.5c-0.83,0 -1.5,-0.67 -1.5,-1.5s0.67,-1.5 1.5,-1.5 1.5,0.67 1.5,1.5 -0.67,1.5 -1.5,1.5z",
     )
 }
