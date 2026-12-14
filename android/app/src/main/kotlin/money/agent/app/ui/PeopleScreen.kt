@@ -1,5 +1,7 @@
 package money.agent.app.ui
 
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -69,15 +71,14 @@ fun PeopleScreen(vm: MainViewModel) {
         res.data?.data?.let { uri -> readPicked(context, uri)?.let { picked = it } }
     }
 
-    LazyColumn(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        item {
-            Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("Balances", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                TextButton(onClick = { vm.refreshPeople() }, enabled = !busy) { Text("Refresh") }
-            }
-        }
+    LazyColumn(
+        Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 80.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        item { SectionHeader("In the family") }
         val b = people.balances
-        if (b == null || (b.balances.isEmpty() && b.allowances.isEmpty())) item { Text("All square.", style = MaterialTheme.typography.bodyMedium) }
+        if (b == null || (b.balances.isEmpty() && b.allowances.isEmpty())) item { Text("All square: nobody owes anybody.", style = MaterialTheme.typography.bodyMedium, color = HomeColors.Muted) }
         b?.balances?.let { list ->
             items(list) { x -> Text("${people.name(x.debtorMemberId)} owe${if (x.debtorMemberId == people.members?.me) "" else "s"} ${people.name(x.creditorMemberId)} ${Money.display(x.amountPaise)}") }
         }
@@ -92,19 +93,13 @@ fun PeopleScreen(vm: MainViewModel) {
             item { HorizontalDivider(); SplitwiseRow(sw, busy, onLink = { vm.linkSplitwise { url -> openLink(context, url) } }, onUnlink = { unlinking = true }) }
         }
 
-        item {
-            HorizontalDivider()
-            Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("Loans and gifts", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                TextButton(onClick = { adding = true }, enabled = !busy) { Text("Add") }
-            }
-            Text("Found from your payments: file one as \"Lent to…\" or \"Gift to…\" and it shows here.", style = MaterialTheme.typography.bodySmall)
+        item { SectionHeader("Loans and gifts", "Add") { adding = true } }
+        if (people.ledger.isEmpty()) item {
+            Text("None yet. File a payment as \"Lent to…\" or \"Gift to…\" and it shows here.", style = MaterialTheme.typography.bodyMedium, color = HomeColors.Muted)
         }
-        if (people.ledger.isEmpty()) item { Text("No loans or gifts yet.", style = MaterialTheme.typography.bodyMedium) }
         items(people.ledger, key = { "ledger:" + it.key.ifEmpty { it.name } }) { p -> LedgerRow(p) { opened = p } }
 
-        item { HorizontalDivider(); Text("Inbox", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 8.dp)) }
-        if (people.inbox.isEmpty()) item { Text("Nothing waiting.", style = MaterialTheme.typography.bodyMedium) }
+        if (people.inbox.isNotEmpty()) item { SectionHeader("To answer") }
         items(people.inbox, key = { it.id }) { item ->
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(12.dp)) {

@@ -47,7 +47,7 @@ fun SourcesScreen(vm: MainViewModel, openPage: (Page) -> Unit) {
             "relink_gmail" -> vm.linkGmail(GmailLinkRequest(connectionId = f.id)) { url -> openUrl(context, url) }
             "link_gmail" -> vm.linkGmail(GmailLinkRequest(memberId = member)) { url -> openUrl(context, url) }
             "relink_splitwise", "link_splitwise" -> vm.linkSplitwise { url -> openUrl(context, url) }
-            "phone_permissions", "open_app" -> openPage(Page.SETUP)
+            "phone_permissions", "open_app" -> openPage(Page.PHONE)
             else -> context.startActivity(
                 Intent(AndroidSettings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}")),
             )

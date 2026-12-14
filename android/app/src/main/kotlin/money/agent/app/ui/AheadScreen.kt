@@ -1,5 +1,7 @@
 package money.agent.app.ui
 
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
 import android.app.DatePickerDialog
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -54,8 +56,11 @@ private val aheadDay = DateTimeFormatter.ofPattern("d MMM")
  * autopay, premiums, staff pay and salary, all found from their messages and payments), a "can I
  * afford it?" check, and savings goals and sinking funds with what each member has put in.
  */
+/** Which half of money-ahead a tab shows. */
+enum class AheadPart { FORECAST, GOALS }
+
 @Composable
-fun AheadScreen(vm: MainViewModel) {
+fun AheadScreen(vm: MainViewModel, part: AheadPart) {
     val forecast by vm.forecast.collectAsStateWithLifecycle()
     val goals by vm.goals.collectAsStateWithLifecycle()
     val busy by vm.busy.collectAsStateWithLifecycle()
@@ -64,28 +69,38 @@ fun AheadScreen(vm: MainViewModel) {
     var affording by remember { mutableStateOf(false) }
     var itemMenu by remember { mutableStateOf<ForecastItem?>(null) }
     LaunchedEffect(Unit) { vm.refreshAhead() }
-    LazyColumn(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        val f = forecast
-        if (f == null) {
-            item { Text(if (busy) "Loading…" else "Nothing yet.", color = HomeColors.Muted) }
+    LazyColumn(
+        Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 80.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        if (part == AheadPart.FORECAST) {
+            val f = forecast
+            if (f == null) {
+                item { if (busy) LoadingLine() else EmptyState("Nothing to look ahead at yet", "Bills, card dues, subscriptions and salary show up here once they're found in your messages.") }
+            } else {
+                item { ForecastSummary(f) { affording = true } }
+                if (f.items.isEmpty()) {
+                    item { EmptyState("Nothing expected yet", "Nothing is due in the next ${f.days} days that I know of. Bills, card statements, subscriptions and salary show up here once they're found.") }
+                } else {
+                    item { SectionHeader("Expected") }
+                }
+                items(f.items, key = { "i" + it.key }) { ItemRow(it, f) { itemMenu = it } }
+            }
         } else {
-            item { ForecastSummary(f) { affording = true } }
-            if (f.items.isEmpty()) {
-                item { Text("Nothing expected in the next ${f.days} days yet. Bills, card statements, subscriptions and salary show up here once they're found.", color = HomeColors.Muted) }
+            val gs = goals?.goals.orEmpty()
+            if (goals == null && busy) {
+                item { LoadingLine() }
+            } else if (gs.isEmpty()) {
+                item {
+                    EmptyState("No goals yet", "Save towards something, alone or as a family. Yearly costs like insurance and card fees are offered as funds when they're found.",
+                        "New goal") { adding = true }
+                }
+            } else {
+                item { SectionHeader("Goals and funds", "New goal") { adding = true } }
             }
-            items(f.items, key = { "i" + it.key }) { ItemRow(it, f) { itemMenu = it } }
+            items(gs, key = { "g${it.id}" }) { g -> GoalRow(g, busy, vm) { addingTo = g } }
         }
-        item {
-            Row(Modifier.padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("Goals and funds", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                TextButton(onClick = { adding = true }, enabled = !busy) { Text("New goal") }
-            }
-        }
-        val gs = goals?.goals.orEmpty()
-        if (gs.isEmpty()) {
-            item { Text("No goals yet. Yearly costs like insurance and card fees are offered as funds when they're found.", color = HomeColors.Muted) }
-        }
-        items(gs, key = { "g${it.id}" }) { g -> GoalRow(g, busy, vm) { addingTo = g } }
     }
     if (adding) NewGoalDialog(onDismiss = { adding = false }) { vm.addGoal(it); adding = false }
     addingTo?.let { g ->

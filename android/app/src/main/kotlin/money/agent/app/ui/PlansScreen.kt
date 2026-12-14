@@ -11,6 +11,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
@@ -61,62 +63,94 @@ import java.time.LocalDate
 
 private enum class AddKind { BUDGET, EXPECTED, BILL, DEADLINE, CASH, ALLOWANCE, REQUEST }
 
-/** Budgets (trips, events, weddings, projects, anything), reminders, money we're waiting for, bills, deadlines and cash handed over (P4). */
+/** Which part of the plans a tab shows: budgets, what's due, or the household's cash and pocket money. */
+enum class PlanPart { BUDGETS, DUES, HOUSEHOLD }
+
+/**
+ * Budgets (trips, events, weddings, projects, anything), money we're waiting for, bills, deadlines,
+ * cash handed over, pocket money and money requests (P4), one [part] at a time. Sections with
+ * something in them come first; empty ones fold into one "Add" row instead of a paragraph each.
+ */
 @Composable
-fun PlansScreen(vm: MainViewModel) {
+fun PlansScreen(vm: MainViewModel, part: PlanPart) {
     val plans by vm.plans.collectAsStateWithLifecycle()
     val active by vm.settings.activeContext.collectAsStateWithLifecycle()
-    val busy by vm.busy.collectAsStateWithLifecycle()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(Unit) { lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { vm.refreshPlans() } }
     var adding by remember { mutableStateOf<AddKind?>(null) }
     var closing by remember { mutableStateOf<CashFloat?>(null) }
 
-    LazyColumn(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        item {
-            Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    active?.let { "Tagging new payments to ${it.name}" } ?: "New payments aren't tagged to a budget",
-                    style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f),
-                )
-                TextButton(onClick = { vm.refreshPlans() }, enabled = !busy) { Text("Refresh") }
-            }
-            plans.errors.forEach { Text("Couldn't load $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+    // Each section: its title, what "Add" makes, whether it has rows, and the rows.
+    class Part(val title: String, val kind: AddKind, val addLabel: String, val hint: String, val has: Boolean, val rows: LazyListScope.() -> Unit)
+    val trips = plans.contexts
+    val loose = plans.bookings.filter { b -> b.contextId == null || trips.none { it.id == b.contextId } }
+    val parts = when (part) {
+        PlanPart.BUDGETS -> listOf(
+            Part("Budgets", AddKind.BUDGET, "Budget", "Trips, weddings, parties, renovations: anything with its own spend. Bookings and spending away from home suggest trips.",
+                trips.isNotEmpty() || loose.isNotEmpty()) {
+                items(trips, key = { "c${it.id}" }) { c -> TripCard(vm, c, active?.id == c.id, plans.bookings.filter { it.contextId == c.id }) }
+                items(loose, key = { "b${it.id}" }) { b -> BookingLine(b) }
+            },
+        )
+        PlanPart.DUES -> listOf(
+            Part("Household bills", AddKind.BILL, "Bill", "Electricity, rent, broadband: hear before they're due.", plans.bills.isNotEmpty()) {
+                items(plans.bills, key = { "bill${it.id}" }) { b -> BillLine(vm, b) }
+            },
+            Part("Deadlines", AddKind.DEADLINE, "Deadline", "Insurance renewals, FD maturities, property tax.", plans.deadlines.isNotEmpty()) {
+                items(plans.deadlines, key = { "d${it.id}" }) { d -> DeadlineLine(vm, d) }
+            },
+            Part("Money we're waiting for", AddKind.EXPECTED, "Money owed", "Refunds and failed payments show up here on their own.", plans.obligations.isNotEmpty()) {
+                items(plans.obligations, key = { "o${it.id}" }) { o -> ObligationCard(vm, o) }
+            },
+        )
+        PlanPart.HOUSEHOLD -> listOf(
+            Part("Cash handed over", AddKind.CASH, "Cash given", "Cash given for the house, tracked as it's spent.", plans.floats.isNotEmpty()) {
+                items(plans.floats, key = { "f${it.id}" }) { f -> FloatCard(vm, f) { closing = f } }
+            },
+            Part("Pocket money", AddKind.ALLOWANCE, "Pocket money", "Paid every week or month; the payer gets a card with a UPI link when it's due.", plans.allowances.isNotEmpty()) {
+                items(plans.allowances, key = { "a${it.id}" }) { a -> AllowanceCard(vm, a) }
+            },
+            Part("Money requests", AddKind.REQUEST, "Ask for money", "Ask for money, like ₹2,000 for books. They approve and pay in one tap.", plans.requests.isNotEmpty()) {
+                items(plans.requests, key = { "r${it.id}" }) { r -> RequestLine(vm, r) }
+            },
+        )
+    }
+
+    LazyColumn(
+        Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 80.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        plans.errors.forEach { e -> item { ErrorLine("Couldn't load $e") { vm.refreshPlans() } } }
+        if (!plans.loaded) {
+            item { LoadingLine() }
+            return@LazyColumn
         }
-
-        reminders(vm, plans)
-
-        section("Budgets") { adding = AddKind.BUDGET }
-        val trips = plans.contexts
-        if (plans.loaded && trips.isEmpty()) item { Empty("No budgets. Add one for a trip, a wedding, a party, a renovation or anything else. Bookings and spending away from home suggest trips.") }
-        items(trips, key = { "c${it.id}" }) { c -> TripCard(vm, c, active?.id == c.id, plans.bookings.filter { it.contextId == c.id }) }
-        val loose = plans.bookings.filter { b -> b.contextId == null || trips.none { it.id == b.contextId } }
-        if (loose.isNotEmpty()) items(loose, key = { "b${it.id}" }) { b -> BookingLine(b) }
-
-        section("Money we're waiting for") { adding = AddKind.EXPECTED }
-        if (plans.loaded && plans.obligations.isEmpty()) item { Empty("Nothing expected. Failed payments and refunds show up here on their own.") }
-        items(plans.obligations, key = { "o${it.id}" }) { o -> ObligationCard(vm, o) }
-
-        section("Household bills") { adding = AddKind.BILL }
-        if (plans.loaded && plans.bills.isEmpty()) item { Empty("Add electricity, rent or broadband to hear before they're due.") }
-        items(plans.bills, key = { "bill${it.id}" }) { b -> BillLine(vm, b) }
-
-        section("Deadlines") { adding = AddKind.DEADLINE }
-        if (plans.loaded && plans.deadlines.isEmpty()) item { Empty("Insurance renewals, FD maturities, property tax.") }
-        items(plans.deadlines, key = { "d${it.id}" }) { d -> DeadlineLine(vm, d) }
-
-        section("Cash handed over") { adding = AddKind.CASH }
-        if (plans.loaded && plans.floats.isEmpty()) item { Empty("Cash given for the house shows here as it's spent.") }
-        items(plans.floats, key = { "f${it.id}" }) { f -> FloatCard(vm, f) { closing = f } }
-
-        section("Pocket money") { adding = AddKind.ALLOWANCE }
-        if (plans.loaded && plans.allowances.isEmpty()) item { Empty("Pocket money paid every week or month, with an optional budget. The payer gets a card with a UPI link when it's due.") }
-        items(plans.allowances, key = { "a${it.id}" }) { a -> AllowanceCard(vm, a) }
-
-        section("Money requests", "Ask") { adding = AddKind.REQUEST }
-        if (plans.loaded && plans.requests.isEmpty()) item { Empty("Ask for money, like ₹2,000 for books. They approve and pay through their UPI app in one tap.") }
-        items(plans.requests, key = { "r${it.id}" }) { r -> RequestLine(vm, r) }
-        item { Spacer(Modifier.size(80.dp)) }
+        if (part == PlanPart.BUDGETS) {
+            item {
+                Text(
+                    active?.let { "New payments are being tagged to ${it.name}." } ?: "New payments aren't tagged to a budget.",
+                    style = MaterialTheme.typography.bodyMedium, color = HomeColors.Muted,
+                )
+            }
+        }
+        reminders(vm, plans) { kind -> (kind == "context_question") == (part == PlanPart.BUDGETS) && part != PlanPart.HOUSEHOLD }
+        val full = parts.filter { it.has }
+        full.forEach { pt ->
+            section(pt.title) { adding = pt.kind }
+            pt.rows(this)
+        }
+        val empty = parts.filterNot { it.has }
+        if (empty.isNotEmpty()) {
+            item {
+                if (full.isEmpty() && empty.size == 1) {
+                    EmptyState(empty[0].title, empty[0].hint, "Add ${empty[0].addLabel.lowercase()}") { adding = empty[0].kind }
+                } else {
+                    AddRow(if (full.isEmpty()) null else "Add more", empty.map { it.addLabel to { adding = it.kind } },
+                        hint = if (full.isEmpty()) empty.joinToString(" ") { it.hint } else null)
+                }
+            }
+        }
     }
 
     when (adding) {
@@ -135,23 +169,14 @@ fun PlansScreen(vm: MainViewModel) {
 }
 
 private fun LazyListScope.section(title: String, add: String = "Add", onAdd: () -> Unit) {
-    item {
-        HorizontalDivider()
-        Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-            TextButton(onClick = onAdd) { Text(add) }
-        }
-    }
+    item { SectionHeader(title, add, onAdd) }
 }
-
-@Composable
-private fun Empty(text: String) = Text(text, style = MaterialTheme.typography.bodySmall)
 
 // ---- Reminders: what the agent wants you to look at ----
 
-private fun LazyListScope.reminders(vm: MainViewModel, plans: MainViewModel.Plans) {
+private fun LazyListScope.reminders(vm: MainViewModel, plans: MainViewModel.Plans, show: (String) -> Boolean) {
     // Proposed trips are answered on their trip card below.
-    val list = plans.inbox.filter { it.kind != "context_proposed" }
+    val list = plans.inbox.filter { it.kind != "context_proposed" && show(it.kind) }
     if (list.isEmpty()) return
     item { Text("Reminders", style = MaterialTheme.typography.titleMedium) }
     items(list, key = { "i${it.id}" }) { item ->

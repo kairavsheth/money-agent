@@ -14,6 +14,7 @@ import (
 	"github.com/kairavsheth/money-agent/backend/capture"
 	"github.com/kairavsheth/money-agent/backend/contexts"
 	"github.com/kairavsheth/money-agent/backend/db"
+	"github.com/kairavsheth/money-agent/backend/features"
 	"github.com/kairavsheth/money-agent/backend/inbox"
 	"github.com/kairavsheth/money-agent/backend/router"
 )
@@ -154,7 +155,16 @@ var cardTool = router.Tool{Name: "post_card", Description: "Put a card on the me
   "options": {"type": "array", "maxItems": 3, "items": {"type": "string", "minLength": 1, "maxLength": 30}}}}`)}
 
 func (s *session) tools() []router.Tool {
-	out := append(append(append(append([]router.Tool{}, readTools...), recordTools...), subTools...), append(append(writeTools, updateSubTool), allowTools...)...)
+	records := recordTools
+	if !features.Tax() {
+		records = make([]router.Tool, 0, len(recordTools))
+		for _, t := range recordTools {
+			if t.Name != "tax_status" {
+				records = append(records, t)
+			}
+		}
+	}
+	out := append(append(append(append([]router.Tool{}, readTools...), records...), subTools...), append(append(writeTools, updateSubTool), allowTools...)...)
 	out = append(out, purchaseTool)
 	out = append(out, medicalTools...)
 	out = append(out, peopleTools...)

@@ -1,5 +1,6 @@
 package money.agent.app.ui
 
+import androidx.compose.foundation.layout.fillMaxSize
 import android.content.Intent
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -58,15 +59,19 @@ fun InvestScreen(vm: MainViewModel) {
     val context = LocalContext.current
     LaunchedEffect(Unit) { vm.refreshInvest() }
     val ov = o
-    LazyColumn(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    LazyColumn(
+        Modifier.fillMaxSize(),
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 80.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
         if (ov == null) {
-            item { Text(if (busy) "Loading…" else "Nothing yet.", color = HomeColors.Muted) }
+            item { if (busy) LoadingLine() else EmptyState("Couldn't load this", "Check the connection and try again.", "Try again") { vm.refreshInvest() } }
             return@LazyColumn
         }
         item { Summary(ov) }
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("Tax for FY ${ov.fy}", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Text(if (ov.taxEnabled) "Tax for FY ${ov.fy}" else "Sales in FY ${ov.fy}", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                 // This year offers last year (the one being filed); any other year offers this year back.
                 if (ov.fy != ov.currentFy) {
                     TextButton(onClick = { vm.refreshInvest() }, enabled = !busy) { Text("This year") }
@@ -76,7 +81,7 @@ fun InvestScreen(vm: MainViewModel) {
             }
         }
         item { Gains(ov) }
-        if (ov.advanceTax.blocked != null || ov.advanceTax.instalments.isNotEmpty()) item { Advance(ov) }
+        if (ov.taxEnabled && (ov.advanceTax.blocked != null || ov.advanceTax.instalments.isNotEmpty())) item { Advance(ov) }
         if (ov.gains.sales > 0) item {
             OutlinedButton(onClick = {
                 vm.filingPack(ov.fy) { csv ->
@@ -84,14 +89,16 @@ fun InvestScreen(vm: MainViewModel) {
                         .putExtra(Intent.EXTRA_SUBJECT, "Capital gains FY ${ov.fy}").putExtra(Intent.EXTRA_TEXT, csv)
                     context.startActivity(Intent.createChooser(send, "Share the capital-gains schedule"))
                 }
-            }, enabled = !busy) { Text("Share filing pack (CSV)") }
+            }, enabled = !busy) { Text(if (ov.taxEnabled) "Share filing pack (CSV)" else "Share sales for your CA (CSV)") }
         }
-        if (ov.guessed.isNotEmpty()) {
+        if (ov.taxEnabled && ov.guessed.isNotEmpty()) {
             item { Header("Check these facts", "Tax on these is held back until you confirm what kind of fund or share each is.") }
             items(ov.guessed, key = { "g${it.isin}" }) { GuessedRow(it, busy) { vm.confirmInstrument(it.isin) } }
         }
         val drafts = rules?.drafts.orEmpty()
-        if (ov.rules.canApprove && drafts.isNotEmpty()) {
+        if (!ov.taxEnabled) {
+            // Tax calculations are switched off: only the inputs a CA needs are shown.
+        } else if (ov.rules.canApprove && drafts.isNotEmpty()) {
             item {
                 Header("Tax rules to approve",
                     "${ov.rules.approved} approved, ${drafts.size} waiting. Each needs the passage of the law it comes from; nothing is approved without your tap.")
@@ -247,11 +254,11 @@ private fun unpricedCost(o: InvestOverview) = o.holdings.filter { it.valuePaise 
 private fun Gains(o: InvestOverview) = Tile {
     val g = o.gains
     if (g.sales == 0) {
-        Text("No sales this year, so no capital-gains tax.", color = HomeColors.Muted)
+        Text(if (o.taxEnabled) "No sales this year, so no capital-gains tax." else "No sales this year.", color = HomeColors.Muted)
         return@Tile
     }
     Text("${g.sales} sale${if (g.sales == 1) "" else "s"}", fontWeight = FontWeight.SemiBold)
-    if (!g.complete) {
+    if (!g.complete && o.taxEnabled) {
         Text("The tax can't be worked out yet:", color = Warn, style = MaterialTheme.typography.bodySmall)
         g.blocked.map { it.reason.removePrefix("blocked: ") }.distinct().take(3).forEach {
             Text("• $it", style = MaterialTheme.typography.bodySmall)
@@ -260,16 +267,17 @@ private fun Gains(o: InvestOverview) = Tile {
     }
     g.buckets.forEach { b ->
         Row(Modifier.fillMaxWidth()) {
-            Text("${if (b.term == "long") "Long-term" else "Short-term"} ${b.rate?.let { "at ${pct(it)}" } ?: "(slab)"}",
+            Text(if (o.taxEnabled) "${if (b.term == "long") "Long-term" else "Short-term"} ${b.rate?.let { "at ${pct(it)}" } ?: "(slab)"}"
+                else if (b.term == "long") "Long-term gain" else "Short-term gain",
                 Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
             Text(signed(b.netPaise), style = MaterialTheme.typography.bodyMedium)
         }
     }
-    if (g.exemptionUsedPaise > 0) {
+    if (o.taxEnabled && g.exemptionUsedPaise > 0) {
         Text("${rupees(g.exemptionUsedPaise)} of the ${rupees(g.exemptionLimitPaise)} exemption used",
             style = MaterialTheme.typography.bodySmall, color = HomeColors.Muted)
     }
-    Row(Modifier.fillMaxWidth()) {
+    if (o.taxEnabled) Row(Modifier.fillMaxWidth()) {
         Text("Tax with cess", Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
         Text(rupees(g.totalTaxPaise ?: 0), fontWeight = FontWeight.SemiBold)
     }

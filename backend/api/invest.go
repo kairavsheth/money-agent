@@ -30,10 +30,10 @@ func (s *Server) investRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /invest/contract-notes", s.importContractNotes)
 	mux.HandleFunc("POST /invest/cas", s.importCAS)
 	mux.HandleFunc("GET /invest/holdings", s.member(s.holdings))
-	mux.HandleFunc("POST /tax/capital-gains", s.capitalGains)
+	mux.HandleFunc("POST /tax/capital-gains", taxOnly(s.capitalGains))
 	mux.HandleFunc("POST /invest/prices", s.member(s.setPrice))
-	mux.HandleFunc("GET /tax/harvest", s.taxPlan(s.harvest))
-	mux.HandleFunc("GET /tax/advance-tax", s.taxPlan(s.advanceTax))
+	mux.HandleFunc("GET /tax/harvest", taxOnly(s.taxPlan(s.harvest)))
+	mux.HandleFunc("GET /tax/advance-tax", taxOnly(s.taxPlan(s.advanceTax)))
 	mux.HandleFunc("POST /tax/filing-pack", s.filingPack)
 	mux.HandleFunc("POST /tax/broker-pnl", s.brokerPnL)
 }
