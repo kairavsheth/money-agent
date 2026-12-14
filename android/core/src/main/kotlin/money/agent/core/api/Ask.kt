@@ -32,6 +32,8 @@ data class WeekReview(
     val to: String,
     @SerialName("spent_paise") val spentPaise: Long = 0,
     @SerialName("prev_spent_paise") val prevSpentPaise: Long = 0,
+    /** Bills, rent, insurance, EMIs, SIPs, staff pay this week: kept out of [spentPaise]. */
+    @SerialName("obligation_paise") val obligationPaise: Long = 0,
     @SerialName("income_paise") val incomePaise: Long = 0,
     val payments: Int = 0,
     val categories: List<WeekCategory> = emptyList(),
