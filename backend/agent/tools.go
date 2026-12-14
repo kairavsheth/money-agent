@@ -169,6 +169,7 @@ func (s *session) tools() []router.Tool {
 	out = append(out, medicalTools...)
 	out = append(out, peopleTools...)
 	out = append(out, planTools...)
+	out = append(out, spendingTools...)
 	out = append(out, notePayeeTool)
 	out = append(out, proposeTools...)
 	if s.cards {
@@ -187,6 +188,9 @@ func (s *session) run(ctx context.Context, c router.ToolCall) (string, error) {
 		return s.result(out, err)
 	}
 	if out, ok, err := s.runPeople(ctx, c); ok {
+		return s.result(out, err)
+	}
+	if out, ok, err := s.runSpending(ctx, c); ok {
 		return s.result(out, err)
 	}
 	if out, ok, err := s.runPlan(ctx, c); ok {

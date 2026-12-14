@@ -51,7 +51,7 @@ var low = map[string]bool{
 	"agent_insight": true, "goal_found": true, "goal_reached": true, "context_proposed": true, "subscription_alert": true,
 	"bill_jump": true, "digest": true, "staff_found": true, "loan_reminder": true, "reward_points_expiring": true,
 	"dividend_check": true, "dividend_missing": true, "money_request_answer": true, "shared_answer": true,
-	"allowance_budget": true, "warranty_ending": true, "context_budget": true,
+	"allowance_budget": true, "warranty_ending": true, "context_budget": true, "spend_kudos": true,
 }
 
 var payment = map[string]bool{"new_spend": true, "who_made": true, "shared_payment": true, "payment_group": true}

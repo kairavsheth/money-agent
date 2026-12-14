@@ -472,6 +472,8 @@ func inboxCards(it InboxItem, env Env) []Card {
 		return []Card{peopleCard(c, it, p)}
 	case "forecast_short", "goal_found", "goal_checkin", "goal_reached":
 		return []Card{planCard(c, it, p)}
+	case "spend_jump", "spend_kudos":
+		return []Card{spendCard(c, it, p)}
 	case "splitwise_relink":
 		c.Actions = []Action{{Label: "Link Splitwise", Primary: true, Type: LinkSplitwise}, dismiss(it.ID, "Not now", false)}
 		return []Card{c}
@@ -595,6 +597,10 @@ func tagFor(kind string) (string, int) {
 		return "Loan?", 2
 	case "forecast_short":
 		return "Money ahead", 1
+	case "spend_jump":
+		return "Spending up", 3
+	case "spend_kudos":
+		return "Well done", 4
 	case "goal_found":
 		return "Save for it?", 3
 	case "goal_checkin":
