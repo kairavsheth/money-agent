@@ -17,6 +17,7 @@ import (
 	"github.com/kairavsheth/money-agent/backend/deadlines"
 	"github.com/kairavsheth/money-agent/backend/home"
 	"github.com/kairavsheth/money-agent/backend/plan"
+	"github.com/kairavsheth/money-agent/backend/spending"
 )
 
 func (s *Server) reviewRoutes(mux *http.ServeMux) {
@@ -27,17 +28,20 @@ func (s *Server) reviewRoutes(mux *http.ServeMux) {
 // what falls due in the next 14 days, and the agent's own summary of the week when it wrote one.
 // What needs a decision is the home screen's cards, which the app already has.
 type Week struct {
-	From           string         `json:"from"` // first day of the week, YYYY-MM-DD
-	To             string         `json:"to"`   // last day (today)
-	SpentPaise     int64          `json:"spent_paise"`
-	PrevSpentPaise int64          `json:"prev_spent_paise"`
-	IncomePaise    int64          `json:"income_paise"`
-	Payments       int            `json:"payments"`
-	Categories     []WeekCategory `json:"categories"`
-	Biggest        []home.Row     `json:"biggest"`
-	Due            []DueItem      `json:"due"`
-	Summary        *WeekSummary   `json:"summary,omitempty"`
-	Ahead          *WeekAhead     `json:"ahead,omitempty"`
+	From           string `json:"from"` // first day of the week, YYYY-MM-DD
+	To             string `json:"to"`   // last day (today)
+	SpentPaise     int64  `json:"spent_paise"`
+	PrevSpentPaise int64  `json:"prev_spent_paise"`
+	// ObligationPaise: bills, rent, insurance, EMIs, SIPs, staff pay and fees this week, kept out of
+	// SpentPaise and the categories (backend/spending): spends are what could be avoided.
+	ObligationPaise int64          `json:"obligation_paise"`
+	IncomePaise     int64          `json:"income_paise"`
+	Payments        int            `json:"payments"`
+	Categories      []WeekCategory `json:"categories"`
+	Biggest         []home.Row     `json:"biggest"`
+	Due             []DueItem      `json:"due"`
+	Summary         *WeekSummary   `json:"summary,omitempty"`
+	Ahead           *WeekAhead     `json:"ahead,omitempty"`
 }
 
 // WeekAhead is the next 30 days of the caller's own accounts (backend/plan).
@@ -122,7 +126,17 @@ func (s *Server) weekReview(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
-	weekStats(&out, rows, today)
+	classes, err := spending.LoadClasses(ctx, s.Sys, c.HouseholdID)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	links, err := spending.LoadLinks(ctx, s.Sys, c.HouseholdID)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	weekStats(&out, rows, today, func(r home.Row) bool { return spending.RowClass(r, classes, links) == spending.Obligation })
 	if err := s.badgeRows(ctx, c.HouseholdID, out.Biggest); err != nil {
 		s.fail(w, err)
 		return
@@ -137,7 +151,8 @@ func (s *Server) weekReview(w http.ResponseWriter, r *http.Request) {
 }
 
 // weekStats fills the spend figures from 14 days of History rows ending today.
-func weekStats(out *Week, rows []home.Row, today time.Time) {
+// Obligations are counted apart (ObligationPaise).
+func weekStats(out *Week, rows []home.Row, today time.Time, obligation func(home.Row) bool) {
 	start := today.AddDate(0, 0, -6).Format("2006-01-02")
 	out.From, out.To = start, today.Format("2006-01-02")
 	cats := map[string]*WeekCategory{}
@@ -147,6 +162,12 @@ func weekStats(out *Week, rows []home.Row, today time.Time) {
 		switch r.Kind {
 		case "spend":
 			amt := -r.AmountPaise
+			if obligation != nil && obligation(r) {
+				if this {
+					out.ObligationPaise += amt
+				}
+				continue
+			}
 			name := r.Category
 			if name == "" {
 				name = "Other"

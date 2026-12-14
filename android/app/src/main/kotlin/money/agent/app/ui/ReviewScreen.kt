@@ -88,6 +88,7 @@ fun ReviewScreen(vm: MainViewModel, openTxn: (Long?, Long?) -> Unit, onAsk: (Str
             }
             if (w == null) return@LazyColumn
             item { Hero(w) }
+            item { SpendingSection(vm, openTxn) }
             w.summary?.let { s ->
                 item {
                     Block {
@@ -208,6 +209,10 @@ private fun Hero(w: WeekReview) {
                 if (w.incomePaise > 0) "${rupees(w.incomePaise)} came in" else null,
             )
             Text(parts.joinToString(" · "), style = MaterialTheme.typography.labelLarge, color = HomeColors.Muted)
+            if (w.obligationPaise > 0) {
+                Text("${rupees(w.obligationPaise)} of obligations (bills, rent, insurance, EMIs, SIPs) kept apart",
+                    style = MaterialTheme.typography.labelMedium, color = HomeColors.Muted)
+            }
         }
     }
 }

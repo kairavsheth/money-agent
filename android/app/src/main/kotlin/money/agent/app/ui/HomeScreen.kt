@@ -208,6 +208,7 @@ fun HomeScreen(vm: MainViewModel, openPage: (Page) -> Unit, openTxn: (entryId: L
                 "invest" -> openPage(Page.INVEST)
                 "ahead" -> openPage(Page.AHEAD)
                 "details" -> openPage(Page.DETAILS)
+                "spending" -> overlay = Overlay.REVIEW
             }
             CardAction.LINK_SPLITWISE -> vm.linkSplitwise { url -> openUrl(context, url) }
             CardAction.LINK_GMAIL -> {

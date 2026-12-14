@@ -70,6 +70,10 @@ type Row struct {
 	// Person: who the relation is with (the person settled with, lent to, paid for, or who made it).
 	Person string `json:"person,omitempty"`
 
+	// CategoryAccount: the full category account ("Expenses:Food:Delivery"), for code that groups rows
+	// (backend/spending); not sent to the phone.
+	CategoryAccount string `json:"-"`
+
 	grp      string
 	daySpent int64
 }
@@ -452,7 +456,7 @@ func scanRows(rows pgx.Rows) ([]Row, error) {
 		r.Kind = kind
 		switch kind {
 		case "spend":
-			r.AmountPaise, r.Category = -spend, Short(cat)
+			r.AmountPaise, r.Category, r.CategoryAccount = -spend, Short(cat), cat
 		case "income":
 			r.AmountPaise, r.Category = income, Short(cat)
 		default:

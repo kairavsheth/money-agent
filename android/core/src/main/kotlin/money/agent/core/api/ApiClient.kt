@@ -203,6 +203,17 @@ class ApiClient(
     fun updateSubscription(id: Long, u: SubscriptionUpdate): SubscriptionUpdated =
         call("PUT", "/subscriptions/$id", u, SubscriptionUpdate.serializer(), SubscriptionUpdated.serializer())
 
+    /** Spending analytics: this week and this month against usual, obligations apart. */
+    fun spending(): SpendingReports = call("GET", "/spending", null, null, SpendingReports.serializer())
+
+    /** Count a category (or a whole group like "Expenses:Food") as a spend or an obligation; "" goes back to the default. */
+    fun setSpendClass(category: String, cls: String): SpendAck =
+        call("POST", "/spending/classes", SpendClassChange(category, cls), SpendClassChange.serializer(), SpendAck.serializer())
+
+    /** "It's expected": no spending-up cards about [group] ("" for all spends) for [days]. */
+    fun quietSpending(group: String, days: Int = 30): SpendAck =
+        call("POST", "/spending/quiet", SpendQuiet(group, days), SpendQuiet.serializer(), SpendAck.serializer())
+
     /** Cash-flow forecast for the member's own accounts; [spendPaise] tests "can I afford it?". */
     fun forecast(days: Int = 30, spendPaise: Long? = null, on: String? = null): Forecast {
         val q = buildList {

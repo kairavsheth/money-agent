@@ -42,6 +42,7 @@ import (
 	"github.com/kairavsheth/money-agent/backend/places"
 	"github.com/kairavsheth/money-agent/backend/plan"
 	"github.com/kairavsheth/money-agent/backend/settle"
+	"github.com/kairavsheth/money-agent/backend/spending"
 	"github.com/kairavsheth/money-agent/backend/splitwise"
 	"github.com/kairavsheth/money-agent/backend/staff"
 	"github.com/kairavsheth/money-agent/backend/storage"
@@ -83,6 +84,10 @@ const (
 	// KindPlan: goals and sinking funds moved on, found and asked about, and cash-flow shortfall
 	// cards (plan.Run), once a day after the family job has moved bills on.
 	KindPlan = "plan"
+	// KindSpending watches each member's voluntary spends against their usual week and month:
+	// a card when a category jumps, kudos when spends fall (spending.Run), once a day.
+	KindSpending  = "spending"
+	spendingAtIST = "09:00"
 	// KindSystem1: System 1's catch-up per household (decisions for payments still without one,
 	// payee embeddings, each member's card order), every 15 minutes.
 	KindSystem1   = "system1"
@@ -206,6 +211,12 @@ func (r *Runner) ensureJobs(ctx context.Context) error {
 				return err
 			}
 		}
+		if r.App != nil {
+			if _, err := tx.Exec(ctx, `INSERT INTO job (kind, household_id, scope, next_run_at)
+				SELECT $1, h.id, '', $2 FROM household h ON CONFLICT DO NOTHING`, KindSpending, r.next(KindSpending, r.now())); err != nil {
+				return err
+			}
+		}
 		for _, k := range []string{KindDigest, KindLadder, KindTax, KindSettle, KindPlan} {
 			if _, err := tx.Exec(ctx, `INSERT INTO job (kind, household_id, scope, next_run_at)
 				SELECT $1, h.id, '', $2 FROM household h ON CONFLICT DO NOTHING`, k, r.next(k, r.now())); err != nil {
@@ -272,6 +283,8 @@ func (r *Runner) next(kind string, t time.Time) time.Time {
 		return nextDaily(t, taxAtIST)
 	case KindPlan:
 		return nextDaily(t, planAtIST)
+	case KindSpending:
+		return nextDaily(t, spendingAtIST)
 	case KindSettle:
 		return nextDaily(t, settleAtIST)
 	case KindPrices:
@@ -618,6 +631,12 @@ func (r *Runner) runOne(ctx context.Context, c *claimed) (any, error) {
 			return
 		})
 		return res, err
+
+	case KindSpending:
+		if r.App == nil {
+			return nil, nil
+		}
+		return spending.Run(ctx, r.Sys, r.App, *c.hh, r.now())
 
 	case KindParse:
 		return parsers.Fallback(ctx, r.Sys, *c.hh, r.LLM, r.now(), parseBatch)

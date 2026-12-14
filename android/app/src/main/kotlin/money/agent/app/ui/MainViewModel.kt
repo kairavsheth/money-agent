@@ -20,6 +20,7 @@ import money.agent.app.sync.SyncEngine
 import money.agent.app.sync.SyncScheduler
 import money.agent.app.update.Updater
 import money.agent.core.QuietHours
+import money.agent.core.api.SpendingReports
 import money.agent.core.api.Answer
 import money.agent.core.api.Balances
 import money.agent.core.api.Contact
@@ -1534,6 +1535,54 @@ class MainViewModel @Inject constructor(
                 conversationId = ans?.conversationId ?: cur.conversationId,
                 turns = cur.turns.dropLast(1) + last.copy(answer = ans, loading = false, error = err),
             )
+        }
+    }
+
+    // ---- Spending analytics ----
+
+    data class SpendingUi(val reports: SpendingReports? = null, val loading: Boolean = false, val error: String? = null)
+
+    private val _spending = MutableStateFlow(SpendingUi())
+    val spending: StateFlow<SpendingUi> = _spending
+
+    fun refreshSpending() {
+        if (_spending.value.loading) return
+        _spending.value = _spending.value.copy(loading = true, error = null)
+        viewModelScope.launch {
+            _spending.value = withContext(Dispatchers.IO) {
+                val api = engine.api() ?: return@withContext SpendingUi(error = "Register this phone first")
+                try {
+                    SpendingUi(reports = api.spending())
+                } catch (e: ApiException) {
+                    _spending.value.copy(loading = false, error = friendly(e))
+                } catch (e: IOException) {
+                    _spending.value.copy(loading = false, error = "Couldn't reach the server")
+                }
+            }
+        }
+    }
+
+    /** Count [category] as a spend or an obligation ("" back to the default), then reload. */
+    fun setSpendClass(category: String, name: String, cls: String) {
+        viewModelScope.launch {
+            val msg = withContext(Dispatchers.IO) {
+                val api = engine.api() ?: return@withContext "Register this phone first"
+                try {
+                    api.setSpendClass(category, cls)
+                    when (cls) {
+                        "obligation" -> "$name now counts as an obligation"
+                        "spend" -> "$name now counts as a spend"
+                        else -> "$name is back to its default"
+                    }
+                } catch (e: ApiException) {
+                    friendly(e)
+                } catch (e: IOException) {
+                    "Couldn't reach the server"
+                }
+            }
+            toast.value = msg
+            refreshSpending()
+            refreshReview()
         }
     }
 
