@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/kairavsheth/money-agent/backend/kin"
 	"regexp"
 	"strings"
 	"time"
@@ -610,28 +611,18 @@ func Reply(ctx context.Context, q db.Q, hh, me, id int64, text string, now time.
 		}
 		return Answer{Done: "Won't ask about " + n.Label + " again"}, nil
 	}
-	rows, err := q.Query(ctx, `SELECT id, display_name FROM member WHERE household_id = $1 ORDER BY id`, hh)
-	if err != nil {
-		return Answer{}, err
-	}
-	type mem struct {
-		id   int64
-		name string
-	}
-	ms, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (mem, error) {
-		var m mem
-		return m, r.Scan(&m.id, &m.name)
-	})
+	// Names, nicknames and relations ("Dad pays", "my wife does"), read from the speaker's side.
+	fam, err := kin.Load(ctx, q, hh, me)
 	if err != nil {
 		return Answer{}, err
 	}
 	var hit []int64
-	low := strings.ToLower(t)
-	for _, m := range ms {
-		if name := strings.ToLower(strings.TrimSpace(m.name)); name != "" &&
-			regexp.MustCompile(`\b`+regexp.QuoteMeta(name)+`\b`).MatchString(low) {
-			hit = append(hit, m.id)
-		}
+	found, ambiguous := fam.Mentions(t)
+	for _, m := range found {
+		hit = append(hit, m.ID)
+	}
+	if len(hit) == 0 && len(ambiguous) > 0 {
+		return Answer{Question: "Which one did you mean by “" + ambiguous[0] + "”? Say the name."}, nil
 	}
 	if len(hit) == 0 && meRe.MatchString(t) {
 		hit = []int64{me}

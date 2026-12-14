@@ -9,6 +9,7 @@ import (
 	"github.com/kairavsheth/money-agent/backend/categorize"
 	"github.com/kairavsheth/money-agent/backend/db"
 	"github.com/kairavsheth/money-agent/backend/ingest"
+	"github.com/kairavsheth/money-agent/backend/kin"
 )
 
 // Fill is what the member said about one card, read into the card's fields. The phone puts it on
@@ -25,6 +26,10 @@ type Fill struct {
 	// SelfTransfer: money moved between their own accounts ("self transfer", "to my own account").
 	// It is paired with the other account's side, not dropped.
 	SelfTransfer bool `json:"self_transfer,omitempty"`
+	// By: another member made the payment ("dad spent it"); 0 when not said or the speaker did.
+	By int64 `json:"by,omitempty"`
+	// Which: a name or relation fitted several members; ask which one before filing.
+	Which *Which `json:"which,omitempty"`
 	// Understood lists what was taken from the words, for the toast: "Food · Dining", "split with Rohan".
 	Understood []string `json:"understood"`
 }
@@ -61,7 +66,7 @@ func (s *Service) ReadCard(ctx context.Context, q db.Q, hh, me int64, text, merc
 		f.Understood = append(f.Understood, "not a payment")
 		return f, nil
 	}
-	ms, err := members(ctx, q, hh)
+	fam, err := kin.Load(ctx, q, hh, me)
 	if err != nil {
 		return f, err
 	}
@@ -95,19 +100,35 @@ func (s *Service) ReadCard(ctx context.Context, q db.Q, hh, me int64, text, merc
 		f.Understood = append(f.Understood, "just you")
 	default:
 		for _, m := range forMemberRe.FindAllStringSubmatch(t, -1) {
-			if id := resolvePerson(m[1], ms); id != nil {
-				if *id == me {
+			hits := fam.Resolve(m[1])
+			if len(hits) > 1 {
+				f.Which = whichOf(m[1], hits)
+				break
+			}
+			if len(hits) == 1 {
+				if hits[0].ID == me {
 					f.For = "me"
 				} else {
-					f.For = "member:" + strconv.FormatInt(*id, 10)
-					for _, x := range ms {
-						if x.ID == *id {
-							f.Understood = append(f.Understood, "for "+x.Name)
-						}
-					}
+					f.For = "member:" + strconv.FormatInt(hits[0].ID, 10)
+					f.Understood = append(f.Understood, "for "+named(hits[0]))
 				}
 				break
 			}
+		}
+	}
+
+	// Who made it: "dad spent it", "paid by mom", "papa ne kiya".
+	if who, which := spentBy(fam, t); which != nil {
+		f.Which = which
+	} else if who != nil && who.ID != me {
+		f.By = who.ID
+		f.Understood = append(f.Understood, named(*who)+" made it")
+	}
+
+	// "split with dad": a member's name, so Splitwise contacts can match it.
+	for i, n := range f.SplitWith {
+		if m := fam.One(n); m != nil && m.ID != me {
+			f.SplitWith[i] = m.Name
 		}
 	}
 
@@ -132,10 +153,95 @@ func (s *Service) ReadCard(ctx context.Context, q db.Q, hh, me int64, text, merc
 
 // ResolveMember finds the household member a name or relation ("dad", "Priya") means; nil when
 // none or several do.
-func ResolveMember(ctx context.Context, q db.Q, hh int64, word string) (*int64, error) {
-	ms, err := members(ctx, q, hh)
-	if err != nil {
-		return nil, err
+func ResolveMember(ctx context.Context, q db.Q, hh, me int64, word string) (*int64, error) {
+	return resolvePerson(ctx, q, hh, me, word)
+}
+
+// named is "Nitin (Dad)" when the speaker has a relation for them, else the name.
+func named(m kin.Member) string {
+	if l := m.Label(); l != m.Name {
+		return m.Name + " (" + l + ")"
 	}
-	return resolvePerson(word, ms), nil
+	return m.Name
+}
+
+// Which asks which member a word meant when it fits several ("Which one: Nitin or Rekha?").
+type Which struct {
+	Word    string       `json:"word"`
+	Members []WhichEntry `json:"members"`
+}
+
+type WhichEntry struct {
+	ID   int64  `json:"id"`
+	Name string `json:"name"`
+}
+
+func whichOf(word string, hits []kin.Member) *Which {
+	w := &Which{Word: word}
+	for _, h := range hits {
+		w.Members = append(w.Members, WhichEntry{h.ID, named(h)})
+	}
+	return w
+}
+
+// Question is the line the phone shows: "Which "dad": Nitin or Ramesh?".
+func (w *Which) Question() string {
+	var names []string
+	for _, m := range w.Members {
+		names = append(names, m.Name)
+	}
+	last := names[len(names)-1]
+	list := last
+	if len(names) > 1 {
+		list = strings.Join(names[:len(names)-1], ", ") + " or " + last
+	}
+	return "Which “" + w.Word + "”: " + list + "? Say the name."
+}
+
+var (
+	byVerbRe  = regexp.MustCompile(`\b(?:spent|paid|made|bought|ordered|used|did|booked|swiped)\b`)
+	byAfterRe = regexp.MustCompile(`\b(?:spent|paid|made|bought|ordered|used|booked|done) by ((?:my )?[a-z]+(?: [a-z]+){0,3})`)
+	neRe      = regexp.MustCompile(`\b((?:[a-z]+ ){0,2}[a-z]+) ne\b`)
+)
+
+// spentBy finds who made the payment in words: "<who> spent/paid/bought ...", "paid by <who>",
+// "<who> ne kiya". The phrase is read from the speaker's side; several fits ask which one.
+func spentBy(fam kin.Family, t string) (*kin.Member, *Which) {
+	try := func(words []string, fromEnd bool) (*kin.Member, *Which, bool) {
+		for n := min(4, len(words)); n >= 1; n-- {
+			var part []string
+			if fromEnd {
+				part = words[len(words)-n:]
+			} else {
+				part = words[:n]
+			}
+			phrase := strings.Join(part, " ")
+			hits := fam.Resolve(phrase)
+			if len(hits) > 1 {
+				return nil, whichOf(phrase, hits), true
+			}
+			if len(hits) == 1 {
+				return &hits[0], nil, true
+			}
+		}
+		return nil, nil, false
+	}
+	if m := byAfterRe.FindStringSubmatch(t); m != nil {
+		if who, w, ok := try(strings.Fields(m[1]), false); ok {
+			return who, w
+		}
+	}
+	if m := neRe.FindStringSubmatch(t); m != nil {
+		if who, w, ok := try(strings.Fields(m[1]), true); ok {
+			return who, w
+		}
+	}
+	for _, loc := range byVerbRe.FindAllStringIndex(t, -1) {
+		before := strings.Fields(t[:loc[0]])
+		// "I paid", "we bought": only the words right before the verb count.
+		if who, w, ok := try(before[max(0, len(before)-4):], true); ok {
+			return who, w
+		}
+	}
+	return nil, nil
 }

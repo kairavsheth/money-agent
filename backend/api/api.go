@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"github.com/kairavsheth/money-agent/backend/kin"
 	"io"
 	"log/slog"
 	"net/http"
@@ -116,6 +117,7 @@ func (s *Server) Handler() http.Handler {
 	s.planRoutes(mux)
 	s.contextRoutes(mux)
 	s.familyRoutes(mux)
+	s.kinRoutes(mux)
 	s.foundRoutes(mux)
 	s.medicalRoutes(mux)
 	s.n3Routes(mux)
@@ -165,7 +167,7 @@ func (s *Server) fail(w http.ResponseWriter, err error) {
 		writeJSON(w, 401, map[string]string{"error": "unauthorized"})
 	case errors.Is(err, household.ErrForbidden), errors.As(err, &pe) && pe.Code == "42501":
 		writeJSON(w, 403, map[string]string{"error": "not allowed"})
-	case errors.Is(err, household.ErrInvalidInvite), errors.Is(err, household.ErrInvalid), errors.Is(err, ingest.ErrBadStatement):
+	case errors.Is(err, household.ErrInvalidInvite), errors.Is(err, household.ErrInvalid), errors.Is(err, ingest.ErrBadStatement), errors.Is(err, kin.ErrInvalid):
 		writeJSON(w, 400, map[string]string{"error": err.Error()})
 	case errors.Is(err, household.ErrConflict):
 		writeJSON(w, 409, map[string]string{"error": err.Error()})

@@ -22,6 +22,7 @@ import (
 	"github.com/kairavsheth/money-agent/backend/floats"
 	"github.com/kairavsheth/money-agent/backend/inbox"
 	"github.com/kairavsheth/money-agent/backend/ingest"
+	"github.com/kairavsheth/money-agent/backend/kin"
 	"github.com/kairavsheth/money-agent/backend/ledger"
 	"github.com/kairavsheth/money-agent/backend/oblig"
 	"github.com/kairavsheth/money-agent/backend/people"
@@ -402,48 +403,20 @@ func members(ctx context.Context, q db.Q, hh int64) ([]member, error) {
 	return pgx.CollectRows(rows, pgx.RowToStructByPos[member])
 }
 
-var relations = map[string][]string{
-	"mom":  {"mom", "mum", "mummy", "mumma", "mother", "maa", "ma", "mommy", "amma", "ammi", "aai"},
-	"dad":  {"dad", "papa", "father", "daddy", "pappa", "pitaji", "abba", "baba"},
-	"bro":  {"brother", "bhai", "bhaiya", "bro"},
-	"sis":  {"sister", "didi", "behen", "sis"},
-	"gran": {"grandma", "dadi", "nani", "grandpa", "dada", "nana"},
-}
-
-// resolvePerson finds the household member a spoken name or relation means; nil when none or
-// several match.
-func resolvePerson(word string, ms []member) *int64 {
-	w := strings.ToLower(strings.TrimSpace(word))
-	if w == "" {
-		return nil
+// resolvePerson finds the household member a spoken name, nickname or relation ("dad", "my wife")
+// means from the speaker's side; nil when none or several fit.
+func resolvePerson(ctx context.Context, q db.Q, hh, me int64, word string) (*int64, error) {
+	if strings.TrimSpace(word) == "" {
+		return nil, nil
 	}
-	alts := []string{w}
-	for _, list := range relations {
-		for _, x := range list {
-			if x == w {
-				alts = list
-			}
-		}
+	fam, err := kin.Load(ctx, q, hh, me)
+	if err != nil {
+		return nil, err
 	}
-	var hit *int64
-	n := 0
-	for i := range ms {
-		name := strings.ToLower(ms[i].Name)
-		first := strings.Fields(name)
-		for _, a := range alts {
-			if name == a || (len(first) > 0 && first[0] == a) {
-				if hit == nil || *hit != ms[i].ID {
-					n++
-				}
-				hit = &ms[i].ID
-				break
-			}
-		}
+	if m := fam.One(word); m != nil {
+		return &m.ID, nil
 	}
-	if n != 1 {
-		return nil
-	}
-	return hit
+	return nil, nil
 }
 
 type account struct {
@@ -786,7 +759,9 @@ func (s *Service) float(ctx context.Context, tx pgx.Tx, c capture.Caller, id int
 	}
 	holder := in.PersonMemberID
 	if holder == nil {
-		holder = resolvePerson(in.Person, ms)
+		if holder, err = resolvePerson(ctx, tx, c.HouseholdID, c.MemberID, in.Person); err != nil {
+			return Response{}, err
+		}
 	} else if !memberIn(*holder, ms) {
 		return ask("Who got the cash?", map[string]any{"members": ms})
 	}
@@ -1040,11 +1015,9 @@ func (s *Service) loan(ctx context.Context, tx pgx.Tx, c capture.Caller, id int6
 		return ask("With whom?", nil)
 	}
 	person := personTitle(in.Person)
-	ms, err := members(ctx, tx, c.HouseholdID)
-	if err != nil {
+	if hit, err := resolvePerson(ctx, tx, c.HouseholdID, c.MemberID, in.Person); err != nil {
 		return Response{}, err
-	}
-	if resolvePerson(in.Person, ms) != nil {
+	} else if hit != nil {
 		return ask(person+" is in the household: money between members is a transfer or a cash float, not a loan.", nil)
 	}
 	result := map[string]any{"person": person, "kind": in.LoanKind}

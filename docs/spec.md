@@ -256,6 +256,7 @@ The system serves one household. Each member has their own phone and login, and 
    - Each member sees their own accounts, accounts shared with them, and transactions where they paid, spent or benefited.
    - Nothing else is visible, not even to the admin, unless it's shared.
 - **Connections:** each member links their own Splitwise and email intake. Raw SMS never leaves the phone that received it.
+- **Who is who (Kairav, 2026-12-14):** each member says who the others are to them (dad, mom, wife, son, in-laws, and so on), plus an optional own name for them ("Bade Papa"); the family can add nicknames for anyone. Relations are read from the speaker's side, so "Dad paid" from Kairav means Nitin, while "my son" from Nitin means Kairav. Saying one side fills in the other when it can be worked out, and the other member confirms it with one tap on a "Who is Kairav to you?" card. An invite can carry the relation ("inviting my dad"). Dictation, card replies ("Dad spent it" hands the payment to him), bill replies, chips ("For Dad", "Ask Dad") and the agent all use them; a word that fits two members is asked about, never guessed. Relations are family facts, readable by every member.
 
 ### Account registry
 

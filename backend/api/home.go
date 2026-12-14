@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/kairavsheth/money-agent/backend/kin"
 	"net/http"
 	"regexp"
 	"sort"
@@ -168,6 +169,12 @@ func (s *Server) buildHome(ctx context.Context, c auth.Caller, useS1 bool) (home
 			items = kept
 		}
 		out.Cards = home.CardsFor(props, items, env)
+		// "Who is Nitin to you?" until the member has placed everyone (so "dad" means someone).
+		fam, err := kin.Load(ctx, tx, c.HouseholdID, c.MemberID)
+		if err != nil {
+			return err
+		}
+		out.Cards = append(out.Cards, relationCards(fam, now)...)
 		if out.Cards, err = cards.Visible(ctx, tx, out.Cards, now); err != nil {
 			return err
 		}
@@ -285,15 +292,20 @@ func contextGlance(list []contexts.Context) (home.Glance, bool) {
 
 // householdMembers lists the caller's household, the caller first.
 func householdMembers(ctx context.Context, tx pgx.Tx, hh, me int64) ([]home.Member, error) {
-	rows, err := tx.Query(ctx, `SELECT id, display_name FROM member WHERE household_id = $1 ORDER BY id = $2 DESC, id`, hh, me)
+	// The caller first; each with what the caller calls them ("Dad") for chips and buttons.
+	fam, err := kin.Load(ctx, tx, hh, me)
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (home.Member, error) {
-		var m home.Member
-		err := r.Scan(&m.ID, &m.Name)
-		return m, err
-	})
+	out := make([]home.Member, 0, len(fam.Members))
+	for _, m := range fam.Members {
+		hm := home.Member{ID: m.ID, Name: m.Name}
+		if l := m.Label(); l != m.Name && m.SetBy != "derived" {
+			hm.Label = l
+		}
+		out = append(out, hm)
+	}
+	return out, nil
 }
 
 func openInbox(ctx context.Context, tx pgx.Tx) ([]home.InboxItem, error) {
@@ -567,6 +579,33 @@ func (s *Server) replyToCard(ctx context.Context, tx pgx.Tx, c capture.Caller, r
 		out.Filed, out.Done = true, "Left out: not a payment"
 		return 200, out, nil
 	}
+	if f.Which != nil {
+		// "dad" with two members it could mean: ask before anything is filed.
+		out.Question = f.Which.Question()
+		return 200, out, nil
+	}
+	if f.By != 0 && (p.Status == "pending" || p.Status == "auto_posted") {
+		// "Dad spent it": the payment is his, so his phone gets the details question.
+		if _, err := capture.Apply(ctx, tx, c, capture.Answer{ProposalID: p.ID, Action: "who", SpentBy: &f.By}, s.now()); err != nil {
+			return 0, nil, err
+		}
+		// The caller keeps seeing it (shared) but is no longer asked.
+		if _, err := tx.Exec(ctx, `UPDATE nudge SET status = 'shared', answered_at = $3
+			WHERE proposal_id = $1 AND member_id = $2 AND kind IN ('details','auto_posted') AND status IN ('pending','digested')`,
+			p.ID, c.MemberID, s.now()); err != nil {
+			return 0, nil, err
+		}
+		if f.Category == "" {
+			who := "them"
+			for _, u := range f.Understood {
+				if strings.HasSuffix(u, " made it") {
+					who = strings.TrimSuffix(u, " made it")
+				}
+			}
+			out.Filed, out.Done = true, "Marked as made by "+who+". They'll be asked what it was"
+			return 200, out, nil
+		}
+	}
 	if fills != nil {
 		return s.replyStep(ctx, tx, c, p, f, *fills, out)
 	}
@@ -692,7 +731,7 @@ func (s *Server) replyToAccount(ctx context.Context, tx pgx.Tx, c capture.Caller
 	patch := household.AccountPatch{Verified: &yes}
 	done := "Saved"
 	if m := possessive.FindStringSubmatch(low); m != nil {
-		who, err := dictation.ResolveMember(ctx, tx, c.HouseholdID, m[1])
+		who, err := dictation.ResolveMember(ctx, tx, c.HouseholdID, c.MemberID, m[1])
 		if err != nil {
 			return 0, nil, err
 		}
@@ -709,7 +748,7 @@ func (s *Server) replyToAccount(ctx context.Context, tx pgx.Tx, c capture.Caller
 		if word == "i" || word == "me" || word == "myself" {
 			return c.MemberID, "you", nil
 		}
-		who, err := dictation.ResolveMember(ctx, tx, c.HouseholdID, word)
+		who, err := dictation.ResolveMember(ctx, tx, c.HouseholdID, c.MemberID, word)
 		if err != nil || who == nil {
 			return 0, "", err
 		}

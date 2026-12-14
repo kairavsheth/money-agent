@@ -205,7 +205,7 @@ func TxnFor(p capture.Proposal, env Env) Txn {
 		t.ForOptions = append(t.ForOptions, Option{"me", "Just me"}, Option{"family", "Household"}, Option{"shared", "Split"})
 		for _, m := range env.Members {
 			if m.ID != env.Me {
-				t.ForOptions = append(t.ForOptions, Option{fmt.Sprintf("member:%d", m.ID), "For " + m.Name})
+				t.ForOptions = append(t.ForOptions, Option{fmt.Sprintf("member:%d", m.ID), "For " + m.Call()})
 			}
 		}
 		t.For = "me"
@@ -283,7 +283,7 @@ func accountCard(c Card, it InboxItem, p map[string]any, env Env) Card {
 		if m.ID == env.Me {
 			continue
 		}
-		c.Actions = append(c.Actions, Action{Label: m.Name + "’s", Type: Call, Method: "PATCH", Path: path,
+		c.Actions = append(c.Actions, Action{Label: m.Call() + "’s", Type: Call, Method: "PATCH", Path: path,
 			Body: map[string]any{"verified": true, "legal_owner_member_id": m.ID}, Done: "Marked as " + m.Name + "’s", Clears: true})
 	}
 	c.Reply = &Reply{Method: "POST", Path: path + "/reply", Placeholder: "Or say it: “Dad’s”, “salary account”, “not ours”"}
