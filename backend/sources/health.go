@@ -148,7 +148,8 @@ func ForHousehold(ctx context.Context, q db.Q, hh int64, now time.Time) (Health,
 			s.State, s.Detail, s.Fix = Stale, "Last checked in "+ago(now, *d.beat)+": open the app, and keep battery saving off for it", "open_app"
 		case s.Permitted != nil && !*s.Permitted:
 			s.State, s.Fix = Failing, "phone_permissions"
-			s.Detail = missing(*d.smsOK, *d.listenOK)
+			// Say when the phone said so: an older report may predate the permission being granted.
+			s.Detail = missing(*d.smsOK, *d.listenOK) + " · reported " + ago(now, *d.beat)
 		default:
 			s.Detail = "Checked in " + ago(now, *d.beat)
 		}

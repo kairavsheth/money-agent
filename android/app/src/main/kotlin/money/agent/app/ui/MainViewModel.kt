@@ -297,10 +297,17 @@ class MainViewModel @Inject constructor(
     private val _sourcesHealth = MutableStateFlow<SourcesHealth?>(null)
     val sourcesHealth: StateFlow<SourcesHealth?> = _sourcesHealth
 
+    /** Opening the page and "Check again" first report this phone's version and permissions, then read. */
     fun refreshSourcesHealth() = work {
         val api = engine.api() ?: return@work "Register this phone first"
+        runCatching { money.agent.app.sync.PhoneReport.send(app, api) }
         _sourcesHealth.value = api.sourcesHealth()
         null
+    }
+
+    /** On app open and resume: tell the server this phone's version and permissions if they changed. */
+    fun reportPhone() {
+        if (settings.registration.value != null) money.agent.app.sync.SyncScheduler.reportSoon(app)
     }
 
     // ---- My details: write-only, for statement passwords ----

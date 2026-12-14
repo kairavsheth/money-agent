@@ -24,6 +24,11 @@ class TxnNotificationListener : NotificationListenerService() {
 
     // The system binds this listener itself, so no foreground service is needed to keep it. If a
     // battery saver unbinds it, ask to be bound again (Android rebinds when it can).
+    // Bound means notification access is on: tell the server now rather than at the next heartbeat.
+    override fun onListenerConnected() {
+        money.agent.app.sync.SyncScheduler.reportSoon(this)
+    }
+
     override fun onListenerDisconnected() {
         requestRebind(ComponentName(this, TxnNotificationListener::class.java))
     }
