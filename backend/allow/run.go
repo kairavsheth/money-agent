@@ -3,6 +3,7 @@ package allow
 import (
 	"context"
 	"fmt"
+	"github.com/kairavsheth/money-agent/backend/ledger"
 	"strings"
 	"time"
 
@@ -99,10 +100,15 @@ func due(ctx context.Context, q db.Q, hh int64, now time.Time) (int, error) {
 	return n, nil
 }
 
+// PocketMoneyCategory is where the payer's pocket-money payment is filed by default (a standard
+// category, ledger.StandardAdditions; a rename or merge by the family is followed).
+const PocketMoneyCategory = "Expenses:Family:PocketMoney"
+
 type openReq struct {
 	id, requester, amount int64
 	approver              *int64
 	since                 time.Time
+	kind                  string
 }
 
 // matchPayments closes open requests with the payment that paid them, oldest request first, each
@@ -115,14 +121,14 @@ type openReq struct {
 // request paid this way counts as approved by whoever paid.
 func matchPayments(ctx context.Context, q db.Q, hh int64, now time.Time) (int, error) {
 	rows, err := q.Query(ctx, `SELECT id, requester_member_id, amount_paise, approver_member_id,
-		  COALESCE(period_start, (created_at AT TIME ZONE 'Asia/Kolkata')::date)
+		  COALESCE(period_start, (created_at AT TIME ZONE 'Asia/Kolkata')::date), kind
 		FROM money_request WHERE household_id = $1 AND status IN ('pending','approved') ORDER BY created_at, id`, hh)
 	if err != nil {
 		return 0, err
 	}
 	reqs, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (openReq, error) {
 		var o openReq
-		err := r.Scan(&o.id, &o.requester, &o.amount, &o.approver, &o.since)
+		err := r.Scan(&o.id, &o.requester, &o.amount, &o.approver, &o.since, &o.kind)
 		return o, err
 	})
 	if err != nil {
@@ -171,6 +177,16 @@ func matchPayments(ctx context.Context, q db.Q, hh int64, now time.Time) (int, e
 		}
 		if err := resolveCards(ctx, q, o.id); err != nil {
 			return n, err
+		}
+		if dir == "debit" && o.kind == "allowance" {
+			// The payer's card for it offers Pocket money first (the family's category).
+			cat, err := ledger.EnsureAccount(ctx, q, hh, PocketMoneyCategory, "expense", nil)
+			if err != nil {
+				return n, err
+			}
+			if _, err := q.Exec(ctx, `UPDATE txn_proposal SET suggested_account_id = $2 WHERE id = $1 AND status = 'pending'`, pid, cat); err != nil {
+				return n, err
+			}
 		}
 		if err := answerCard(ctx, q, hh, o.id); err != nil {
 			return n, err

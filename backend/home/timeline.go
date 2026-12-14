@@ -162,7 +162,8 @@ agg AS (
 			AND name NOT LIKE 'Assets:Clearing:%') AS from_acct,
 		max(name) FILTER (WHERE kind IN ('asset','liability') AND amt > 0 AND name NOT LIKE 'Assets:Splitwise:%'
 			AND name NOT LIKE 'Assets:Clearing:%') AS to_acct,
-		bool_or(name NOT LIKE 'Assets:Splitwise:%') AS real
+		bool_or(name NOT LIKE 'Assets:Splitwise:%') AS real,
+		bool_or(kind IN ('asset','liability','equity')) AS bal
 	FROM p GROUP BY grp),
 cat AS (SELECT DISTINCT ON (grp) grp, name FROM p WHERE kind IN ('expense','income') ORDER BY grp, abs(amt) DESC, name),
 acct AS (SELECT DISTINCT ON (grp) grp, name FROM p WHERE kind IN ('asset','liability') AND name NOT LIKE 'Assets:Splitwise:%'
@@ -194,7 +195,7 @@ base AS (
 	LEFT JOIN cat ON cat.grp = h.grp LEFT JOIN acct ON acct.grp = h.grp LEFT JOIN ctx ON ctx.grp = h.grp
 	LEFT JOIN prop ON prop.grp = h.grp LEFT JOIN com ON com.grp = h.grp LEFT JOIN attr ON attr.grp = h.grp
 	LEFT JOIN link ON link.grp = h.grp LEFT JOIN xp ON xp.grp = h.grp
-	WHERE ag.moved <> 0 AND ag.real),
+	WHERE ag.moved <> 0 AND ag.real AND (ag.bal OR ag.spend <> 0 OR ag.income <> 0)),
 shaped AS (
 	SELECT b.*,
 		CASE WHEN b.spend <> 0 THEN 'spend' WHEN b.income <> 0 THEN 'income' ELSE 'transfer' END AS kind,
@@ -474,6 +475,11 @@ func scanRows(rows pgx.Rows) ([]Row, error) {
 			// Both sides of a transfer between the household's accounts: "HDFC-1492 → HDFC-9253".
 			if fromAcct != nil && toAcct != nil && *fromAcct != *toAcct && loanacct == nil {
 				r.Account = Short(*fromAcct) + " → " + Short(*toAcct)
+			}
+			// Money put into an investment (Assets:Investing:*, a category the member chose): the
+			// category is where it went, and analytics counts it as an obligation.
+			if toAcct != nil && strings.HasPrefix(*toAcct, "Assets:Investing:") {
+				r.Category, r.CategoryAccount = Short(*toAcct), *toAcct
 			}
 		}
 		r.ShareStatus = "none"

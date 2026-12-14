@@ -329,6 +329,46 @@ class MainViewModel @Inject constructor(
         "Saved. Locked statements are tried again within 15 minutes."
     }
 
+    // ---- The family's categories (one list for every member; backend/categories) ----
+
+    private val _managed = MutableStateFlow<money.agent.core.api.CategoriesManage?>(null)
+    val managedCategories: StateFlow<money.agent.core.api.CategoriesManage?> = _managed
+
+    fun refreshManagedCategories() = work {
+        val api = engine.api() ?: return@work "Register this phone first"
+        _managed.value = api.manageCategories()
+        null
+    }
+
+    /** Runs one change, then reloads the list and every picker's categories. */
+    private fun categoryChange(change: (money.agent.core.api.ApiClient) -> money.agent.core.api.CategoryAck) = work {
+        val api = engine.api() ?: return@work "Register this phone first"
+        val ack = change(api)
+        _managed.value = api.manageCategories()
+        runCatching { api.categories() }.getOrNull()?.let { settings.categories = it }
+        ack.done ?: "Saved"
+    }
+
+    fun addCategory(kind: String, parent: String, name: String, cls: String) =
+        categoryChange { it.addCategory(money.agent.core.api.NewCategory(kind, parent, name, cls)) }
+
+    fun renameCategory(id: Long, parent: String, name: String) =
+        categoryChange { it.renameCategory(id, money.agent.core.api.CategoryRename(parent, name)) }
+
+    fun hideCategory(id: Long, hide: Boolean) = categoryChange { it.hideCategory(id, hide) }
+
+    fun mergeCategory(id: Long, into: Long) = categoryChange { it.mergeCategory(id, into) }
+
+    fun renameGroup(group: String, parent: String, name: String) =
+        categoryChange { it.renameGroup(money.agent.core.api.GroupChange(group, parent, name)) }
+
+    fun hideGroup(group: String, hide: Boolean) = categoryChange { it.hideGroup(group, hide) }
+
+    fun setCategoryClass(category: String, cls: String) = categoryChange {
+        it.setSpendClass(category, cls)
+        money.agent.core.api.CategoryAck(if (cls == "obligation") "${shortCategory(category)} now counts as an obligation" else "${shortCategory(category)} now counts as a spend")
+    }
+
     // ---- Family info: medical claims and the emergency list (open to every member) ----
 
     private val _claims = MutableStateFlow<money.agent.core.api.ClaimList?>(null)
@@ -1289,7 +1329,7 @@ class MainViewModel @Inject constructor(
 
     /** Every category the household has, for the search under a card's options. */
     val allCategories: List<String>
-        get() = settings.categories?.let { it.expense + it.income }.orEmpty()
+        get() = settings.categories?.let { it.expense + it.invest + it.income }.orEmpty()
 
     fun loadCategories() {
         viewModelScope.launch(Dispatchers.IO) {

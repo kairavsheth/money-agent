@@ -35,6 +35,8 @@ var obligationGroups = map[string]bool{
 var obligationCats = map[string]bool{
 	"Health:Insurance": true, "Health:Medical": true, "Home:Rent": true, "Home:Staff": true, "Home:Maintenance": true,
 	"Education:Fees": true, "Fees:Bank": true, "Finance:Fees": true, "Finance:Interest": true,
+	// Pocket money paid to the children and support sent to parents are set amounts, not choices.
+	"Family:PocketMoney": true, "Family:Support": true,
 }
 
 // DefaultClass is the class a category has until someone in the household says otherwise.

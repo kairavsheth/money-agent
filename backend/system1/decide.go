@@ -342,7 +342,7 @@ func (e *Engine) categoryNames(ctx context.Context, edges []Edge) (map[string]st
 	if len(ids) == 0 {
 		return out, nil
 	}
-	rows, err := e.Sys.Query(ctx, `SELECT id::text, name FROM account WHERE id = ANY($1)`, ids)
+	rows, err := e.Sys.Query(ctx, `SELECT id::text, name FROM account WHERE id = ANY($1) AND closed_on IS NULL`, ids)
 	if err != nil {
 		return nil, err
 	}

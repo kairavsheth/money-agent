@@ -33,14 +33,54 @@ func Label(name string) string {
 		return "Loan to " + person
 	}
 	parts := strings.Split(name, ":")
-	if len(parts) > 1 && (parts[0] == "Expenses" || parts[0] == "Income") {
+	if IsInvesting(name) {
+		parts = append([]string{"Investments"}, parts[2:]...)
+	} else if len(parts) > 1 && (parts[0] == "Expenses" || parts[0] == "Income") {
 		parts = parts[1:]
 	}
 	if len(parts) > 2 {
 		parts = parts[len(parts)-2:]
 	}
 	for i, p := range parts {
-		parts[i] = strings.ReplaceAll(p, "-", " / ")
+		parts[i] = Words(p)
 	}
 	return strings.Join(parts, " · ")
 }
+
+// Words is one account component for people: "-" reads as "or" ("Mobile-Internet" → "Mobile /
+// Internet") and a word joined in capitals is split ("PocketMoney" → "Pocket Money", as the phone
+// writes a typed "pocket money"); runs of capitals stay ("PPF-NPS").
+func Words(c string) string {
+	var b strings.Builder
+	r := []rune(c)
+	for i, ch := range r {
+		if i > 0 && ch >= 'A' && ch <= 'Z' && r[i-1] >= 'a' && r[i-1] <= 'z' {
+			b.WriteRune(' ')
+		}
+		b.WriteRune(ch)
+	}
+	return strings.ReplaceAll(b.String(), "-", " / ")
+}
+
+// Component turns a name a member typed ("eating out", "Mobile / internet") into one account
+// component the way the phone does ("EatingOut", "Mobile-Internet"); "" when nothing is left.
+func Component(text string) string {
+	text = strings.ReplaceAll(text, "/", "-")
+	var out strings.Builder
+	for _, w := range strings.Fields(text) {
+		r := []rune(w)
+		if r[0] >= 'a' && r[0] <= 'z' {
+			r[0] -= 'a' - 'A'
+		}
+		for _, ch := range r {
+			if (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '-' {
+				out.WriteRune(ch)
+			}
+		}
+	}
+	return strings.Trim(strings.ReplaceAll(out.String(), "--", "-"), "-")
+}
+
+// IsInvesting: money put into an investment (Assets:Investing:*, ledger.StandardAdditions). It is a
+// category a member files a payment under, but the money stays the family's: not an expense.
+func IsInvesting(name string) bool { return strings.HasPrefix(name, "Assets:Investing:") }

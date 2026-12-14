@@ -3,6 +3,8 @@ package agent
 import (
 	"context"
 
+	"github.com/kairavsheth/money-agent/backend/categories"
+
 	"github.com/kairavsheth/money-agent/backend/contexts"
 	"github.com/kairavsheth/money-agent/backend/router"
 	"github.com/kairavsheth/money-agent/backend/spending"
@@ -74,4 +76,33 @@ func reportOut(r spending.Report) map[string]any {
 		out["budgets"] = lines(r.Budgets)
 	}
 	return out
+}
+
+// categoriesTool: the family's category list (backend/categories), the same one every picker shows,
+// so the agent files and proposes only categories the family keeps.
+var categoriesTool = router.Tool{Name: "list_categories", Description: "The family's categories, the same list every " +
+	"member's picker shows: spends (Expenses:*, each a spend or an obligation for analytics), money put into " +
+	"investments (Assets:Investing:*: not spending, the money stays the family's) and income (Income:*). Hidden ones " +
+	"are left out. Use exactly these names in propose_recategorize and note_payee.", Schema: noArgs()}
+
+func (s *session) runCategories(ctx context.Context, c router.ToolCall) (out any, ok bool, err error) {
+	if c.Name != "list_categories" {
+		return nil, false, nil
+	}
+	list, err := categories.List(ctx, s.sys, s.hh, s.now)
+	if err != nil {
+		return nil, true, err
+	}
+	var rows []map[string]any
+	for _, x := range list {
+		if x.Hidden {
+			continue
+		}
+		d := map[string]any{"name": x.Name, "label": x.Label, "kind": x.Kind}
+		if x.Class != "" {
+			d["class"] = x.Class
+		}
+		rows = append(rows, d)
+	}
+	return map[string]any{"categories": rows}, true, nil
 }
