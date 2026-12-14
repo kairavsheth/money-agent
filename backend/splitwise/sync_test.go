@@ -3,6 +3,7 @@ package splitwise_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -11,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/kairavsheth/money-agent/backend/db"
+	"github.com/kairavsheth/money-agent/backend/home"
 	"github.com/kairavsheth/money-agent/backend/household"
 	"github.com/kairavsheth/money-agent/backend/ledger"
 	"github.com/kairavsheth/money-agent/backend/splitwise"
@@ -176,4 +178,20 @@ func testSync(t *testing.T, newAPI func(*testing.T, *fakeSplitwise) splitwise.AP
 	if items != 2 { // USD expense + Rohan mismatch
 		t.Fatalf("inbox items: %d", items)
 	}
+	// History: the edited dinner is one row (its new version) and the deleted cab is gone. Neither
+	// the old versions nor their reversals show up as a spend and a "refund".
+	must(db.AsMember(ctx, d.App, hh, kairav, func(tx pgx.Tx) error {
+		rows, err := home.Timeline(ctx, tx, time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC), "", 0)
+		if err != nil {
+			return err
+		}
+		var got []string
+		for _, r := range rows {
+			got = append(got, fmt.Sprintf("%s %d", r.Narration, r.MySharePaise))
+		}
+		if len(got) != 2 || got[0] != "Splitwise settle-up: Payment 0" || got[1] != "Splitwise: Dinner 120000" {
+			t.Fatalf("History after edit and delete: %q", got)
+		}
+		return nil
+	}))
 }

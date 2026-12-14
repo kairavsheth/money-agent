@@ -289,9 +289,9 @@ func TagContext(ctx context.Context, q db.Q, hh, id int64, today time.Time) (Tag
 		COALESCE(prop.counterparty, ''), COALESCE(prop.merchant_key, ''), COALESCE(prop.city, ''), sw.group_id,
 		COALESCE((SELECT tp.category_account_id FROM txn_proposal tp WHERE tp.entry_id = e.id AND tp.category_account_id IS NOT NULL
 		          ORDER BY tp.id DESC LIMIT 1),
-		         (SELECT cp.account_id FROM posting cp JOIN account a ON a.id = cp.account_id
-		          WHERE cp.entry_id = e.id AND cp.amount_paise > 0 AND a.kind = 'expense'
-		            AND NOT EXISTS (SELECT 1 FROM account_registry r WHERE r.account_id = a.id) ORDER BY cp.id LIMIT 1)),
+		         (SELECT cp.account_id FROM entry_lines(e.id) cp JOIN account a ON a.id = cp.account_id
+		          WHERE cp.amount_paise > 0 AND a.kind = 'expense'
+		            AND NOT EXISTS (SELECT 1 FROM account_registry r WHERE r.account_id = a.id) ORDER BY cp.amount_paise DESC LIMIT 1)),
 		COALESCE(CASE WHEN ta.spent_by_member_id = ANY($5) THEN ta.spent_by_member_id END,
 		         CASE WHEN ar.legal_owner_member_id = ANY($5) THEN ar.legal_owner_member_id END,
 		         (SELECT min(aa.member_id) FROM account_access aa WHERE aa.registry_id = ar.id AND aa.member_id = ANY($5)))

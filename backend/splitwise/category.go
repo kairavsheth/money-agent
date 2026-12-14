@@ -92,7 +92,7 @@ func SetCategory(ctx context.Context, q db.Q, hh, linkID, catID int64) (*int64, 
 // undoMoves reverses the category moves made on an old version of an expense (every entry of its
 // raw event besides the version's own entry, not yet reversed), keeping them in the old version's
 // row, so a new version starts from Expenses:Splitwise.
-func undoMoves(ctx context.Context, q db.Q, hh, rawEvent, versionEntry int64, day time.Time) error {
+func undoMoves(ctx context.Context, q db.Q, hh, rawEvent, versionEntry int64) error {
 	rows, err := q.Query(ctx, `SELECT e.id FROM journal_entry e WHERE e.raw_event_id = $1 AND e.id <> $2
 		AND e.reverses_id IS NULL AND NOT EXISTS (SELECT 1 FROM journal_entry r WHERE r.reverses_id = e.id) ORDER BY e.id`,
 		rawEvent, versionEntry)
@@ -104,20 +104,7 @@ func undoMoves(ctx context.Context, q db.Q, hh, rawEvent, versionEntry int64, da
 		return err
 	}
 	for _, id := range ids {
-		rows, err := q.Query(ctx, `SELECT account_id, -amount_paise FROM posting WHERE entry_id = $1 ORDER BY id`, id)
-		if err != nil {
-			return err
-		}
-		ps, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (ledger.Posting, error) {
-			var p ledger.Posting
-			return p, r.Scan(&p.AccountID, &p.Paise)
-		})
-		if err != nil {
-			return err
-		}
-		rid := id
-		if _, err := ledger.Post(ctx, q, ledger.Entry{HouseholdID: hh, Date: day, Narration: "Splitwise changed: undo its category",
-			RawEventID: &rawEvent, CreatedBy: "system", ReversesID: &rid, Postings: ps}); err != nil {
+		if _, err := ledger.Reverse(ctx, q, hh, id, "Splitwise changed: undo its category", "system"); err != nil {
 			return err
 		}
 	}

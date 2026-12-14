@@ -449,11 +449,7 @@ func unmatch(ctx context.Context, q db.Q, hh, linkID int64, deleted bool) error 
 }
 
 func reverseReclass(ctx context.Context, q db.Q, hh, entryID int64, narr string) error {
-	var date time.Time
-	if err := q.QueryRow(ctx, `SELECT entry_date FROM journal_entry WHERE id = $1`, entryID).Scan(&date); err != nil {
-		return err
-	}
-	_, err := ledger.Reverse(ctx, q, hh, entryID, date, narr, "system")
+	_, err := ledger.Reverse(ctx, q, hh, entryID, narr, "system")
 	return err
 }
 

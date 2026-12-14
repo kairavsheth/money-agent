@@ -244,11 +244,11 @@ func applyExpense(ctx context.Context, tx pgx.Tx, c Connection, e Expense, now t
 	if prevEntry != nil {
 		// The member's category for it goes with the old version and is made again on the new one.
 		if prevRaw != nil {
-			if err := undoMoves(ctx, tx, c.HouseholdID, *prevRaw, *prevEntry, day); err != nil {
+			if err := undoMoves(ctx, tx, c.HouseholdID, *prevRaw, *prevEntry); err != nil {
 				return false, err
 			}
 		}
-		if _, err := ledger.Reverse(ctx, tx, c.HouseholdID, *prevEntry, day,
+		if _, err := ledger.Reverse(ctx, tx, c.HouseholdID, *prevEntry,
 			fmt.Sprintf("Splitwise %d changed: reverse previous version", e.ID), "system"); err != nil {
 			return false, err
 		}

@@ -89,14 +89,23 @@ type Payer struct {
 //     person, never income);
 //   - the side of a transfer between household accounts that the money reached (and the entries
 //     that moved either side to the transfer clearing account) joins the side it left: a
-//     self-transfer or card bill payment is one row, not two (Kairav, 2026-12-11).
+//     self-transfer or card bill payment is one row, not two (Kairav, 2026-12-11);
+//   - a reversal joins the row of the entry it reverses (read through reverses_id: reversals made
+//     before migration 300 carry no raw event), so a fully reversed payment nets to nothing and
+//     drops out instead of showing as a spend and a refund.
 //
 // It reads the tf CTE (transferFold), so every query using it starts WITH transferFold.
 const groupOf = `COALESCE((SELECT COALESCE('r' || be.raw_event_id, 'e' || be.id) FROM splitwise_link sl
 		JOIN splitwise_match sm ON sm.link_id = sl.id JOIN journal_entry be ON be.id = sm.bank_entry_id
-		WHERE e.raw_event_id IS NOT NULL AND sl.raw_event_id = e.raw_event_id LIMIT 1),
-	(SELECT tf.key FROM tf WHERE tf.entry_id = e.id OR (e.raw_event_id IS NOT NULL AND tf.raw = e.raw_event_id) LIMIT 1),
-	COALESCE('r' || e.raw_event_id, 'e' || e.id))`
+		WHERE ` + baseRaw + ` IS NOT NULL AND sl.raw_event_id = ` + baseRaw + ` LIMIT 1),
+	(SELECT tf.key FROM tf WHERE tf.entry_id = ` + baseID + ` OR (` + baseRaw + ` IS NOT NULL AND tf.raw = ` + baseRaw + `) LIMIT 1),
+	COALESCE('r' || ` + baseRaw + `, 'e' || ` + baseID + `))`
+
+// baseID and baseRaw: the entry a reversal undoes (else the entry itself) and its raw event.
+const (
+	baseID  = `COALESCE(e.reverses_id, e.id)`
+	baseRaw = `COALESCE(e.raw_event_id, (SELECT rv.raw_event_id FROM journal_entry rv WHERE rv.id = e.reverses_id))`
+)
 
 // transferFold maps the entries of a transfer other than the side the money left (that side's
 // row key): the side it reached and both clearing moves. Materialised once per query (RLS: a
@@ -117,6 +126,7 @@ const windowEntries = `WITH ` + transferFold + `, w AS (SELECT * FROM journal_en
 e0 AS (SELECT * FROM w UNION ALL
 	SELECT o.* FROM journal_entry o WHERE o.entry_date < $1::date
 	  AND (o.raw_event_id = ANY(ARRAY(SELECT raw_event_id FROM w WHERE raw_event_id IS NOT NULL))
+	    OR o.id = ANY(ARRAY(SELECT reverses_id FROM w WHERE reverses_id IS NOT NULL))
 	    OR o.id = ANY(ARRAY(SELECT tf.out_id FROM tf WHERE tf.entry_id IN (SELECT id FROM w))
 	      || ARRAY(SELECT x.entry_id FROM tf x WHERE x.out_id IN (SELECT id FROM w)
 	           OR x.out_id IN (SELECT y.out_id FROM tf y WHERE y.entry_id IN (SELECT id FROM w)))))),

@@ -381,7 +381,7 @@ func Rebuild(ctx context.Context, q db.Q, poolID, instrumentID int64) error {
 			continue
 		}
 		if exists {
-			if _, err := ledger.Reverse(ctx, q, p.HouseholdID, entryID, t.Date,
+			if _, err := ledger.Reverse(ctx, q, p.HouseholdID, entryID,
 				fmt.Sprintf("Reversed: realised gain on %s re-costed by FIFO", instName), "system"); err != nil {
 				return err
 			}

@@ -313,10 +313,11 @@ func askBills(ctx context.Context, q db.Q, hh int64, now time.Time, res *Result)
 	if err != nil || !covered {
 		return err
 	}
+	// The category as it stands now (entry_lines), so a payment re-filed to Medical later counts.
 	rows, err := q.Query(ctx, `SELECT e.id, e.entry_date, x.amount_paise, r.legal_owner_member_id,
 		e.narration || ' ' || COALESCE((SELECT string_agg(COALESCE(t.counterparty, ''), ' ') FROM txn_proposal t WHERE t.entry_id = e.id), '')
 		FROM journal_entry e
-		JOIN posting x ON x.entry_id = e.id JOIN account a ON a.id = x.account_id AND a.name LIKE 'Expenses:Health:Medical%'
+		CROSS JOIN LATERAL entry_lines(e.id) x JOIN account a ON a.id = x.account_id AND a.name LIKE 'Expenses:Health:Medical%'
 		JOIN posting p ON p.entry_id = e.id AND p.amount_paise < 0 JOIN account_registry r ON r.account_id = p.account_id
 		WHERE e.household_id = $1 AND e.entry_date >= $2::date AND x.amount_paise >= $3
 		  AND e.reverses_id IS NULL AND NOT EXISTS (SELECT 1 FROM journal_entry v WHERE v.reverses_id = e.id)
