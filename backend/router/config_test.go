@@ -324,7 +324,7 @@ func TestDefaultConfigKinds(t *testing.T) {
 	if got := cfg.Models["whisper-large-v3-turbo"].PriceIn; got != 510_000 {
 		t.Errorf("whisper price = %d", got)
 	}
-	if got := cfg.Models["qwen3-30b-a3b"].PriceIn; got != 51_000_000 {
-		t.Errorf("qwen price = %d", got)
+	if got := cfg.Models["gemma-4-26b-a4b"].PriceIn; got != 100_000_000 {
+		t.Errorf("gemma price = %d", got)
 	}
 }

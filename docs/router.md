@@ -155,9 +155,9 @@ tokens and cost.
 
 | Variable | Enables |
 | --- | --- |
-| `ANTHROPIC_API_KEY` | Claude Haiku 5.5 and Sonnet 5.5 |
+| `ANTHROPIC_API_KEY` | Claude API. Its provider is commented out in `models.yaml` for now (no key planned), so the key does nothing until it is uncommented and an anthropic route is put back on the Claude models |
 | `WORKERS_AI_ACCOUNT_ID`, `WORKERS_AI_TOKEN` | Workers AI: Gemma 4 26B-A4B, Qwen3 embeddings, Whisper large-v3-turbo, gpt-oss-120b |
-| `BEDROCK_ACCESS_KEY_ID` + `BEDROCK_SECRET_ACCESS_KEY`, or `BEDROCK_API_KEY`; `BEDROCK_REGION` | Amazon Bedrock (Converse API): the second route of Claude Haiku 5.5 and Sonnet 5.5 (see deploy.md) |
-| `AI_GATEWAY_API_KEY`; `AI_GATEWAY_ZDR=1` optional | Vercel AI Gateway: backup route of Gemma 4, gpt-oss-120b and Qwen3 embeddings after Workers AI, third route of Claude (Messages API, tools work). Always asks for vendors that don't train on prompts (see deploy.md) |
+| `BEDROCK_ACCESS_KEY_ID` + `BEDROCK_SECRET_ACCESS_KEY`, or `BEDROCK_API_KEY`; `BEDROCK_REGION` | Amazon Bedrock (Converse API): the only route of Claude Haiku 5.5 and Sonnet 5.5; first route of GPT-6 Luna and Sol (the GPT alternatives to Haiku and Sonnet); last route of gpt-oss-120b; the cheap open-weights models Nemotron Nano 3 30B and Qwen3 Next 80B (see deploy.md) |
+| `AI_GATEWAY_API_KEY`; `AI_GATEWAY_ZDR=1` optional | Vercel AI Gateway: backup route of Gemma 4, gpt-oss-120b and Qwen3 embeddings after Workers AI, GPT-5 nano, and the second route of GPT-6 Luna and Sol (JSON only: the gateway's tool loop is wired for Claude). Always asks for vendors that don't train on prompts (see deploy.md) |
 
 A provider without credentials is skipped like an unavailable model.

@@ -291,12 +291,13 @@ They are sealed with `SECRETS_KEY` in `member_secret`, which only the owner role
 
 ## Amazon Bedrock (optional AI provider)
 
-Bedrock serves the same Claude Haiku 5.5 and Sonnet 5.5 the router uses, billed to an AWS account.
-Each Claude model in `backend/router/models.yaml` has two routes, the Claude API first and Bedrock
-second. Every call takes the first route that is configured, inside its budget and working, so
-either provider alone is enough, and with both, Bedrock takes over when the Claude API errors, is
-rate limited or reaches its cap. To prefer Bedrock, move its route first. The `bedrock` provider's
-cap is `monthly_cap_usd` (USD 5 to start); a route can also have its own cap (see docs/router.md).
+Bedrock serves Claude Haiku 5.5 and Sonnet 5.5, billed to an AWS account. While the `anthropic`
+provider is commented out in `backend/router/models.yaml`, Bedrock is the only route to Claude. It also
+serves GPT-6 Luna and Sol (the GPT alternatives to Haiku and Sonnet, first route, then Vercel), the
+last route of gpt-oss-120b, and two cheap open-weights models for the JSON tasks (Nemotron Nano 3 30B,
+Qwen3 Next 80B A3B, on demand in Mumbai). Every call takes the first route that is configured, inside
+its budget and working. The `bedrock` provider's cap is `monthly_cap_usd` (USD 5 to start); a route
+can also have its own cap (see docs/router.md).
 
 On the AWS side (console, signed in as an admin of the account):
 
@@ -322,7 +323,13 @@ On the AWS side (console, signed in as an admin of the account):
           "Action": ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"],
           "Resource": ["arn:aws:bedrock:*:*:inference-profile/global.anthropic.claude-*",
                        "arn:aws:bedrock:*::foundation-model/anthropic.claude-*",
-                       "arn:aws:bedrock:::foundation-model/anthropic.claude-*"]},
+                       "arn:aws:bedrock:::foundation-model/anthropic.claude-*",
+                       "arn:aws:bedrock:*:*:inference-profile/global.openai.gpt-6-*",
+                       "arn:aws:bedrock:*::foundation-model/openai.gpt-6-*",
+                       "arn:aws:bedrock:::foundation-model/openai.gpt-6-*",
+                       "arn:aws:bedrock:ap-south-1::foundation-model/openai.gpt-oss-120b-1:0",
+                       "arn:aws:bedrock:ap-south-1::foundation-model/nvidia.nemotron-nano-3-30b",
+                       "arn:aws:bedrock:ap-south-1::foundation-model/qwen.qwen3-next-80b-a3b"]},
          {"Effect": "Allow",
           "Action": ["aws-marketplace:ViewSubscriptions", "aws-marketplace:Subscribe"],
           "Resource": "*"}

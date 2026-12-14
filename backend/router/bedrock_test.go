@@ -31,6 +31,8 @@ func TestBedrockCall(t *testing.T) {
 			wantStatus: 200, wantMsg: "output truncated"},
 		{name: "filtered", status: 200, resp: `{"output":{"message":{"content":[]}},"stopReason":"content_filtered","usage":{}}`,
 			wantStatus: 200, wantMsg: "did not answer"},
+		{name: "object wrapped in words", status: 200, resp: `{"output":{"message":{"content":[{"reasoningContent":{"reasoningText":{"text":"hm"}}},{"text":"**Parsed** {\"a\": \"x\"} done"}]}},"stopReason":"end_turn","usage":{}}`,
+			wantOut: `{"a":"x"}`},
 		{name: "not json", status: 200, resp: `{"output":{"message":{"content":[{"text":"sure!"}]}},"stopReason":"end_turn","usage":{}}`,
 			wantStatus: 200, wantMsg: "not a valid JSON object"},
 	}
@@ -72,6 +74,12 @@ func TestBedrockCall(t *testing.T) {
 				}
 				if gotBody["system"].([]any)[0].(map[string]any)["text"] != "sys" {
 					t.Errorf("system %v", gotBody["system"])
+				}
+				return
+			}
+			if tc.wantOut != "" {
+				if err != nil || string(out.Output) != tc.wantOut {
+					t.Errorf("got %s, %v; want %s", out.Output, err, tc.wantOut)
 				}
 				return
 			}
@@ -141,15 +149,46 @@ func TestDefaultConfigClaudeRoutes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The anthropic provider is off (no key planned), so Claude goes through Bedrock alone.
+	if _, ok := cfg.Providers["anthropic"]; ok {
+		t.Error("anthropic provider should be commented out")
+	}
 	for _, id := range []string{"claude-haiku-5-5", "claude-sonnet-5-5"} {
 		m := cfg.Models[id]
-		if len(m.Routes) != 3 || m.Routes[0].Provider != "anthropic" || m.Routes[1].Provider != "bedrock" ||
-			m.Routes[1].Endpoint != "global.anthropic."+id || m.Routes[2].Provider != "vercel" ||
-			m.Routes[2].Endpoint != "anthropic/"+strings.TrimSuffix(id, "-5-5")+"-5.5" {
+		if len(m.Routes) != 1 || m.Routes[0].Provider != "bedrock" || m.Routes[0].Endpoint != "global.anthropic."+id {
 			t.Errorf("%s routes %+v", id, m.Routes)
 		}
-		if m.Provider != "anthropic" || m.Endpoint != id {
+		if m.Provider != "bedrock" || m.Endpoint != "global.anthropic."+id {
 			t.Errorf("%s first route not mirrored: %s %s", id, m.Provider, m.Endpoint)
+		}
+	}
+	for id, want := range map[string][]string{
+		"gpt-oss-120b": {"workers_ai", "vercel", "bedrock"},
+		"gpt-6-luna":   {"bedrock", "vercel"},
+		"gpt-6-sol":    {"bedrock", "vercel"},
+	} {
+		var got []string
+		for _, rt := range cfg.Models[id].Routes {
+			got = append(got, rt.Provider)
+		}
+		if strings.Join(got, ",") != strings.Join(want, ",") {
+			t.Errorf("%s routes %v, want %v", id, got, want)
+		}
+	}
+}
+
+func TestJSONObject(t *testing.T) {
+	for in, want := range map[string]string{
+		` {"a": 1} `:                 `{"a":1}`,
+		"```json\n{\"a\": [1]}\n```": `{"a":[1]}`,
+		`Parsed: {"a":{"b":2}}.`:     `{"a":{"b":2}}`,
+		`no object`:                  ``,
+		`} backwards {`:              ``,
+		`{"a": 1`:                    ``,
+	} {
+		got, ok := jsonObject(in)
+		if string(got) != want || ok != (want != "") {
+			t.Errorf("jsonObject(%q) = %s, %v; want %s", in, got, ok, want)
 		}
 	}
 }

@@ -124,12 +124,31 @@ func (b *Bedrock) Call(ctx context.Context, req Request) (Response, error) {
 			text.WriteString(*c.Text)
 		}
 	}
-	var compact bytes.Buffer
-	t := strings.TrimSpace(text.String())
-	if err := json.Compact(&compact, []byte(t)); err != nil || !strings.HasPrefix(t, "{") {
+	obj, ok := jsonObject(text.String())
+	if !ok {
 		return usage, &ProviderError{Provider: "bedrock", Status: status, Msg: "model output is not a valid JSON object"}
 	}
-	return Response{Output: json.RawMessage(compact.Bytes()), TokensIn: out.Usage.InputTokens, TokensOut: out.Usage.OutputTokens}, nil
+	return Response{Output: obj, TokensIn: out.Usage.InputTokens, TokensOut: out.Usage.OutputTokens}, nil
+}
+
+// jsonObject returns the model's answer as one compact JSON object. Claude and the GPT models keep
+// to outputConfig.textFormat, but some open-weights models on Bedrock (gpt-oss) ignore it and wrap
+// the object in a few words or a code fence, so the text from the first "{" to the last "}" is used
+// when the whole answer is not an object. The router still validates it against the full schema.
+func jsonObject(s string) (json.RawMessage, bool) {
+	t := strings.TrimSpace(s)
+	if !strings.HasPrefix(t, "{") {
+		i, j := strings.Index(t, "{"), strings.LastIndex(t, "}")
+		if i < 0 || j < i {
+			return nil, false
+		}
+		t = t[i : j+1]
+	}
+	var compact bytes.Buffer
+	if err := json.Compact(&compact, []byte(t)); err != nil {
+		return nil, false
+	}
+	return json.RawMessage(compact.Bytes()), true
 }
 
 // authorize adds the bearer API key, or else a SigV4 signature for service "bedrock".
@@ -312,11 +331,10 @@ func (b *Bedrock) Step(ctx context.Context, req StepRequest) (StepResponse, erro
 	if len(res.Calls) > 0 {
 		return res, nil
 	}
-	t := strings.TrimSpace(text.String())
-	var compact bytes.Buffer
-	if err := json.Compact(&compact, []byte(t)); err != nil || !strings.HasPrefix(t, "{") {
+	obj, ok := jsonObject(text.String())
+	if !ok {
 		return res, &ProviderError{Provider: "bedrock", Status: status, Msg: "model output is not a valid JSON object"}
 	}
-	res.Output = json.RawMessage(compact.Bytes())
+	res.Output = obj
 	return res, nil
 }
