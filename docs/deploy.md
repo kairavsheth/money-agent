@@ -293,7 +293,7 @@ They are sealed with `SECRETS_KEY` in `member_secret`, which only the owner role
 
 Bedrock serves Claude Haiku 5.5 and Sonnet 5.5, billed to an AWS account. While the `anthropic`
 provider is commented out in `backend/router/models.yaml`, Bedrock is the only route to Claude. It also
-serves GPT-6 Luna and Sol (the GPT alternatives to Haiku and Sonnet, first route, then Vercel), the
+serves GPT-6 Luna and Sol (the GPT alternatives to Haiku and Sonnet), the
 last route of gpt-oss-120b, and two cheap open-weights models for the JSON tasks (Nemotron Nano 3 30B,
 Qwen3 Next 80B A3B, on demand in Mumbai). Every call takes the first route that is configured, inside
 its budget and working. The `bedrock` provider's cap is `monthly_cap_usd` (USD 5 to start); a route
@@ -376,19 +376,20 @@ times out meanwhile falls through to the next route or model as usual.
 
 ## Vercel AI Gateway (optional AI provider)
 
-One key reaches many vendors; every Vercel team gets USD 5 of free gateway credit a month. In
-`backend/router/models.yaml` the gateway is the backup route of Gemma 4 26B, gpt-oss-120b and the
-Qwen3 0.6B embeddings (Workers AI first, so the gateway takes over when Workers AI is out of its
-daily neurons, errors or rate limits), and the third route of Claude Haiku and Sonnet (through the
-gateway's Anthropic Messages API, so tool loops work). The `vercel` provider cap is USD 5, the free
-credit, so it never bills on its own.
+One key reaches many vendors; every Vercel team gets USD 5 of free gateway credit a month, for the
+models marked Free Credit on vercel.com/ai-gateway/models. Only those go in
+`backend/router/models.yaml`: the gateway is the backup route of Gemma 4 26B and gpt-oss-120b (Workers
+AI first, so it takes over when Workers AI is out of its daily neurons, errors or rate limits), and
+the only route of GPT-5 nano, a cheap JSON backup. GPT-6 and the Qwen3 embeddings are not on the free
+list and have no gateway route. The `vercel` provider cap is USD 5, the free credit, so it never
+bills on its own.
 
 Every call sets `providerOptions.gateway.disallowPromptTraining`, so the gateway only routes to
 vendors that don't train on prompts (for Gemma it skips Novita, for example); a model with no such
 vendor fails and the router moves on. `AI_GATEWAY_ZDR=1` also asks for zero data retention, which
 Vercel offers to Pro teams or teams that bought credits: leave it off on a free Hobby team, where
 calls asking for it may be refused. The "-free" promotional models (for example `nvidia/nemotron-3.5-lightning-free`)
-may keep prompts for training and are deliberately not listed. System One models (Clef, Jev) and
+may keep prompts for training and are deliberately not listed. System One models (Clef 2, Clef) and
 Whisper stay Workers AI only.
 
 1. vercel.com, signed in, **AI Gateway**, **API Keys**, **Create key**. Copy it once.

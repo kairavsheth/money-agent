@@ -125,7 +125,7 @@ func TestDecisionTaskConfigured(t *testing.T) {
 		t.Fatal(err)
 	}
 	task := cfg.Tasks["s1_decide"]
-	if task.kind() != KindDecide || len(task.Candidates) != 3 || task.Candidates[0] != "clef2" || task.Candidates[1] != "clef" || !task.Fixed {
+	if task.kind() != KindDecide || len(task.Candidates) != 2 || task.Candidates[0] != "clef2" || task.Candidates[1] != "clef" || !task.Fixed {
 		t.Fatalf("%+v", task)
 	}
 }

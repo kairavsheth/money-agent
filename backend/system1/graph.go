@@ -6,7 +6,7 @@
 //     a trigger in the same transaction as each filing. Edges are decayed counts with the chips'
 //     60-day half-life. Embeddings are used only to find similar payees for a payee never filed.
 //   - For each new payment, a state is built from the graph and System One questions are asked
-//     (router task s1_decide: Clef, then Jev): which whole answer, which category, and whether it is
+//     (router task s1_decide: Clef 2, then Clef): which whole answer, which category, and whether it is
 //     like the member's other open payments at the same payee. The result is logged in s1_decision.
 //   - For each member, Home's cards below the pinned safety band are scored and the scores stored
 //     in s1_order.
