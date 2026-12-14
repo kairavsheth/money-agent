@@ -227,9 +227,10 @@ models:
     status: active
     latency_ms: 210
 
-  # Jev on Workers AI. It is a partner model, so its id has no @cf/ prefix: "typesafe/jev" (the old
-  # "@cf/typesafe/jev" answered 400 No route). On (Kairav, 2026-12-14) before a live check: a wrong id
-  # only costs an error, after which the rules decide. Check model_call for jev rows after deploy.
+  # Jev. Not served on this account's Workers AI: "typesafe/jev" and "@cf/typesafe/jev" both answer
+  # 400 "No route for that URI" and the account's model search finds no Jev (live check from prod
+  # credentials, 2026-12-14). Vercel's gateway lists it as typesafe-ai/jev, but the gateway client has
+  # no decisions call yet. Off until it has a working route.
   - id: jev
     provider: workers_ai
     endpoint: "typesafe/jev"
@@ -239,5 +240,5 @@ models:
     capabilities: [decisions]
     privacy: {region: cloudflare-global, retention: none}
     quota: {free_daily: "10000 neurons", requests_per_minute: 300}
-    status: active
+    status: disabled
     latency_ms: 520
