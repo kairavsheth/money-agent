@@ -183,5 +183,5 @@ tasks:
     timeout_ms: 8000
     quality_floor: 0.90
     shadow_rate: 0
-    fixed: true                   # Clef, then Jev (Kairav chose the order)
-    candidates: [clef2, clef, jev]
+    fixed: true                   # Clef 2, then Clef; Jev removed (not on Workers AI)
+    candidates: [clef2, clef]

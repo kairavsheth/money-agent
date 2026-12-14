@@ -389,7 +389,7 @@ vendors that don't train on prompts (for Gemma it skips Novita, for example); a 
 vendor fails and the router moves on. `AI_GATEWAY_ZDR=1` also asks for zero data retention, which
 Vercel offers to Pro teams or teams that bought credits: leave it off on a free Hobby team, where
 calls asking for it may be refused. The "-free" promotional models (for example `nvidia/nemotron-3.5-lightning-free`)
-may keep prompts for training and are deliberately not listed. System One models (Clef, Jev) and
+may keep prompts for training and are deliberately not listed. System One models (Clef 2, Clef) and
 Whisper stay Workers AI only.
 
 1. vercel.com, signed in, **AI Gateway**, **API Keys**, **Create key**. Copy it once.
