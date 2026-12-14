@@ -148,7 +148,7 @@ private val Page.note: String
         Page.PEOPLE -> "Who owes whom, loans, staff, pocket money"
         Page.ACCOUNTS -> "Banks, cards and wallets"
         Page.INVEST -> "Holdings, SIPs, dividends, AIS"
-        Page.FAMILY -> "Claims, policies, nominees, papers"
+        Page.FAMILY -> "Who is who, claims, policies, nominees, papers"
         else -> ""
     }
 
@@ -236,6 +236,7 @@ fun HomeScreen(vm: MainViewModel, openPage: (Page, Int?) -> Unit, openTxn: (entr
                 "ahead" -> openPage(Page.COMING_UP, 0)
                 "goals" -> openPage(Page.BUDGETS, 1)
                 "details" -> openPage(Page.DETAILS, null)
+                "family" -> openPage(Page.FAMILY, null)
                 "sources" -> openPage(Page.SOURCES, null)
                 "spending" -> overlay = Overlay.REVIEW
             }

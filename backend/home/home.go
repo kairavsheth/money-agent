@@ -122,6 +122,16 @@ type Home struct {
 type Member struct {
 	ID   int64
 	Name string
+	// Label is what the viewer calls them ("Dad", from member_relation); "" uses Name.
+	Label string
+}
+
+// Call is how a chip or button names the member for the viewer: "Dad", else "Nitin".
+func (m Member) Call() string {
+	if m.Label != "" {
+		return m.Label
+	}
+	return m.Name
 }
 
 // Env is what the cards are built against: the household's members (the caller first), the
@@ -299,7 +309,7 @@ func askActions(pid int64, members []Member, me int64) []Action {
 		if m.ID == me || len(out) == MaxAsk {
 			continue
 		}
-		out = append(out, Action{Label: "Ask " + m.Name, Type: Call, Method: "POST", Path: fmt.Sprintf("/proposals/%d/ask", pid),
+		out = append(out, Action{Label: "Ask " + m.Call(), Type: Call, Method: "POST", Path: fmt.Sprintf("/proposals/%d/ask", pid),
 			Body: map[string]any{"member_id": m.ID}, Done: "Asked " + m.Name + ". It shows on their phone"})
 	}
 	return out
@@ -524,7 +534,7 @@ func inboxCards(it InboxItem, env Env) []Card {
 func foundCard(c Card, id int64, env Env) Card {
 	path := fmt.Sprintf("/found/%d", id)
 	for _, m := range env.Members {
-		label := m.Name
+		label := m.Call()
 		if m.ID == env.Me {
 			label = "Me"
 		}

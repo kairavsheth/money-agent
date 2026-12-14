@@ -41,7 +41,7 @@ const usage = `moneyctl <command> [flags]
 
   migrate                                    apply schema.sql and migrations/
   bootstrap -household NAME -admin NAME      create the household; prints the admin's phone code
-  invite -household ID (-name NAME [-role member|admin] | -member ID)
+  invite -household ID (-name NAME [-role member|admin] [-relation dad -of MEMBER] | -member ID)
                                              one-time code for a new member or another phone
   revoke-device -device ID                   end a device's access (a lost phone, the backfill processor)
   link-splitwise -member ID -composio [-timeout 10m]
@@ -200,13 +200,19 @@ func run(ctx context.Context, cmd string, fs *flag.FlagSet, args []string) error
 		name := fs.String("name", "", "")
 		role := fs.String("role", "member", "")
 		member := fs.Int64("member", 0, "")
+		relation := fs.String("relation", "", "who the new member is to -of (dad, mom, wife, ...)")
+		of := fs.Int64("of", 0, "member id the relation is relative to")
 		fs.Parse(args)
-		req := household.InviteRequest{DisplayName: *name, Role: *role}
+		req := household.InviteRequest{DisplayName: *name, Role: *role, Relation: *relation}
 		if *member != 0 {
 			req = household.InviteRequest{MemberID: member}
 		}
+		var by *int64
+		if *of != 0 {
+			by = of
+		}
 		return db.InTx(ctx, sys, func(tx pgx.Tx) error {
-			code, err := household.CreateInvite(ctx, tx, *hh, nil, req)
+			code, err := household.CreateInvite(ctx, tx, *hh, by, req)
 			out(map[string]any{"code": code, "expires_in_hours": household.InviteTTL.Hours()})
 			return err
 		})

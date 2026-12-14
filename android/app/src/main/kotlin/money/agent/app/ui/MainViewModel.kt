@@ -376,8 +376,12 @@ class MainViewModel @Inject constructor(
     private val _emergency = MutableStateFlow<money.agent.core.api.EmergencyList?>(null)
     val emergency: StateFlow<money.agent.core.api.EmergencyList?> = _emergency
 
+    private val _family = MutableStateFlow<money.agent.core.api.FamilyView?>(null)
+    val family: StateFlow<money.agent.core.api.FamilyView?> = _family
+
     fun refreshFamilyInfo() = work {
         val api = engine.api() ?: return@work "Register this phone first"
+        _family.value = api.family()
         _claims.value = api.claims()
         _emergency.value = api.emergency()
         null
@@ -403,6 +407,14 @@ class MainViewModel @Inject constructor(
         api.answerClaim(id, answer)
         _claims.value = api.claims()
         null
+    }
+
+    /** Who [id] is to this member, what they call them, and the family's nicknames for them. */
+    fun saveRelation(id: Long, relation: String, called: String, nicknames: List<String>?) = work {
+        val api = engine.api() ?: return@work "Register this phone first"
+        _family.value = api.setRelation(id, money.agent.core.api.RelationInput(relation = relation, called = called.trim().ifBlank { null }))
+        if (nicknames != null) _family.value = api.setNicknames(id, nicknames)
+        "Saved"
     }
 
     fun saveEmergency(id: Long?, i: money.agent.core.api.EmergencyInput) = work {

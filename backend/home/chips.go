@@ -424,7 +424,7 @@ func forLabel(key string, env Env) string {
 	if id, err := strconv.ParseInt(strings.TrimPrefix(key, "member:"), 10, 64); err == nil {
 		for _, m := range env.Members {
 			if m.ID == id {
-				return "For " + m.Name
+				return "For " + m.Call()
 			}
 		}
 	}
@@ -443,7 +443,7 @@ func forSteps(p capture.Proposal, hist []Past, list []cand, cat Step, env Env) [
 	for _, m := range env.Members {
 		if m.ID != env.Me {
 			k := fmt.Sprintf("member:%d", m.ID)
-			all = append(all, Chip{Label: "For " + m.Name, Fills: Fills{SlotFor: k}})
+			all = append(all, Chip{Label: "For " + m.Call(), Fills: Fills{SlotFor: k}})
 			known[k] = true
 		}
 	}

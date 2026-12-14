@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/kairavsheth/money-agent/backend/kin"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -123,16 +124,22 @@ func (s *session) requestMoney(ctx context.Context, raw json.RawMessage) (any, e
 		}
 		ri := allow.RequestInput{AmountPaise: in.AmountRupees * 100, Purpose: in.Purpose}
 		if f := strings.TrimSpace(in.From); f != "" {
-			var id int64
-			err := tx.QueryRow(ctx, `SELECT id FROM member WHERE household_id = $1 AND id <> $2
-				AND (lower(display_name) = lower($3) OR lower(split_part(display_name, ' ', 1)) = lower($3))
-				ORDER BY id LIMIT 1`, s.hh, s.member, f).Scan(&id)
-			if err == pgx.ErrNoRows {
-				return fmt.Errorf("%w: no other member called %q; household_overview lists them", ErrInvalid, f)
-			}
+			fam, err := kin.Load(ctx, tx, s.hh, s.member)
 			if err != nil {
 				return err
 			}
+			hits := fam.Resolve(f)
+			if len(hits) > 1 {
+				var names []string
+				for _, h := range hits {
+					names = append(names, h.Name)
+				}
+				return fmt.Errorf("%w: %q could mean %s; ask the member which one", ErrInvalid, f, strings.Join(names, " or "))
+			}
+			if len(hits) == 0 || hits[0].ID == s.member {
+				return fmt.Errorf("%w: no other member called %q; household_overview lists them", ErrInvalid, f)
+			}
+			id := hits[0].ID
 			ri.ApproverMemberID = &id
 		}
 		r, err := allow.CreateRequest(ctx, tx, by, ri, s.now)

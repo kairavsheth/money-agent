@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"github.com/kairavsheth/money-agent/backend/kin"
 	"strings"
 	"time"
 
@@ -62,6 +63,8 @@ type InviteRequest struct {
 	DisplayName string `json:"display_name,omitempty"`
 	Role        string `json:"role,omitempty"`
 	MemberID    *int64 `json:"member_id,omitempty"`
+	// Relation: who the new member is to the inviter ("dad"), set on both sides when they join.
+	Relation string `json:"relation,omitempty"`
 }
 
 // CreateInvite returns a one-time code. Under RLS only the admin may invite new members; any
@@ -78,15 +81,26 @@ func CreateInvite(ctx context.Context, q db.Q, householdID int64, createdBy *int
 			return "", fmt.Errorf("%w: role must be member or admin", ErrInvalid)
 		}
 	}
+	var rel *string
+	if r := strings.TrimSpace(req.Relation); r != "" && req.MemberID == nil {
+		k := kin.RelationOf(r)
+		if k == "" {
+			return "", fmt.Errorf("%w: unknown relation %q", ErrInvalid, r)
+		}
+		if createdBy == nil {
+			return "", fmt.Errorf("%w: a relation needs the member it is relative to", ErrInvalid)
+		}
+		rel = &k
+	}
 	code := newCode()
 	var name, role *string
 	if req.MemberID == nil {
 		n := strings.TrimSpace(req.DisplayName)
 		name, role = &n, &req.Role
 	}
-	tag, err := q.Exec(ctx, `INSERT INTO invite (household_id, code_sha256, member_id, display_name, role, created_by_member_id, expires_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-		householdID, hashCode(code), req.MemberID, name, role, createdBy, time.Now().Add(InviteTTL))
+	tag, err := q.Exec(ctx, `INSERT INTO invite (household_id, code_sha256, member_id, display_name, role, created_by_member_id, expires_at, relation)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+		householdID, hashCode(code), req.MemberID, name, role, createdBy, time.Now().Add(InviteTTL), rel)
 	if err != nil {
 		return "", rlsErr(err)
 	}
@@ -118,10 +132,12 @@ func RegisterDeviceKey(ctx context.Context, tx pgx.Tx, code, alg string, publicK
 		inviteID, hh int64
 		memberID     *int64
 		name, role   *string
+		relation     *string
+		inviter      *int64
 	)
-	err := tx.QueryRow(ctx, `SELECT id, household_id, member_id, display_name, role FROM invite
+	err := tx.QueryRow(ctx, `SELECT id, household_id, member_id, display_name, role, relation, created_by_member_id FROM invite
 		WHERE code_sha256 = $1 AND used_at IS NULL AND expires_at > now() FOR UPDATE`, hashCode(code)).
-		Scan(&inviteID, &hh, &memberID, &name, &role)
+		Scan(&inviteID, &hh, &memberID, &name, &role, &relation, &inviter)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Device{}, ErrInvalidInvite
 	}
@@ -134,6 +150,12 @@ func RegisterDeviceKey(ctx context.Context, tx pgx.Tx, code, alg string, publicK
 	} else if err := tx.QueryRow(ctx, `INSERT INTO member (household_id, display_name, role) VALUES ($1, $2, $3) RETURNING id`,
 		hh, *name, *role).Scan(&d.MemberID); err != nil {
 		return Device{}, err
+	} else if relation != nil && inviter != nil {
+		// "Inviting my dad": the inviter's side is said, the new member's side is worked out (and
+		// asked on their first home screen to confirm).
+		if err := kin.Set(ctx, tx, hh, *inviter, d.MemberID, *relation, "", "member"); err != nil {
+			return Device{}, err
+		}
 	}
 	if err := tx.QueryRow(ctx, `INSERT INTO member_device (household_id, member_id, label, public_key, fcm_token, key_alg)
 		VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`, hh, d.MemberID, label, publicKey, fcmToken, alg).Scan(&d.DeviceID); err != nil {

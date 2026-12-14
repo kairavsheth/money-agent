@@ -251,6 +251,16 @@ class ApiClient(
     fun answerClaim(id: Long, answer: String): MedicalClaim =
         call("POST", "/medical/claims/$id/answer", ClaimAnswer(answer), ClaimAnswer.serializer(), MedicalClaim.serializer())
 
+    /** Who household members are to this member, with nicknames. */
+    fun family(): FamilyView = call("GET", "/family", null, null, FamilyView.serializer())
+
+    /** Member id is this member's <relation> ("" removes it); forMemberId (admin) sets someone else's side. */
+    fun setRelation(id: Long, r: RelationInput): FamilyView =
+        call("PUT", "/family/members/$id/relation", r, RelationInput.serializer(), FamilyView.serializer())
+
+    fun setNicknames(id: Long, names: List<String>): FamilyView =
+        call("PUT", "/family/members/$id/nicknames", NicknamesInput(names), NicknamesInput.serializer(), FamilyView.serializer())
+
     /** The household's emergency list. */
     fun emergency(): EmergencyList = call("GET", "/emergency", null, null, EmergencyList.serializer())
 

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/kairavsheth/money-agent/backend/kin"
 	"strings"
 	"time"
 
@@ -355,27 +356,17 @@ func (s *session) overview(ctx context.Context) (Overview, error) {
 	o := Overview{Today: s.today().Format("Mon 2 Jan 2006"), Members: []string{}, Accounts: []string{}, Budgets: []any{},
 		Obligations: []any{}, Cards: []string{}, Recent: []string{}, Notes: []string{}, Spent: map[string]string{}}
 	err := db.AsMember(ctx, s.app, s.hh, s.member, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `SELECT id, display_name, role FROM member WHERE household_id = $1 ORDER BY id`, s.hh)
+		// Each member with who they are to the caller ("Nitin (your dad; admin)"), so "dad" in a
+		// question means the right person.
+		fam, err := kin.Load(ctx, tx, s.hh, s.member)
 		if err != nil {
 			return err
 		}
-		for rows.Next() {
-			var id int64
-			var name, role string
-			if err := rows.Scan(&id, &name, &role); err != nil {
-				rows.Close()
-				return err
-			}
-			if id == s.member {
-				o.You = name
-			}
-			if role == "admin" {
-				name += " (admin)"
-			}
-			o.Members = append(o.Members, name)
+		if me, ok := fam.Get(s.member); ok {
+			o.You = me.Name
 		}
-		rows.Close()
-		rows, err = tx.Query(ctx, `SELECT a.name, r.kind, r.institution, COALESCE(r.last4, ''),
+		o.Members = append(o.Members, fam.Describe()...)
+		rows, err := tx.Query(ctx, `SELECT a.name, r.kind, r.institution, COALESCE(r.last4, ''),
 			(SELECT m.display_name FROM member m WHERE m.id = r.legal_owner_member_id)
 			FROM account_registry r JOIN account a ON a.id = r.account_id WHERE r.household_id = $1 AND a.closed_on IS NULL
 			ORDER BY r.id LIMIT 60`, s.hh)
