@@ -12,12 +12,12 @@ import (
 // when its credentials are set; without any, every call fails over to the owner (money tasks) or
 // returns ErrNoAnswer.
 //
-//	ANTHROPIC_API_KEY                         Claude (Haiku, Sonnet)
-//	WORKERS_AI_ACCOUNT_ID, WORKERS_AI_TOKEN   Cloudflare Workers AI (Qwen3, embeddings, Whisper, gpt-oss)
-//	BEDROCK_API_KEY, or                       Amazon Bedrock (Claude Haiku, Sonnet); BEDROCK_REGION
+//	ANTHROPIC_API_KEY                         Claude API (its provider is commented out in models.yaml)
+//	WORKERS_AI_ACCOUNT_ID, WORKERS_AI_TOKEN   Cloudflare Workers AI (Gemma 4, embeddings, Whisper, gpt-oss, Clef)
+//	BEDROCK_API_KEY, or                       Amazon Bedrock (Claude, GPT-6, gpt-oss, open weights); BEDROCK_REGION
 //	BEDROCK_ACCESS_KEY_ID + BEDROCK_SECRET_ACCESS_KEY (+ BEDROCK_SESSION_TOKEN)   defaults to ap-south-1
 //	AI_GATEWAY_API_KEY                        Vercel AI Gateway (backup route for Gemma, gpt-oss, Qwen3
-//	                                          embeddings, Claude); AI_GATEWAY_ZDR=1 also demands zero retention
+//	                                          embeddings, GPT models); AI_GATEWAY_ZDR=1 also demands zero retention
 func FromEnv(getenv func(string) string, sys *pgxpool.Pool, log *slog.Logger) (*Router, error) {
 	cfg, err := DefaultConfig()
 	if err != nil {

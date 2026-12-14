@@ -19,7 +19,7 @@ tasks:
     quality_floor: 0.98
     min_confidence: 0.8
     score_fields: [is_transaction, amount, direction, account_last4, reference]
-    candidates: [gemma-4-26b-a4b, gpt-oss-120b, claude-haiku-5-5]
+    candidates: [gemma-4-26b-a4b, gpt-oss-120b, nemotron-nano-3-30b, qwen3-next-80b-a3b, gpt-5-nano, claude-haiku-5-5, gpt-6-luna]
 
   - id: email_triage              # which emails are about money, from sender and subject only
     needs: [json_schema]           # (nothing it says lands in the ledger: kept mail is parsed later)
@@ -28,7 +28,7 @@ tasks:
     max_tokens: 1500
     quality_floor: 0.90
     shadow_rate: 0
-    candidates: [gemma-4-26b-a4b, gpt-oss-120b, claude-haiku-5-5]
+    candidates: [gemma-4-26b-a4b, gpt-oss-120b, nemotron-nano-3-30b, qwen3-next-80b-a3b, gpt-5-nano, claude-haiku-5-5, gpt-6-luna]
 
   - id: category                  # after merchant memory and the nearest confirmed example
     needs: [json_schema]
@@ -38,7 +38,7 @@ tasks:
     quality_floor: 0.90
     min_confidence: 0.6
     score_fields: [category]
-    candidates: [gemma-4-26b-a4b, gpt-oss-120b, claude-haiku-5-5]
+    candidates: [gemma-4-26b-a4b, gpt-oss-120b, nemotron-nano-3-30b, qwen3-next-80b-a3b, gpt-5-nano, claude-haiku-5-5, gpt-6-luna]
 
   - id: embed_text                # similar-merchant lookup and semantic search
     needs: [embeddings]
@@ -65,7 +65,7 @@ tasks:
     quality_floor: 0.95
     min_confidence: 0.75
     score_fields: [intent, amount, counterparty, date]
-    candidates: [gemma-4-26b-a4b, gpt-oss-120b, claude-haiku-5-5]
+    candidates: [gemma-4-26b-a4b, gpt-oss-120b, nemotron-nano-3-30b, qwen3-next-80b-a3b, gpt-5-nano, claude-haiku-5-5, gpt-6-luna]
 
   - id: match_borderline          # Splitwise / refund / settlement pairs between thresholds
     needs: [json_schema]
@@ -75,7 +75,7 @@ tasks:
     quality_floor: 0.95
     min_confidence: 0.8
     score_fields: [match]
-    candidates: [claude-haiku-5-5]
+    candidates: [claude-haiku-5-5, gpt-6-luna]
 
   - id: email_extract             # booking and bill emails the templates don't recognise
     needs: [json_schema, long_context]
@@ -84,7 +84,7 @@ tasks:
     max_tokens: 1200
     quality_floor: 0.95
     min_confidence: 0.75
-    candidates: [claude-haiku-5-5, claude-sonnet-5-5]
+    candidates: [claude-haiku-5-5, gpt-6-luna, claude-sonnet-5-5, gpt-6-sol]
 
   - id: agent_daily               # daily agent pass and evening digest
     needs: [json_schema, tools]
@@ -94,7 +94,7 @@ tasks:
     max_tokens: 6000
     quality_floor: 0.80
     shadow_rate: 0
-    candidates: [claude-haiku-5-5, claude-sonnet-5-5]
+    candidates: [claude-haiku-5-5, gpt-6-luna, claude-sonnet-5-5, gpt-6-sol]
 
   - id: chat
     needs: [json_schema, tools]
@@ -104,7 +104,7 @@ tasks:
     max_tokens: 4000
     quality_floor: 0.80
     shadow_rate: 0
-    candidates: [claude-haiku-5-5, claude-sonnet-5-5]
+    candidates: [claude-haiku-5-5, gpt-6-luna, claude-sonnet-5-5, gpt-6-sol]
 
   - id: chat_deep                 # "think harder" or multi-step questions
     needs: [json_schema, tools, reasoning]
@@ -114,7 +114,7 @@ tasks:
     max_tokens: 8000
     quality_floor: 0.80
     shadow_rate: 0
-    candidates: [claude-sonnet-5-5]
+    candidates: [claude-sonnet-5-5, gpt-6-sol]
 
   - id: weekly_review
     needs: [json_schema, tools, long_context]
@@ -124,7 +124,7 @@ tasks:
     max_tokens: 8000
     quality_floor: 0.80
     shadow_rate: 0
-    candidates: [claude-sonnet-5-5]
+    candidates: [claude-sonnet-5-5, gpt-6-sol]
 
   # Fixed assignments (AGENTS.md): tax-rule extraction is Sonnet; the independent check is a model
   # from a different family. Neither steps up to another model nor is re-ranked. A model's
