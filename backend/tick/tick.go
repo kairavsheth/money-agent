@@ -26,6 +26,7 @@ import (
 	"github.com/kairavsheth/money-agent/backend/contexts"
 	"github.com/kairavsheth/money-agent/backend/db"
 	"github.com/kairavsheth/money-agent/backend/deadlines"
+	"github.com/kairavsheth/money-agent/backend/features"
 	"github.com/kairavsheth/money-agent/backend/floats"
 	"github.com/kairavsheth/money-agent/backend/found"
 	"github.com/kairavsheth/money-agent/backend/gate"
@@ -631,6 +632,9 @@ func (r *Runner) runOne(ctx context.Context, c *claimed) (any, error) {
 		return map[string]any{"ladder": did}, err
 
 	case KindTax:
+		if !features.Tax() {
+			return map[string]any{"skipped": "tax features are off"}, nil
+		}
 		var res *taxplan.RemindResult
 		err := db.InTx(ctx, r.Sys, func(tx pgx.Tx) (err error) {
 			res, err = taxplan.Remind(ctx, tx, *c.hh, r.now())

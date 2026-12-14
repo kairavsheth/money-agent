@@ -3,7 +3,9 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"github.com/kairavsheth/money-agent/backend/features"
 	"math/big"
 	"sort"
 	"strings"
@@ -130,6 +132,9 @@ func (s *session) runRecord(ctx context.Context, c router.ToolCall) (out any, ok
 	case "holdings":
 		out, err = s.holdings(ctx)
 	case "tax_status":
+		if !features.Tax() {
+			return nil, true, errors.New("tax calculations are turned off in this household")
+		}
 		var in struct {
 			FY string `json:"fy"`
 		}

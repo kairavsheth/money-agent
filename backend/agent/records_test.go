@@ -17,6 +17,7 @@ import (
 // The record tools answer dues, bills, deadlines, balances, budgets, investments, tax and sources,
 // each as the member: what another member keeps private never shows.
 func TestIntegrationRecordTools(t *testing.T) {
+	t.Setenv("TAX_FEATURES", "on")
 	e := setup(t)
 	sw := e.spend(e.kAcc, e.dining, 650_00, "2026-12-05", "UPI/SWIGGY/2222")
 	priv := e.spend(e.pAcc, e.dining, 9999_00, "2026-12-03", "Priya's private dinner")

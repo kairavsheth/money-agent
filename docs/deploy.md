@@ -215,6 +215,7 @@ Plain environment variables of the backend:
 | `PUBLIC_URL` | the backend URL; Composio returns members to `PUBLIC_URL/splitwise/linked` |
 | `GOOGLE_OAUTH_REDIRECT_URL` | `<url>/gmail/callback`, exactly as registered on the OAuth client |
 | `GMAIL_BACKFILL_DAYS` | optional; how far back a newly linked mailbox is read (default 45) |
+| `TAX_FEATURES` | optional; `on` turns tax calculations back on (tax rules, advance tax, harvest cards, the agent's tax tool). Off by default: holdings, sales, dividends, AIS and the CA data pack still work |
 | `WORKERS_AI_ACCOUNT_ID` | Cloudflare account id, with the `WORKERS_AI_TOKEN` secret |
 | `BEDROCK_REGION` | default `ap-south-1` |
 | `MIGRATE_ON_START` | `1`: apply pending migrations at boot |

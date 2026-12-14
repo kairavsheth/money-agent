@@ -1562,8 +1562,6 @@ class MainViewModel @Inject constructor(
     }
 
     /** Money still open with someone or something: what the Pending button lists. */
-    val pendingCount: Int
-        get() = _plans.value.let { p -> p.obligations.count { it.status in OPEN_OBLIGATION } + p.deadlines.size + p.floats.size }
 
     fun saveQuietHours(q: QuietHours) = settings.saveQuietHours(q)
 

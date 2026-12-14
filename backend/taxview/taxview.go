@@ -76,20 +76,23 @@ type RuleState struct {
 }
 
 type Overview struct {
-	FY          string       `json:"fy"`
-	CurrentFY   string       `json:"current_fy"` // the year running today
-	Holdings    []Holding    `json:"holdings"`
-	CostPaise   int64        `json:"cost_paise"`
-	ValuePaise  int64        `json:"value_paise"` // of the priced holdings
-	GainPaise   int64        `json:"gain_paise"`  // of the priced holdings
-	Unpriced    int          `json:"unpriced"`
-	BrokerCash  []BrokerCash `json:"broker_cash"`
-	Guessed     []Guessed    `json:"guessed"`
-	Gains       Gains        `json:"capital_gains"`
-	AdvanceTax  Advance      `json:"advance_tax"`
-	Rules       RuleState    `json:"rules"`
-	PrevFY      string       `json:"previous_fy"`
-	PrevFYSales int          `json:"previous_fy_sales"`
+	FY         string       `json:"fy"`
+	CurrentFY  string       `json:"current_fy"` // the year running today
+	Holdings   []Holding    `json:"holdings"`
+	CostPaise  int64        `json:"cost_paise"`
+	ValuePaise int64        `json:"value_paise"` // of the priced holdings
+	GainPaise  int64        `json:"gain_paise"`  // of the priced holdings
+	Unpriced   int          `json:"unpriced"`
+	BrokerCash []BrokerCash `json:"broker_cash"`
+	Guessed    []Guessed    `json:"guessed"`
+	Gains      Gains        `json:"capital_gains"`
+	AdvanceTax Advance      `json:"advance_tax"`
+	Rules      RuleState    `json:"rules"`
+	PrevFY     string       `json:"previous_fy"`
+	// TaxEnabled: tax calculations are on (features.Tax). Off, the tax figures are left out and only
+	// the inputs a CA needs (holdings, sales with gains, AIS) are shown.
+	TaxEnabled  bool `json:"tax_enabled"`
+	PrevFYSales int  `json:"previous_fy_sales"`
 }
 
 // Load builds the caller's overview on a day, for a financial year (empty: the day's). Nothing is
@@ -270,4 +273,16 @@ func ConfirmFacts(ctx context.Context, q db.Q, hh, member int64, admin bool, isi
 		return fmt.Errorf("%w: no holding of %s", invest.ErrNotVisible, isin)
 	}
 	return invest.ConfirmFacts(ctx, q, isin, invest.FactsUpdate{})
+}
+
+// HideTax drops the tax figures (rates, tax per bucket, advance tax, rule approvals) and keeps the
+// sales and their gains, which a CA still needs.
+func (o *Overview) HideTax() {
+	o.Gains.TotalTaxPaise = nil
+	for i := range o.Gains.Buckets {
+		o.Gains.Buckets[i].TaxPaise = nil
+		o.Gains.Buckets[i].Rate = ""
+	}
+	o.AdvanceTax = Advance{}
+	o.Rules = RuleState{}
 }

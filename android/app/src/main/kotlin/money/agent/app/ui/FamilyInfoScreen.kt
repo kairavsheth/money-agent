@@ -68,7 +68,7 @@ fun FamilyInfoScreen(vm: MainViewModel) {
     LazyColumn(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item { Text("Medical claims", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold) }
         val cs = claims?.claims.orEmpty()
-        if (claims == null) item { Text(if (busy) "Loading…" else "Nothing yet.", color = HomeColors.Muted) }
+        if (claims == null) item { if (busy) LoadingLine() else EmptyState("Couldn't load this", "Check the connection and try again.", "Try again") { vm.refreshFamilyInfo() } }
         else if (cs.isEmpty()) item {
             Text("No claims yet. Claim messages from your insurer or TPA show up here, and larger hospital payments are asked about.", color = HomeColors.Muted)
         }

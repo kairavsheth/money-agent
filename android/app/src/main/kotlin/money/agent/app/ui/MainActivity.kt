@@ -114,6 +114,7 @@ private fun App(vm: MainViewModel) {
             RegisterScreen(vm, reg?.serverUrl)
         } else {
             var page by rememberSaveable { mutableStateOf<Page?>(null) }
+            var tabs by rememberSaveable { mutableStateOf(mapOf<String, Int>()) }
             val lifecycle = LocalLifecycleOwner.current.lifecycle
             LaunchedEffect(reg?.serverUrl) {
                 lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { vm.checkForUpdate() }
@@ -122,27 +123,39 @@ private fun App(vm: MainViewModel) {
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 val p = page
                 var sourcesOf by remember { mutableStateOf<Pair<Long?, Long?>?>(null) }
+                val open: (Page, Int?) -> Unit = { to, tab ->
+                    if (tab != null) tabs = tabs + (to.name to tab)
+                    page = to
+                }
                 if (p == null) {
-                    HomeScreen(vm, openPage = { page = it }, openTxn = { entry, proposal -> sourcesOf = entry to proposal })
+                    HomeScreen(vm, openPage = open, openTxn = { entry, proposal -> sourcesOf = entry to proposal })
                     sourcesOf?.let { (entry, proposal) -> TxnPageScreen(entry, proposal, vm, onClose = { sourcesOf = null }) }
                 } else {
-                    BackHandler { page = null }
-                    PageFrame(p.title, onBack = { page = null }) {
+                    BackHandler { page = p.parent }
+                    val tab = (tabs[p.name] ?: 0).coerceIn(0, maxOf(0, p.tabs.size - 1))
+                    PageFrame(p.title, onBack = { page = p.parent }, tabs = p.tabs, tab = tab, onTab = { tabs = tabs + (p.name to it) }) {
                         when (p) {
+                            Page.COMING_UP -> when (tab) {
+                                0 -> AheadScreen(vm, AheadPart.FORECAST)
+                                1 -> PlansScreen(vm, PlanPart.DUES)
+                                else -> SubscriptionsScreen(vm)
+                            }
+                            Page.BUDGETS -> if (tab == 0) PlansScreen(vm, PlanPart.BUDGETS) else AheadScreen(vm, AheadPart.GOALS)
+                            Page.PEOPLE -> when (tab) {
+                                0 -> PeopleScreen(vm)
+                                1 -> StaffScreen(vm)
+                                else -> PlansScreen(vm, PlanPart.HOUSEHOLD)
+                            }
                             Page.ACCOUNTS -> AccountsScreen(vm)
-                            Page.PLANS -> PlansScreen(vm)
-                            Page.AHEAD -> AheadScreen(vm)
-                            Page.SUBSCRIPTIONS -> SubscriptionsScreen(vm)
                             Page.INVEST -> InvestScreen(vm)
-                            Page.STAFF -> StaffScreen(vm)
                             Page.FAMILY -> FamilyInfoScreen(vm)
-                            Page.PEOPLE -> PeopleScreen(vm)
-                            Page.EMAIL -> EmailScreen(vm)
-                            Page.CAPTURED -> CapturedScreen(vm) { page = Page.PLANS }
+                            Page.SETTINGS -> SettingsScreen(vm) { page = it }
+                            Page.PHONE -> SetupScreen(vm)
                             Page.SOURCES -> SourcesScreen(vm, openPage = { page = it })
+                            Page.EMAIL -> EmailScreen(vm)
                             Page.BACKFILL -> BackfillScreen(vm)
                             Page.DETAILS -> DetailsScreen(vm)
-                            Page.SETUP -> SetupScreen(vm)
+                            Page.CAPTURED -> CapturedScreen(vm)
                         }
                     }
                 }
@@ -188,18 +201,6 @@ private fun UpdateBar(vm: MainViewModel) {
     }
 }
 
-/** A page opened from the menu: a back arrow, its title, and the page under it. */
-@Composable
-private fun PageFrame(title: String, onBack: () -> Unit, content: @Composable () -> Unit) {
-    Column(Modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
-            Text(title, style = MaterialTheme.typography.titleLarge)
-        }
-        Box(Modifier.weight(1f).fillMaxWidth()) { content() }
-    }
-}
-
 @Composable
 private fun RegisterScreen(vm: MainViewModel, previousUrl: String?) {
     val busy by vm.busy.collectAsStateWithLifecycle()
@@ -220,7 +221,7 @@ private fun RegisterScreen(vm: MainViewModel, previousUrl: String?) {
 }
 
 @Composable
-private fun CapturedScreen(vm: MainViewModel, openPlans: () -> Unit) {
+private fun CapturedScreen(vm: MainViewModel) {
     val rows by vm.recent.collectAsStateWithLifecycle()
     val pendingEvents by vm.pendingEvents.collectAsStateWithLifecycle()
     val pendingAnswers by vm.pendingAnswers.collectAsStateWithLifecycle()
@@ -240,8 +241,9 @@ private fun CapturedScreen(vm: MainViewModel, openPlans: () -> Unit) {
             OutlinedButton(onClick = { vm.syncNow() }, enabled = !busy) { Text("Sync now") }
         }
         answerError?.let { Text("An answer is waiting: $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
-        TripPicker(vm, openPlans)
-        HorizontalDivider()
+        Text("Every bank SMS and payment-app alert this phone has read, before it reaches your cards. Tap one that's still open to answer it.",
+            style = MaterialTheme.typography.bodySmall, color = HomeColors.Muted)
+        HorizontalDivider(Modifier.padding(top = 8.dp))
         if (rows.isEmpty()) Text("Nothing captured yet. Bank SMS and UPI app alerts show up here.", Modifier.padding(vertical = 16.dp))
         LazyColumn(contentPadding = PaddingValues(bottom = 88.dp)) {
             items(rows, key = { it.id }) { r ->
@@ -249,43 +251,6 @@ private fun CapturedScreen(vm: MainViewModel, openPlans: () -> Unit) {
                 HorizontalDivider()
             }
         }
-    }
-}
-
-/** Which budget (a trip, an event, a project) new payments are tagged to; the server tags each capture's entry to it. */
-@Composable
-private fun TripPicker(vm: MainViewModel, openPlans: () -> Unit) {
-    val active by vm.settings.activeContext.collectAsStateWithLifecycle()
-    val plans by vm.plans.collectAsStateWithLifecycle()
-    var open by remember { mutableStateOf(false) }
-    Row(Modifier.fillMaxWidth().padding(bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-        FilterChip(
-            selected = active != null,
-            onClick = { open = true; vm.refreshPlans() },
-            label = { Text(active?.let { "Budget: ${it.name}" } ?: "Tag to a budget?") },
-        )
-        if (active != null) TextButton(onClick = { vm.useForCaptures(null) }) { Text("Stop tagging") }
-    }
-    if (open) {
-        val trips = plans.contexts.filter { it.status == MoneyContext.ACTIVE }
-        AlertDialog(
-            onDismissRequest = { open = false },
-            title = { Text("Tag new payments to") },
-            text = {
-                Column {
-                    if (plans.loaded && trips.isEmpty()) Text("No budget is running. Add a trip, event, wedding or project on the Plans tab, or confirm one suggested there.")
-                    trips.forEach { c ->
-                        Text(
-                            c.name + (c.endsOn?.let { " (until $it)" } ?: ""),
-                            Modifier.fillMaxWidth().clickable { vm.useForCaptures(c); open = false }.padding(vertical = 10.dp),
-                        )
-                    }
-                    Text("None", Modifier.fillMaxWidth().clickable { vm.useForCaptures(null); open = false }.padding(vertical = 10.dp))
-                }
-            },
-            confirmButton = { TextButton(onClick = { open = false; openPlans() }) { Text("Plans") } },
-            dismissButton = { TextButton(onClick = { open = false }) { Text("Close") } },
-        )
     }
 }
 
@@ -325,11 +290,14 @@ private fun SetupScreen(vm: MainViewModel) {
     LaunchedEffect(Unit) { lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { tick++ } }
     val perms = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { tick++ }
     val quiet by vm.settings.quietHours.collectAsStateWithLifecycle()
-    val reg by vm.settings.registration.collectAsStateWithLifecycle()
     val locations = remember { (context.applicationContext as money.agent.app.MoneyApp).locations }
 
     LazyColumn(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        item { Text("Capture needs all of these", style = MaterialTheme.typography.titleMedium) }
+        item {
+            Text("So payments are caught on their own", style = MaterialTheme.typography.titleMedium)
+            Text("Turn on each of these once. Then bank SMS and payment alerts reach your cards without you doing anything.",
+                style = MaterialTheme.typography.bodySmall, color = HomeColors.Muted)
+        }
         item {
             Check("Read incoming bank SMS", tick.let { Health.smsPermission(context) }) {
                 perms.launch(arrayOf(Manifest.permission.RECEIVE_SMS))
@@ -395,12 +363,6 @@ private fun SetupScreen(vm: MainViewModel) {
                 Spacer(Modifier.padding(8.dp))
                 TimeButton("Until", quiet.end) { vm.saveQuietHours(quiet.copy(end = it)) }
             }
-        }
-        item {
-            Text(
-                "Device ${reg?.deviceId} · member ${reg?.memberId} · ${reg?.serverUrl}",
-                style = MaterialTheme.typography.bodySmall,
-            )
         }
     }
 }
