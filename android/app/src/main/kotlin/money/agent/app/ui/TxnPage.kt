@@ -395,6 +395,7 @@ private fun FactsPart(t: TxnSources) {
 @Composable
 private fun SourcesPart(t: TxnSources, onOpenEntry: (Long) -> Unit) {
     var ledger by rememberSaveable { mutableStateOf(false) }
+    var trail by rememberSaveable { mutableStateOf(false) }
     Column {
         HorizontalDivider(Modifier.padding(bottom = 10.dp), color = HomeColors.Line)
         Text("Where this came from", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(bottom = 4.dp))
@@ -424,17 +425,31 @@ private fun SourcesPart(t: TxnSources, onOpenEntry: (Long) -> Unit) {
                 Text(if (ledger) "Hide ledger lines" else "Ledger lines (${t.entries.sumOf { it.postings.size }})", style = MaterialTheme.typography.labelMedium)
             }
             if (ledger) {
-                t.entries.forEach { e ->
-                    Column(Modifier.padding(bottom = 6.dp)) {
-                        Text("${e.date} · ${e.narration}", style = MaterialTheme.typography.labelSmall, color = HomeColors.Muted)
-                        for (p in e.postings) Row(Modifier.fillMaxWidth()) {
-                            Text(p.account, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(Money.display(p.amountPaise), style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
+                t.entries.forEach { e -> for (p in e.postings) LedgerLine(p) }
+                // Every edit is kept (the books are append-only); the lines above are where it all nets to.
+                if (t.changes.size > 1) {
+                    TextButton(onClick = { trail = !trail }, contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)) {
+                        Text(if (trail) "Hide changes" else "Show all changes (${t.changes.size})", style = MaterialTheme.typography.labelMedium)
+                    }
+                    if (trail) t.changes.forEach { c ->
+                        Column(Modifier.padding(bottom = 6.dp)) {
+                            val who = when (c.createdBy) { "user" -> "you"; "agent" -> "the agent"; else -> "" }
+                            Text(listOfNotNull(c.date, c.label.ifBlank { c.narration }, who.ifBlank { null }).joinToString(" · "),
+                                style = MaterialTheme.typography.labelSmall, color = HomeColors.Muted)
+                            for (p in c.postings) LedgerLine(p)
                         }
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun LedgerLine(p: money.agent.core.api.TxnPosting) {
+    Row(Modifier.fillMaxWidth()) {
+        Text(p.account, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(Money.display(p.amountPaise), style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
     }
 }
 

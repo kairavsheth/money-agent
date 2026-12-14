@@ -137,8 +137,15 @@ func Post(ctx context.Context, q db.Q, e Entry) (int64, error) {
 	return id, nil
 }
 
-// Reverse posts the mirror image of an entry. History is never edited.
-func Reverse(ctx context.Context, q db.Q, householdID, entryID int64, date time.Time, narration, createdBy string) (int64, error) {
+// Reverse posts the mirror image of an entry. History is never edited. The reversal takes the
+// original's date and raw event, so it lands in the same month and the same transaction: month
+// totals change where the money was, and the pair nets to nothing in History and on the payment page.
+func Reverse(ctx context.Context, q db.Q, householdID, entryID int64, narration, createdBy string) (int64, error) {
+	var date time.Time
+	var raw *int64
+	if err := q.QueryRow(ctx, `SELECT entry_date, raw_event_id FROM journal_entry WHERE id = $1`, entryID).Scan(&date, &raw); err != nil {
+		return 0, fmt.Errorf("entry %d: %w", entryID, err)
+	}
 	rows, err := q.Query(ctx, `SELECT account_id, amount_paise FROM posting WHERE entry_id = $1 ORDER BY id`, entryID)
 	if err != nil {
 		return 0, err
@@ -155,7 +162,7 @@ func Reverse(ctx context.Context, q db.Q, householdID, entryID int64, date time.
 	if len(ps) == 0 {
 		return 0, fmt.Errorf("entry %d not found or has no postings", entryID)
 	}
-	return Post(ctx, q, Entry{HouseholdID: householdID, Date: date, Narration: narration,
+	return Post(ctx, q, Entry{HouseholdID: householdID, Date: date, Narration: narration, RawEventID: raw,
 		CreatedBy: createdBy, ReversesID: &entryID, Postings: ps})
 }
 

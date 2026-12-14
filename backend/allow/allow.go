@@ -379,9 +379,10 @@ func listAllowances(ctx context.Context, q db.Q, by Member, where string, arg an
 // entries they spent, for themselves (or not said), refunds taken off.
 func Spent(ctx context.Context, q db.Q, hh, member int64, from, to time.Time) (int64, error) {
 	var n int64
+	// The payment's lines as they stand now: one re-filed to a loan or a transfer no longer counts.
 	err := q.QueryRow(ctx, `SELECT COALESCE(SUM(p.amount_paise), 0)::bigint
 		FROM txn_attribution t JOIN journal_entry e ON e.id = t.entry_id
-		JOIN posting p ON p.entry_id = e.id JOIN account a ON a.id = p.account_id AND a.kind = 'expense'
+		CROSS JOIN LATERAL entry_lines(e.id) p JOIN account a ON a.id = p.account_id AND a.kind = 'expense'
 		WHERE t.household_id = $1 AND t.spent_by_member_id = $2
 		  AND (t.spent_for IS NULL OR (t.spent_for = 'member' AND t.spent_for_member_id = $2))
 		  AND e.entry_date BETWEEN $3 AND $4`, hh, member, from, to).Scan(&n)

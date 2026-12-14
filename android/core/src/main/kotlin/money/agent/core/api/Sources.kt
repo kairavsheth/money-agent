@@ -22,7 +22,10 @@ data class TxnSources(
     val sources: List<TxnSource> = emptyList(),
     /** What the agent matched it with: the refund or bill it closed, the other side of a transfer. */
     val links: List<TxnLink> = emptyList(),
+    /** Where the money sits now: one entry of net lines (a payment re-filed many times shows two). */
     val entries: List<TxnEntry> = emptyList(),
+    /** The full trail behind it, oldest first: every entry as written, with a plain label. */
+    val changes: List<TxnChange> = emptyList(),
 )
 
 @Serializable
@@ -65,6 +68,17 @@ data class TxnEntry(
     val narration: String,
     @SerialName("created_by") val createdBy: String = "",
     val postings: List<TxnPosting> = emptyList(),
+)
+
+@Serializable
+data class TxnChange(
+    val id: Long,
+    val date: String,
+    val narration: String,
+    @SerialName("created_by") val createdBy: String = "",
+    val postings: List<TxnPosting> = emptyList(),
+    /** Recorded | Undone | "Category Food · Groceries → Food · Dining" | the entry's narration */
+    val label: String = "",
 )
 
 @Serializable

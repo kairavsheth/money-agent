@@ -234,3 +234,41 @@ func TestEmergencyListFoundAndEdited(t *testing.T) {
 		t.Fatalf("after remove %+v", items)
 	}
 }
+
+// A hospital payment first posted as uncategorised and moved to Medical later (the member's
+// answer posts a category move on the same raw event) is asked about like one filed there at once.
+func TestHospitalBillFiledLater(t *testing.T) {
+	e := setup(t)
+	e.post("2026-04-01", -2200000, "Expenses:Health:Insurance", "STAR HEALTH PREMIUM")
+	e.must(db.InTx(e.ctx, e.d.Sys, func(tx pgx.Tx) error {
+		var raw int64
+		if err := tx.QueryRow(e.ctx, `INSERT INTO raw_event (household_id, source, source_ref, received_at, body_redacted, content_sha256)
+			VALUES ($1, 'csv', 'stmt:h1', now(), 'UPI/SUNRISE MULTISPECIALITY HOSPITAL/IPD', 'h1') RETURNING id`, e.hh).Scan(&raw); err != nil {
+			return err
+		}
+		uncat, err := ledger.SystemAccount(e.ctx, tx, e.hh, ledger.KeyUncategorizedExpense)
+		if err != nil {
+			return err
+		}
+		med, err := ledger.EnsureAccount(e.ctx, tx, e.hh, "Expenses:Health:Medical", "expense", nil)
+		if err != nil {
+			return err
+		}
+		d, _ := time.Parse("2006-01-02", "2026-11-10")
+		if _, err := ledger.Post(e.ctx, tx, ledger.Entry{HouseholdID: e.hh, Date: d, Narration: "UPI/SUNRISE MULTISPECIALITY HOSPITAL/IPD",
+			RawEventID: &raw, CreatedBy: "system",
+			Postings: []ledger.Posting{{AccountID: e.bankAcc, Paise: -4850000}, {AccountID: uncat, Paise: 4850000}}}); err != nil {
+			return err
+		}
+		_, err = ledger.Post(e.ctx, tx, ledger.Entry{HouseholdID: e.hh, Date: d, Narration: "Categorised: hospital",
+			RawEventID: &raw, CreatedBy: "user",
+			Postings: []ledger.Posting{{AccountID: uncat, Paise: -4850000}, {AccountID: med, Paise: 4850000}}})
+		return err
+	}))
+	if r := e.run("2026-11-12"); r.Bills != 1 {
+		t.Fatalf("re-filed hospital payment not asked: %+v", r)
+	}
+	if cs := e.claims(); len(cs) != 1 || *cs[0].BillPaise != 4850000 {
+		t.Fatalf("claims %+v", cs)
+	}
+}

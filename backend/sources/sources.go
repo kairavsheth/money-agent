@@ -97,8 +97,19 @@ type Detail struct {
 	Sources     []Source `json:"sources"`
 	// Links: what the agent matched this transaction with (the refund or bill it closed, the other
 	// side of a transfer, the broker or fund settlement), each opening the other entry where there is one.
-	Links   []Link  `json:"links"`
-	Entries []Entry `json:"entries"`
+	Links []Link `json:"links"`
+	// Entries: where the money sits now, as one entry of net lines per account (zero lines left
+	// out): a payment re-filed three times shows the bank and its current category, nothing more.
+	// Changes: the full trail behind it, oldest first, each entry as written (the books are
+	// append-only, so every move and reversal is kept and shown here, not in the lines).
+	Entries []Entry  `json:"entries"`
+	Changes []Change `json:"changes"`
+}
+
+// Change is one entry in a transaction's trail, with a plain label of what it did.
+type Change struct {
+	Entry
+	Label string `json:"label"`
 }
 
 // Link is a match the agent made between this transaction and something else.
@@ -164,11 +175,11 @@ func ForProposal(ctx context.Context, q db.Q, hh, proposalID int64) (*Detail, er
 }
 
 // entryGroup: the entry and every other entry made from the same raw event (a category move, a
-// Splitwise reclass), as History folds them into one row.
+// Splitwise reclass), and any entry reversing one of them, as History folds them into one row.
 func entryGroup(ctx context.Context, q db.Q, hh, entryID int64) ([]int64, error) {
-	rows, err := q.Query(ctx, `SELECT e.id FROM journal_entry e
-		WHERE e.household_id = $1 AND (e.id = $2 OR e.raw_event_id = (SELECT raw_event_id FROM journal_entry WHERE id = $2 AND household_id = $1))
-		ORDER BY e.id`, hh, entryID)
+	rows, err := q.Query(ctx, `WITH g AS (SELECT e.id FROM journal_entry e
+		WHERE e.household_id = $1 AND (e.id = $2 OR e.raw_event_id = (SELECT raw_event_id FROM journal_entry WHERE id = $2 AND household_id = $1)))
+		SELECT id FROM g UNION SELECT r.id FROM journal_entry r WHERE r.reverses_id IN (SELECT id FROM g) ORDER BY 1`, hh, entryID)
 	if err != nil {
 		return nil, err
 	}
@@ -317,7 +328,7 @@ func clip(s string) string {
 }
 
 func build(ctx context.Context, q db.Q, hh int64, group []int64, props []proposal) (*Detail, error) {
-	d := &Detail{Facts: []Fact{}, Sources: []Source{}, Links: []Link{}, Entries: []Entry{}}
+	d := &Detail{Facts: []Fact{}, Sources: []Source{}, Links: []Link{}, Entries: []Entry{}, Changes: []Change{}}
 	roles := map[int64]string{}
 	gave := map[int64][]string{}
 	order := []int64{}
@@ -525,39 +536,75 @@ func contains(xs []string, x string) bool {
 	return false
 }
 
+// loadEntries fills the current lines and the trail. Lines also take in a Splitwise item matched
+// to the payment (others' shares moved to the people), as History does; the amount and kind are
+// worked out on the payment's own entries.
 func loadEntries(ctx context.Context, q db.Q, hh int64, group []int64, d *Detail) error {
-	rows, err := q.Query(ctx, `SELECT e.id, e.entry_date::text, e.narration, e.created_by, a.name, a.kind, p.amount_paise
-		FROM journal_entry e JOIN posting p ON p.entry_id = e.id JOIN account a ON a.id = p.account_id
-		WHERE e.household_id = $1 AND e.id = ANY($2) ORDER BY e.id, p.id`, hh, group)
+	rows, err := q.Query(ctx, `WITH sw AS (SELECT e.id FROM splitwise_match sm JOIN splitwise_link sl ON sl.id = sm.link_id
+			JOIN journal_entry e ON e.raw_event_id = sl.raw_event_id AND e.household_id = $1
+			WHERE sm.household_id = $1 AND sm.bank_entry_id = ANY($2)),
+		g AS (SELECT unnest($2::bigint[]) AS id UNION SELECT id FROM sw
+			UNION SELECT r.id FROM journal_entry r WHERE r.reverses_id IN (SELECT id FROM sw))
+		SELECT e.id, e.entry_date::text, e.narration, e.created_by, e.reverses_id, a.name, a.kind, p.amount_paise, e.id = ANY($2)
+		FROM g JOIN journal_entry e ON e.id = g.id JOIN posting p ON p.entry_id = e.id JOIN account a ON a.id = p.account_id
+		WHERE e.household_id = $1 ORDER BY e.id, p.id`, hh, group)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
 	byID := map[int64]int{}
-	net := map[string]int64{}
+	net := map[string]int64{}   // the payment's own entries: amount and kind
+	lines := map[string]int64{} // everything: where the money sits now
+	var order []string
 	kinds := map[string]string{}
+	var reverses = map[int64]*int64{}
 	for rows.Next() {
 		var id, amt int64
+		var rev *int64
+		var own bool
 		var date, narr, by, acct, kind string
-		if err := rows.Scan(&id, &date, &narr, &by, &acct, &kind, &amt); err != nil {
+		if err := rows.Scan(&id, &date, &narr, &by, &rev, &acct, &kind, &amt, &own); err != nil {
 			return err
 		}
 		i, ok := byID[id]
 		if !ok {
-			d.Entries = append(d.Entries, Entry{ID: id, Date: date, Narration: narr, CreatedBy: by, Postings: []Posting{}})
-			i = len(d.Entries) - 1
+			d.Changes = append(d.Changes, Change{Entry: Entry{ID: id, Date: date, Narration: narr, CreatedBy: by, Postings: []Posting{}}})
+			i = len(d.Changes) - 1
 			byID[id] = i
+			reverses[id] = rev
 		}
-		d.Entries[i].Postings = append(d.Entries[i].Postings, Posting{Account: acct, AmountPaise: amt})
-		net[acct] += amt
+		d.Changes[i].Postings = append(d.Changes[i].Postings, Posting{Account: acct, AmountPaise: amt})
+		if own {
+			net[acct] += amt
+		}
+		if _, seen := lines[acct]; !seen {
+			order = append(order, acct)
+		}
+		lines[acct] += amt
 		kinds[acct] = kind
 	}
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	if len(d.Entries) == 0 {
+	if len(d.Changes) == 0 {
 		return nil
 	}
+	for i := range d.Changes {
+		d.Changes[i].Label = changeLabel(i, d.Changes[i].Entry, reverses[d.Changes[i].ID] != nil, kinds)
+	}
+	head := d.Changes[0].Entry
+	now := Entry{ID: head.ID, Date: head.Date, Narration: head.Narration, CreatedBy: head.CreatedBy, Postings: []Posting{}}
+	for _, a := range order {
+		if lines[a] != 0 {
+			now.Postings = append(now.Postings, Posting{Account: a, AmountPaise: lines[a]})
+		}
+	}
+	// Money's source first (asset and liability accounts), then where it went.
+	rank := map[string]int{"asset": 0, "liability": 0, "equity": 1, "income": 2, "expense": 2}
+	sort.SliceStable(now.Postings, func(i, j int) bool {
+		return rank[kinds[now.Postings[i].Account]] < rank[kinds[now.Postings[j].Account]]
+	})
+	d.Entries = []Entry{now}
 	if d.Date == "" {
 		d.Date = d.Entries[0].Date
 	}
@@ -1044,4 +1091,23 @@ func registryLabel(inst string, last4 *string, kind string) string {
 		v = kind
 	}
 	return v
+}
+
+// changeLabel says in plain words what one entry of the trail did.
+func changeLabel(i int, e Entry, reversal bool, kinds map[string]string) string {
+	switch {
+	case reversal:
+		return "Undone"
+	case i == 0:
+		return "Recorded"
+	}
+	// A category move is written from the old category to the new one, in that order.
+	if len(e.Postings) == 2 {
+		from, to := e.Postings[0].Account, e.Postings[1].Account
+		cat := func(a string) bool { return kinds[a] == "expense" || kinds[a] == "income" }
+		if cat(from) && cat(to) {
+			return "Category " + short(from) + " → " + short(to)
+		}
+	}
+	return e.Narration
 }

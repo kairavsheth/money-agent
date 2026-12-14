@@ -223,8 +223,9 @@ func (s *Server) txnView(ctx context.Context, tx pgx.Tx, c auth.Caller, r *http.
 		}
 		// Most likely first: what the same Splitwise expense name was filed as before, then the
 		// household's usual categories. The phone shows the first few and searches the rest.
-		rows, err := s.Sys.Query(ctx, `SELECT a.name FROM journal_entry e JOIN posting p ON p.entry_id = e.id JOIN account a ON a.id = p.account_id
-			WHERE e.household_id = $1 AND e.narration = $2 AND e.id <> $3 AND a.kind = 'expense'
+		// Where each earlier one sits now (its category moves included), not where it was first posted.
+		rows, err := s.Sys.Query(ctx, `SELECT a.name FROM journal_entry e CROSS JOIN LATERAL entry_lines(e.id) p JOIN account a ON a.id = p.account_id
+			WHERE e.household_id = $1 AND e.narration = $2 AND e.id <> $3 AND a.kind = 'expense' AND p.amount_paise > 0
 			GROUP BY a.name ORDER BY count(*) DESC, max(e.entry_date) DESC LIMIT 5`, c.HouseholdID, v.Narration, id)
 		if err != nil {
 			return 0, nil, err
