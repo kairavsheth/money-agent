@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/kairavsheth/money-agent/backend/attrib"
+	"github.com/kairavsheth/money-agent/backend/categorize"
 	"github.com/kairavsheth/money-agent/backend/contacts"
 	"github.com/kairavsheth/money-agent/backend/contexts"
 	"github.com/kairavsheth/money-agent/backend/db"
@@ -231,7 +232,8 @@ func Apply(ctx context.Context, q db.Q, c Caller, a Answer, now time.Time) (Answ
 	} else {
 		cat := strings.TrimSpace(a.Category)
 		loan := people.IsLoan(cat)
-		if !categoryName.MatchString(cat) && !loan {
+		invest := categorize.IsInvesting(cat) && categoryName.MatchString("Expenses"+strings.TrimPrefix(cat, "Assets:Investing"))
+		if !categoryName.MatchString(cat) && !loan && !invest {
 			return res, fmt.Errorf("%w: category must look like Expenses:Food:Dining or Income:Salary", ErrInvalid)
 		}
 		// A refund (credit) may go back to an expense account; a debit is never income.
@@ -239,8 +241,13 @@ func Apply(ctx context.Context, q db.Q, c Caller, a Answer, now time.Time) (Answ
 			return res, fmt.Errorf("%w: a debit can't be income", ErrInvalid)
 		}
 		kind := "expense"
-		if strings.HasPrefix(cat, "Income:") {
+		switch {
+		case strings.HasPrefix(cat, "Income:"):
 			kind = "income"
+		case invest:
+			// Money put into (or taken out of) an investment: still the family's, so an asset, not
+			// spending. The broker and fund-house matchers move it on to the holding later.
+			kind = "asset"
 		}
 		if loan {
 			// Money lent to or borrowed from a person: the payer's own loan account for them.

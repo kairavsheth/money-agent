@@ -89,6 +89,8 @@ fun SettingsScreen(vm: MainViewModel, open: (Page) -> Unit) {
         }
         item {
             Group {
+                SettingRow(Page.CATEGORIES.title, "The family's categories: add, rename, hide or merge them for everyone") { open(Page.CATEGORIES) }
+                Divider()
                 SettingRow(Page.DETAILS.title, "Name, date of birth, PAN and mobile, for opening locked statements") { open(Page.DETAILS) }
                 Divider()
                 SettingRow(Page.BACKFILL.title, "Read older messages, mail and Splitwise back to a date") { open(Page.BACKFILL) }

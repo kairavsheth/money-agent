@@ -6,6 +6,7 @@ package home
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/kairavsheth/money-agent/backend/categorize"
 	"sort"
 	"strings"
 	"time"
@@ -650,14 +651,19 @@ func tagFor(kind string) (string, int) {
 // "Assets:Bank:HDFC 4417" → "HDFC 4417".
 func Short(name string) string {
 	parts := strings.Split(name, ":")
-	switch parts[0] {
-	case "Expenses", "Income":
+	switch {
+	case categorize.IsInvesting(name):
+		parts = append([]string{"Investments"}, parts[2:]...)
+	case parts[0] == "Expenses" || parts[0] == "Income":
 		parts = parts[1:]
-	case "Assets", "Liabilities", "Equity":
+	case parts[0] == "Assets" || parts[0] == "Liabilities" || parts[0] == "Equity":
 		return parts[len(parts)-1]
 	}
 	if len(parts) > 2 {
 		parts = parts[len(parts)-2:]
+	}
+	for i, p := range parts {
+		parts[i] = splitCaps(p) // "PocketMoney" → "Pocket Money" (a name typed as words)
 	}
 	return strings.Join(parts, " · ")
 }
@@ -909,4 +915,9 @@ func incomeCard(c Card, it InboxItem, p map[string]any) (Card, bool) {
 		return c, false
 	}
 	return c, true
+}
+
+// splitCaps puts a space where a lower-case letter meets a capital: "PocketMoney" → "Pocket Money".
+func splitCaps(c string) string {
+	return strings.ReplaceAll(categorize.Words(strings.ReplaceAll(c, "-", "\x00")), "\x00", "-")
 }

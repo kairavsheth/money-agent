@@ -279,14 +279,14 @@ private fun CategorySearch(all: List<String>, spend: Boolean, onPick: (String) -
     )
     if (q.isNotBlank()) {
         val root = if (spend) "Expenses:" else "Income:"
-        val hits = all.filter { it.contains(q.trim(), ignoreCase = true) }.take(6)
+        val hits = all.filter { it.contains(q.trim(), ignoreCase = true) || shortCategory(it).contains(q.trim(), ignoreCase = true) }.take(6)
         Column(Modifier.heightIn(max = 240.dp)) {
             hits.forEach { c ->
                 Text(shortCategory(c), Modifier.fillMaxWidth().clickable { onPick(c) }.padding(vertical = 10.dp), style = MaterialTheme.typography.bodyLarge)
             }
             val typed = money.agent.app.nudge.ChangeActivity.normalise(q, if (spend) money.agent.core.Direction.DEBIT else money.agent.core.Direction.CREDIT)
             if (typed != null && typed.startsWith(root) && typed !in all) {
-                Text("New: ${shortCategory(typed)}", Modifier.fillMaxWidth().clickable { onPick(typed) }.padding(vertical = 10.dp), color = HomeColors.Accent)
+                Text("New for the family: ${shortCategory(typed)}", Modifier.fillMaxWidth().clickable { onPick(typed) }.padding(vertical = 10.dp), color = HomeColors.Accent)
             }
         }
     }
@@ -355,7 +355,17 @@ fun ReplyBox(hint: String, enabled: Boolean, onSend: (String) -> Unit) {
 
 /** "Expenses:Food:Dining" → "Food · Dining". */
 fun shortCategory(name: String): String {
-    val parts = name.split(':').let { if (it.size > 1 && (it[0] == "Expenses" || it[0] == "Income")) it.drop(1) else it }
-    return parts.takeLast(2).joinToString(" · ") { it.replace("-", " / ") }
+    val parts = name.split(':').let {
+        when {
+            name.startsWith("Assets:Investing:") -> listOf("Investments") + it.drop(2)
+            it.size > 1 && (it[0] == "Expenses" || it[0] == "Income") -> it.drop(1)
+            else -> it
+        }
+    }
+    return parts.takeLast(2).joinToString(" · ") { categoryWords(it) }
 }
+
+/** One part of a category for people: "PocketMoney" → "Pocket Money", "Mobile-Internet" → "Mobile / Internet". */
+fun categoryWords(part: String): String =
+    part.replace(Regex("(?<=[a-z])(?=[A-Z])"), " ").replace("-", " / ")
 

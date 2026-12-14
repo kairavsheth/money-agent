@@ -34,7 +34,7 @@ func historyPerPayee(ctx context.Context, q db.Q, hh, me int64, ids []int64, now
 			WHERE h.household_id = t.household_id AND h.merchant_key = t.merchant_key AND h.direction = t.direction AND h.id <> t.id
 			  AND h.status IN ('confirmed','edited') AND h.category_account_id IS NOT NULL
 			ORDER BY COALESCE(h.decided_at, h.created_at) DESC LIMIT 20) h ON true
-		JOIN account cat ON cat.id = h.category_account_id
+		JOIN account cat ON cat.id = h.category_account_id AND cat.closed_on IS NULL -- a hidden category is never offered
 		WHERE t.household_id = $1 AND t.id = ANY($2) AND t.merchant_key IS NOT NULL AND t.merchant_key <> ''
 		ORDER BY t.id, COALESCE(h.decided_at, h.created_at) DESC`, hh, ids, now)
 	if err != nil {
@@ -69,7 +69,7 @@ func historyPerPayee(ctx context.Context, q db.Q, hh, me int64, ids []int64, now
 // forPrior: how the household answered "who was it for?" for each category over the last 180 days.
 func forPrior(ctx context.Context, q db.Q, hh, me int64, now time.Time) (map[string][]home.ForCount, error) {
 	rows, err := q.Query(ctx, `SELECT cat.name, h.spent_for, h.spent_for_member_id, COALESCE(h.spent_by_member_id, h.member_id), count(*)::int
-		FROM txn_proposal h JOIN account cat ON cat.id = h.category_account_id
+		FROM txn_proposal h JOIN account cat ON cat.id = h.category_account_id AND cat.closed_on IS NULL -- a hidden category is never offered
 		WHERE h.household_id = $1 AND h.status IN ('confirmed','edited') AND h.direction = 'debit' AND h.spent_for IS NOT NULL
 		  AND COALESCE(h.decided_at, h.created_at) > $2::timestamptz - interval '180 days'
 		GROUP BY 1, 2, 3, 4`, hh, now)
@@ -111,7 +111,7 @@ func forPrior(ctx context.Context, q db.Q, hh, me int64, now time.Time) (map[str
 func splitPrior(ctx context.Context, q db.Q, hh, me int64, now time.Time) (map[string][]home.Past, error) {
 	rows, err := q.Query(ctx, `SELECT cat.name, h.split_group_id, h.split_group_name, COALESCE(h.split_with, '{}'),
 			EXTRACT(EPOCH FROM ($3::timestamptz - COALESCE(h.decided_at, h.created_at))) / 86400
-		FROM txn_proposal h JOIN account cat ON cat.id = h.category_account_id
+		FROM txn_proposal h JOIN account cat ON cat.id = h.category_account_id AND cat.closed_on IS NULL -- a hidden category is never offered
 		WHERE h.household_id = $1 AND h.member_id = $2 AND h.status IN ('confirmed','edited') AND h.spent_for = 'shared'
 		  AND (h.split_group_id IS NOT NULL OR cardinality(h.split_with) > 0)
 		  AND COALESCE(h.decided_at, h.created_at) > $3::timestamptz - interval '180 days'

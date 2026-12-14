@@ -136,6 +136,7 @@ enum class Page(val title: String, val parent: Page? = null, val tabs: List<Stri
     EMAIL("Mailboxes", SETTINGS),
     BACKFILL("Read past history", SETTINGS),
     DETAILS("My details", SETTINGS),
+    CATEGORIES("Categories", SETTINGS),
     CAPTURED("Captured messages", SETTINGS),
 }
 

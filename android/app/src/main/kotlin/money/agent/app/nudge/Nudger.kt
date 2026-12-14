@@ -210,7 +210,6 @@ class Nudger @Inject constructor(
         fun proposalNotificationId(proposalId: Long): Int = 2_000_000 + (proposalId % 1_000_000).toInt()
 
         /** "Expenses:Food:Groceries" -> "Food: Groceries". */
-        fun shortCategory(c: String): String =
-            c.substringAfter(':', c).replace(":", ": ")
+        fun shortCategory(c: String): String = money.agent.app.ui.shortCategory(c)
     }
 }

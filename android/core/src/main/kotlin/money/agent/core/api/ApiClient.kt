@@ -338,6 +338,24 @@ class ApiClient(
 
     fun categories(): Categories = call("GET", "/categories", null, null, Categories.serializer())
 
+    fun manageCategories(): CategoriesManage = call("GET", "/categories/manage", null, null, CategoriesManage.serializer())
+
+    fun addCategory(c: NewCategory): CategoryAck = call("POST", "/categories", c, NewCategory.serializer(), CategoryAck.serializer())
+
+    fun renameCategory(id: Long, r: CategoryRename): CategoryAck =
+        call("POST", "/categories/$id/rename", r, CategoryRename.serializer(), CategoryAck.serializer())
+
+    fun hideCategory(id: Long, hide: Boolean): CategoryAck =
+        call<Unit, CategoryAck>("POST", "/categories/$id/" + if (hide) "hide" else "show", null, null, CategoryAck.serializer())
+
+    fun mergeCategory(id: Long, into: Long): CategoryAck =
+        call("POST", "/categories/$id/merge", CategoryMerge(into), CategoryMerge.serializer(), CategoryAck.serializer())
+
+    fun renameGroup(g: GroupChange): CategoryAck = call("POST", "/categories/groups/rename", g, GroupChange.serializer(), CategoryAck.serializer())
+
+    fun hideGroup(group: String, hide: Boolean): CategoryAck =
+        call("POST", "/categories/groups/" + if (hide) "hide" else "show", GroupChange(group), GroupChange.serializer(), CategoryAck.serializer())
+
     fun answer(a: Answer): AnswerResponse =
         call("POST", "/answers", a, Answer.serializer(), AnswerResponse.serializer())
 

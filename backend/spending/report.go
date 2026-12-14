@@ -3,6 +3,7 @@ package spending
 import (
 	"context"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -126,7 +127,8 @@ func items(rows []home.Row, cs Classes, links Links) []item {
 				it.budget = r.Contexts[0]
 			}
 			out = append(out, it)
-		case r.Kind == "transfer" && linked && r.AmountPaise != 0:
+		case r.Kind == "transfer" && (linked || strings.HasPrefix(r.CategoryAccount, "Assets:Investing:")) && r.AmountPaise != 0:
+			// Money put into an investment the member filed as such (Assets:Investing:*) counts too.
 			// A SIP instalment (or another known obligation paid as a transfer): an obligation.
 			p := r.AmountPaise
 			if p < 0 {

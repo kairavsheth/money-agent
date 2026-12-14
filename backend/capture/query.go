@@ -133,18 +133,21 @@ func GetProposal(ctx context.Context, q db.Q, c Caller, id int64) (Proposal, err
 	return p, err
 }
 
-// Categories lists the household's expense and income accounts.
+// Categories lists the household's categories for the pickers: expense, income and invest (money
+// put into investments, Assets:Investing:*). Hidden and merged ones are left out. q must be the
+// system role (the standard list is topped up here).
 func Categories(ctx context.Context, q db.Q, hh int64) (map[string][]string, error) {
 	if err := ledger.EnsureStarterCategories(ctx, q, hh); err != nil {
 		return nil, err
 	}
-	rows, err := q.Query(ctx, `SELECT kind, name FROM account WHERE household_id = $1 AND kind IN ('expense','income')
-		AND closed_on IS NULL ORDER BY name`, hh)
+	rows, err := q.Query(ctx, `SELECT CASE WHEN kind = 'asset' THEN 'invest' ELSE kind END, name FROM account
+		WHERE household_id = $1 AND owner_member_id IS NULL AND system_key IS NULL AND closed_on IS NULL
+		  AND (kind IN ('expense','income') OR name LIKE 'Assets:Investing:%') ORDER BY name`, hh)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	out := map[string][]string{"expense": {}, "income": {}}
+	out := map[string][]string{"expense": {}, "income": {}, "invest": {}}
 	for rows.Next() {
 		var k, n string
 		if err := rows.Scan(&k, &n); err != nil {

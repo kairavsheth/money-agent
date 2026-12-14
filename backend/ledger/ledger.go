@@ -50,22 +50,53 @@ func Component(s string) string {
 	return c
 }
 
-// EnsureAccount returns the id of the named account, creating it if needed.
+// EnsureAccount returns the id of the named account, creating it if needed. A name the household
+// renamed or merged away (category_alias, migration 320) lands on the account it became, as does a
+// sub-account of it ("Expenses:Food:Swiggy" after Food became Eating Out), so nothing re-creates a
+// category the family changed.
 func EnsureAccount(ctx context.Context, q db.Q, householdID int64, name, kind string, owner *int64) (int64, error) {
+	name, err := Resolve(ctx, q, householdID, name)
+	if err != nil {
+		return 0, err
+	}
 	if _, err := q.Exec(ctx, `INSERT INTO account (household_id, name, kind, owner_member_id)
 		VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING`, householdID, name, kind, owner); err != nil {
 		return 0, fmt.Errorf("account %s: %w", name, err)
 	}
 	var id int64
 	var gotKind string
-	if err := q.QueryRow(ctx, `SELECT id, kind FROM account WHERE household_id = $1 AND name = $2`,
-		householdID, name).Scan(&id, &gotKind); err != nil {
+	var merged *int64
+	if err := q.QueryRow(ctx, `SELECT id, kind, merged_into_id FROM account WHERE household_id = $1 AND name = $2`,
+		householdID, name).Scan(&id, &gotKind, &merged); err != nil {
 		return 0, fmt.Errorf("account %s: %w", name, err)
 	}
 	if gotKind != kind {
 		return 0, fmt.Errorf("account %s exists with kind %s, not %s", name, gotKind, kind)
 	}
+	for i := 0; merged != nil && i < 8; i++ {
+		id = *merged
+		if err := q.QueryRow(ctx, `SELECT merged_into_id FROM account WHERE id = $1`, id).Scan(&merged); err != nil {
+			return 0, err
+		}
+	}
 	return id, nil
+}
+
+// Resolve is the name an account goes by now: a name the household renamed or merged away (or a
+// sub-account of one) becomes the name of the account it went to; any other name is itself.
+func Resolve(ctx context.Context, q db.Q, householdID int64, name string) (string, error) {
+	var now string
+	err := q.QueryRow(ctx, `SELECT a.name || substr($2::text, length(al.old_name) + 1)
+		FROM category_alias al JOIN account a ON a.id = al.account_id
+		WHERE al.household_id = $1 AND ($2 = al.old_name OR left($2, length(al.old_name) + 1) = al.old_name || ':')
+		ORDER BY length(al.old_name) DESC LIMIT 1`, householdID, name).Scan(&now)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return name, nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("resolve %s: %w", name, err)
+	}
+	return now, nil
 }
 
 // SystemAccount returns one of the household's fixed accounts (see the Key* constants).
@@ -217,17 +248,62 @@ var StarterCategories = []struct{ Name, Kind string }{
 	{"Income:Refunds", "income"}, {"Income:Gifts", "income"}, {"Income:Other", "income"},
 }
 
-// EnsureStarterCategories creates the starter categories when the household has no category yet.
+// StandardAdditions are categories every household should have that the first starter list missed
+// (Kairav, 2026-12-14): investments, pocket money and the other gaps next to features the app has
+// (SIPs, insurance, EMIs, staff, medical claims, loans). A household gets them once
+// (household.categories_version), and never one it renamed, merged away or hid.
+//
+// Investments are Assets:Investing:*: money put into a fund, shares, a deposit or PPF is still the
+// family's money, so it is a transfer to an investment, not spending. The broker and fund-house
+// matchers later move it on to the exact holding (invest.ReconcileFunds), and spending analytics
+// counts what goes in as an obligation.
+var StandardAdditions = []struct{ Name, Kind string }{
+	{"Assets:Investing:MutualFunds", "asset"}, {"Assets:Investing:Stocks", "asset"},
+	{"Assets:Investing:Deposits", "asset"}, {"Assets:Investing:PPF-NPS", "asset"}, {"Assets:Investing:Gold", "asset"},
+	{"Expenses:Family:PocketMoney", "expense"}, {"Expenses:Family:Support", "expense"},
+	{"Expenses:Insurance:Life", "expense"}, {"Expenses:Insurance:Vehicle", "expense"},
+	{"Expenses:Loans:EMI", "expense"}, {"Expenses:Transport:Vehicle", "expense"},
+	{"Expenses:Education:Classes", "expense"}, {"Expenses:Fees:Card", "expense"},
+	{"Income:PocketMoney", "income"}, {"Income:Rent", "income"}, {"Income:Reimbursements", "income"},
+	{"Income:Business", "income"},
+}
+
+// CategoriesVersion: 1 is the starter list, 2 adds StandardAdditions. Bump it with the list.
+const CategoriesVersion = 2
+
+// EnsureStarterCategories gives a new household the starter categories and any household the
+// standard ones it doesn't have yet (once per CategoriesVersion). q must be the system role.
 func EnsureStarterCategories(ctx context.Context, q db.Q, householdID int64) error {
-	var any bool
-	if err := q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM account WHERE household_id = $1 AND kind IN ('expense','income')
-		AND system_key IS NULL)`, householdID).Scan(&any); err != nil || any {
+	var ver int
+	if err := q.QueryRow(ctx, `SELECT categories_version FROM household WHERE id = $1`, householdID).Scan(&ver); err != nil {
 		return err
 	}
-	for _, c := range StarterCategories {
+	if ver >= CategoriesVersion {
+		return nil
+	}
+	var any bool
+	if err := q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM account WHERE household_id = $1 AND kind IN ('expense','income')
+		AND system_key IS NULL)`, householdID).Scan(&any); err != nil {
+		return err
+	}
+	list := StandardAdditions
+	if !any {
+		list = append(append(list[:0:0], StarterCategories...), StandardAdditions...)
+	}
+	for _, c := range list {
+		var gone bool
+		if err := q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM category_alias WHERE household_id = $1 AND old_name = $2)`,
+			householdID, c.Name).Scan(&gone); err != nil {
+			return err
+		}
+		if gone {
+			continue // renamed or merged away: the family decided
+		}
 		if _, err := EnsureAccount(ctx, q, householdID, c.Name, c.Kind, nil); err != nil {
 			return err
 		}
 	}
-	return nil
+	_, err := q.Exec(ctx, `UPDATE household SET categories_version = $2 WHERE id = $1 AND categories_version < $2`,
+		householdID, CategoriesVersion)
+	return err
 }

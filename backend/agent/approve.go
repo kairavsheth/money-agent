@@ -108,7 +108,7 @@ func (s *session) runPropose(ctx context.Context, c router.ToolCall) (any, bool,
 	return nil, false, nil
 }
 
-var categoryRe = regexp.MustCompile(`^(Expenses|Income)(:[A-Z0-9][A-Za-z0-9-]*)+$`)
+var categoryRe = regexp.MustCompile(`^(Expenses|Income|Assets:Investing)(:[A-Z0-9][A-Za-z0-9-]*)+$`)
 
 // filedPayment is a posted entry's payment card, as the member may answer it.
 type filedPayment struct {
@@ -180,7 +180,7 @@ func (s *session) proposeRecategorize(ctx context.Context, raw json.RawMessage) 
 	}
 	var known bool
 	if err := s.sys.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM account WHERE household_id = $1 AND name = $2
-		AND kind IN ('expense', 'income') AND closed_on IS NULL)`, s.hh, in.Category).Scan(&known); err != nil {
+		AND (kind IN ('expense', 'income') OR name LIKE 'Assets:Investing:%') AND owner_member_id IS NULL AND closed_on IS NULL)`, s.hh, in.Category).Scan(&known); err != nil {
 		return nil, err
 	}
 	if !known {

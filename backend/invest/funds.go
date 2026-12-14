@@ -202,7 +202,8 @@ func openBankLines(ctx context.Context, q db.Q, hh int64, from time.Time) ([]ban
 		  AND NOT EXISTS (SELECT 1 FROM posting x JOIN account_registry rx ON rx.account_id = x.account_id
 		                  WHERE x.entry_id = e.id AND x.id <> p.id)
 		  AND NOT EXISTS (SELECT 1 FROM journal_entry rev WHERE rev.reverses_id = e.id)
-		  AND NOT EXISTS (SELECT 1 FROM txn_proposal tp WHERE tp.entry_id = e.id)
+		  AND NOT EXISTS (SELECT 1 FROM txn_proposal tp WHERE tp.entry_id = e.id
+		      AND NOT EXISTS (SELECT 1 FROM account ca WHERE ca.id = tp.category_account_id AND ca.name LIKE 'Assets:Investing:%'))
 		  AND NOT EXISTS (SELECT 1 FROM household_transfer t WHERE e.id IN (t.out_entry_id, t.in_entry_id))
 		  AND NOT EXISTS (SELECT 1 FROM investment_settlement s WHERE s.entry_id = e.id)
 		  AND NOT EXISTS (SELECT 1 FROM splitwise_match m WHERE m.bank_entry_id = e.id)
@@ -260,11 +261,19 @@ func reclassify(ctx context.Context, q db.Q, hh int64, b bankLine, account int64
 		}
 		return *e, nil, nil
 	}
+	// Where the other side sits now (a member may have filed it under Investments since), not where
+	// it was first posted.
 	var counter, paise int64
 	var day time.Time
-	if err := q.QueryRow(ctx, `SELECT p.account_id, p.amount_paise, e.entry_date FROM posting p JOIN journal_entry e ON e.id = p.entry_id
-		WHERE p.entry_id = $1 AND NOT EXISTS (SELECT 1 FROM account_registry r WHERE r.account_id = p.account_id)`, *b.entry).
+	if err := q.QueryRow(ctx, `SELECT p.account_id, p.amount_paise, e.entry_date FROM journal_entry e CROSS JOIN LATERAL entry_lines(e.id) p
+		WHERE e.id = $1 AND NOT EXISTS (SELECT 1 FROM account_registry r WHERE r.account_id = p.account_id)
+		ORDER BY abs(p.amount_paise) DESC LIMIT 1`, *b.entry).
 		Scan(&counter, &paise, &day); err != nil {
+		return 0, nil, err
+	}
+	// A payment the member filed under Investments now sits in the exact holding's account.
+	if _, err := q.Exec(ctx, `UPDATE txn_proposal SET category_account_id = $2 WHERE entry_id = $1 AND category_account_id = $3`,
+		*b.entry, account, counter); err != nil {
 		return 0, nil, err
 	}
 	id, err := ledger.Post(ctx, q, ledger.Entry{HouseholdID: hh, Date: day, CreatedBy: "system", Narration: narration,

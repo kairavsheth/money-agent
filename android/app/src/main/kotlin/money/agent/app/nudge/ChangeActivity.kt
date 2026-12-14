@@ -102,7 +102,7 @@ class ChangeActivity : ComponentActivity() {
                         )
                         else -> ChangeForm(
                             subject = sub,
-                            options = categories?.let { c -> if (sub.direction == Direction.CREDIT) c.income else c.expense }.orEmpty(),
+                            options = categories?.let { c -> if (sub.direction == Direction.CREDIT) c.income + c.invest else c.expense + c.invest }.orEmpty(),
                             members = members,
                             onAnswer = { save(sub, it) },
                             onCancel = { finish() },

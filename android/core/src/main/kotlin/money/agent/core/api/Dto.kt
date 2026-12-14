@@ -66,7 +66,12 @@ data class Proposal(
 data class ProposalsResponse(val proposals: List<Proposal>)
 
 @Serializable
-data class Categories(val expense: List<String> = emptyList(), val income: List<String> = emptyList())
+data class Categories(
+    val expense: List<String> = emptyList(),
+    val income: List<String> = emptyList(),
+    /** Money put into investments (Assets:Investing:*): offered for money out and money back. */
+    val invest: List<String> = emptyList(),
+)
 
 @Serializable
 data class Answer(

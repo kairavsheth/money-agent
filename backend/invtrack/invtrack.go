@@ -556,7 +556,8 @@ func (l line) key() string {
 }
 
 func (l line) uncategorized() bool {
-	return l.proposal != nil || strings.HasPrefix(l.counterName, "Income:Uncategori") || strings.HasPrefix(l.counterName, "Expenses:Uncategori")
+	return l.proposal != nil || strings.HasPrefix(l.counterName, "Income:Uncategori") || strings.HasPrefix(l.counterName, "Expenses:Uncategori") ||
+		strings.HasPrefix(l.counterName, "Assets:Investing:") // filed as an investment, not yet the exact holding
 }
 
 // bankLines: the household's two-legged bank entries and its unanswered bank proposals since from,
