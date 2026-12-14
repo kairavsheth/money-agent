@@ -285,7 +285,7 @@ func Sync(ctx context.Context, q db.Q, pid int64) error {
 	if kind == Lent || kind == Borrowed {
 		return scheduleNudge(ctx, q, hh, *member, key, loanDir(kind), on)
 	}
-	return nil
+	return adoptNote(ctx, q, pid)
 }
 
 func deref(s *string) string {

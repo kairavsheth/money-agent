@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -85,15 +86,30 @@ func (s *Server) peopleRoutes(mux *http.ServeMux) {
 		if err := decode(r, &in); err != nil {
 			return 0, nil, err
 		}
-		e, err := people.AddGift(ctx, tx, c.HouseholdID, c.MemberID, in, "member", s.now())
+		var e people.Event
+		var err error
+		if in.ProposalID != 0 {
+			e, err = s.linkGift(ctx, tx, c, in)
+		} else {
+			e, err = people.AddGift(ctx, tx, c.HouseholdID, c.MemberID, in, "member", s.now())
+		}
 		return 201, e, peopleErr(err)
+	}))
+	mux.HandleFunc("GET /people/gifts/matches", s.system(func(ctx context.Context, tx pgx.Tx, c capture.Caller, r *http.Request) (int, any, error) {
+		qv := r.URL.Query()
+		amt, _ := strconv.ParseInt(qv.Get("amount_paise"), 10, 64)
+		list, err := people.GiftMatches(ctx, tx, c.HouseholdID, c.MemberID, qv.Get("direction"), amt, qv.Get("on"), qv.Get("person"), s.now())
+		if list == nil {
+			list = []people.GiftMatch{}
+		}
+		return 200, map[string]any{"matches": list}, peopleErr(err)
 	}))
 	mux.HandleFunc("DELETE /people/gifts/{id}", s.system(func(ctx context.Context, tx pgx.Tx, c capture.Caller, r *http.Request) (int, any, error) {
 		id, err := pathID(r)
 		if err != nil {
 			return 0, nil, err
 		}
-		return 200, map[string]any{"deleted": id}, peopleErr(people.DeleteNote(ctx, tx, c.HouseholdID, c.MemberID, id))
+		return 200, map[string]any{"deleted": id}, peopleErr(people.DeleteGift(ctx, tx, c.HouseholdID, c.MemberID, id))
 	}))
 	mux.HandleFunc("POST /people/confirm/{id}", s.system(func(ctx context.Context, tx pgx.Tx, c capture.Caller, r *http.Request) (int, any, error) {
 		id, err := pathID(r)
@@ -199,6 +215,39 @@ func (s *Server) foundLoan(ctx context.Context, tx pgx.Tx, c capture.Caller, id 
 		return nil, err
 	}
 	return map[string]any{"filed": true, "done": "Filed as a loan to " + person + ", paid back"}, nil
+}
+
+// linkGift: a gift paid by UPI, bank or card is the payment the member picked, filed as a gift
+// (unless it already is), with what they said about it on its people-ledger row. Nothing is booked
+// twice: the payment is the money.
+func (s *Server) linkGift(ctx context.Context, tx pgx.Tx, c capture.Caller, in people.GiftInput) (people.Event, error) {
+	p, err := capture.GetProposal(ctx, tx, c, in.ProposalID)
+	if errors.Is(err, capture.ErrNotFound) {
+		return people.Event{}, people.ErrNotFound
+	}
+	if err != nil {
+		return people.Event{}, err
+	}
+	if want := map[string]string{"given": "debit", "received": "credit"}[in.Direction]; want != p.Direction {
+		return people.Event{}, fmt.Errorf("%w: that payment went the other way", people.ErrInvalid)
+	}
+	cat := people.GiftCategory(in.Direction)
+	if p.Category == nil || !people.IsGift(*p.Category) || p.Status == "pending" {
+		a := capture.Answer{ProposalID: p.ID, Action: "change", Category: cat}
+		if p.Direction == "debit" {
+			a.SpentFor = "member"
+			if in.Household {
+				a.SpentFor = "family"
+			}
+		}
+		if _, err := capture.Apply(ctx, tx, c, a, s.now()); err != nil {
+			if errors.Is(err, capture.ErrInvalid) || errors.Is(err, capture.ErrAnswered) {
+				return people.Event{}, fmt.Errorf("%w: %v", people.ErrInvalid, err)
+			}
+			return people.Event{}, err
+		}
+	}
+	return people.LinkGift(ctx, tx, c.HouseholdID, c.MemberID, in, s.now())
 }
 
 // loanReply: words on a loan reminder or owed card.

@@ -26,7 +26,7 @@ func peopleCard(c Card, it InboxItem, p map[string]any) Card {
 		return b
 	}
 	reply := &Reply{Method: "POST", Path: fmt.Sprintf("/people/cards/%d/reply", it.ID)}
-	if person == "" && it.Kind != "loan_confirm" {
+	if person == "" && it.Kind != "loan_confirm" && it.Kind != "gift_confirm" {
 		c.Actions = []Action{dismiss(it.ID, "Got it", true)}
 		return c
 	}
@@ -67,6 +67,15 @@ func peopleCard(c Card, it InboxItem, p map[string]any) Card {
 		c.Body = "Was the " + on + " payment a loan " + first + " paid back?"
 		c.Actions = []Action{
 			call("Yes, a loan", fmt.Sprintf("/people/found/%d/loan", it.ID), nil, "Filed both as a loan to "+first+", paid back", true),
+			dismiss(it.ID, "No", false),
+		}
+	case "gift_confirm":
+		c.Body = "Records it from your cash, so it shows in History. Nothing moves until you say so."
+		if d, _ := p["direction"].(string); d == "received" {
+			c.Body = "Records it into your cash, so it shows in History. Nothing moves until you say so."
+		}
+		c.Actions = []Action{
+			call("Record it", fmt.Sprintf("/people/confirm/%d", it.ID), nil, "Recorded", true),
 			dismiss(it.ID, "No", false),
 		}
 	case "loan_confirm":

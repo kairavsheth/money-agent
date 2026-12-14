@@ -271,74 +271,6 @@ func Later(ctx context.Context, q db.Q, hh, member int64, person, dir string, da
 	return resolveCards(ctx, q, hh, member, key)
 }
 
-// GiftInput is a gift the member notes: given or received, money or a thing, for an occasion.
-type GiftInput struct {
-	Person      string `json:"person"`
-	Direction   string `json:"direction"` // given | received
-	AmountPaise int64  `json:"amount_paise,omitempty"`
-	Item        string `json:"item,omitempty"`
-	Occasion    string `json:"occasion,omitempty"`
-	On          string `json:"on,omitempty"`
-	// Household: from or to the whole household (every member sees it), not just the member.
-	Household bool   `json:"household,omitempty"`
-	Note      string `json:"note,omitempty"`
-}
-
-// AddGift notes a gift with no payment behind it here (an envelope, a present). A gift paid by bank
-// or card is recorded when its payment is filed as a gift. by is member or agent.
-func AddGift(ctx context.Context, q db.Q, hh, member int64, in GiftInput, by string, now time.Time) (Event, error) {
-	person, err := cleanPerson(in.Person)
-	if err != nil {
-		return Event{}, err
-	}
-	kind := GiftGiven
-	switch in.Direction {
-	case "given":
-	case "received":
-		kind = GiftReceived
-	default:
-		return Event{}, fmt.Errorf("%w: direction is given or received", ErrInvalid)
-	}
-	item := strings.TrimSpace(in.Item)
-	if in.AmountPaise < 0 || in.AmountPaise > 1e11 || (in.AmountPaise == 0 && item == "") {
-		return Event{}, fmt.Errorf("%w: say how much, or what the gift was", ErrInvalid)
-	}
-	if len(item) > 100 || len(in.Occasion) > 100 || len(in.Note) > 300 {
-		return Event{}, fmt.Errorf("%w: too long", ErrInvalid)
-	}
-	on := Today(now)
-	if in.On != "" {
-		if on, err = time.Parse("2006-01-02", in.On); err != nil {
-			return Event{}, fmt.Errorf("%w: on is YYYY-MM-DD", ErrInvalid)
-		}
-	}
-	var amt *int64
-	if in.AmountPaise > 0 {
-		amt = &in.AmountPaise
-	}
-	occ := strings.TrimSpace(in.Occasion)
-	var id int64
-	err = q.QueryRow(ctx, `INSERT INTO person_money (household_id, member_id, person, person_key, kind, amount_paise, item, occasion,
-		  on_date, how, shared, note, created_by)
-		VALUES ($1, $2, $3, $4, $5, $6, NULLIF($7, ''), NULLIF($8, ''), $9, 'other', $10, NULLIF($11, ''), $12) RETURNING id`,
-		hh, member, person, Key(person), kind, amt, item, occ, on, in.Household, strings.TrimSpace(in.Note), by).Scan(&id)
-	if err != nil {
-		return Event{}, err
-	}
-	return getEvent(ctx, q, id)
-}
-
-// DeleteNote removes a gift the member noted by hand (one with no money in the books). Loans and
-// filed payments are changed by refiling the payment instead.
-func DeleteNote(ctx context.Context, q db.Q, hh, member, id int64) error {
-	tag, err := q.Exec(ctx, `DELETE FROM person_money WHERE id = $1 AND household_id = $2 AND member_id = $3
-		AND entry_id IS NULL AND proposal_id IS NULL`, id, hh, member)
-	if err == nil && tag.RowsAffected() == 0 {
-		return ErrNotFound
-	}
-	return err
-}
-
 // ConfirmCard opens a loan_confirm card: a loan the agent heard about, recorded only when the
 // member taps it (the money lane). The card's payload is the LoanInput.
 func ConfirmCard(ctx context.Context, q db.Q, hh, member int64, in LoanInput, now time.Time) (int64, error) {
@@ -366,22 +298,26 @@ func ConfirmCard(ctx context.Context, q db.Q, hh, member int64, in LoanInput, no
 	return id, err
 }
 
-// Confirmed records the loan on a loan_confirm card the member tapped, and closes the card.
+// Confirmed records the loan on a loan_confirm card (or the cash gift on a gift_confirm card) the
+// member tapped, and closes the card.
 func Confirmed(ctx context.Context, q db.Q, hh, member, item int64, now time.Time) (Event, error) {
 	var in LoanInput
 	var payload []byte
-	err := q.QueryRow(ctx, `SELECT payload FROM inbox_item WHERE id = $1 AND household_id = $2 AND member_id = $3
-		AND kind = 'loan_confirm' AND status = 'open' FOR UPDATE`, item, hh, member).Scan(&payload)
+	var kind string
+	err := q.QueryRow(ctx, `SELECT kind, payload FROM inbox_item WHERE id = $1 AND household_id = $2 AND member_id = $3
+		AND kind IN ('loan_confirm', 'gift_confirm') AND status = 'open' FOR UPDATE`, item, hh, member).Scan(&kind, &payload)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Event{}, ErrNotFound
 	}
 	if err != nil {
 		return Event{}, err
 	}
-	if err := json.Unmarshal(payload, &in); err != nil {
-		return Event{}, err
+	var e Event
+	if kind == "gift_confirm" {
+		e, err = giftConfirmed(ctx, q, hh, member, payload, now)
+	} else if err = json.Unmarshal(payload, &in); err == nil {
+		e, err = RecordLoan(ctx, q, hh, member, in, "agent", now)
 	}
-	e, err := RecordLoan(ctx, q, hh, member, in, "agent", now)
 	if err != nil {
 		return e, err
 	}

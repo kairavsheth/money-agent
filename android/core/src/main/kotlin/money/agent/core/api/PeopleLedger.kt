@@ -43,9 +43,10 @@ data class LedgerEvent(
     @SerialName("entry_id") val entryId: Long? = null,
     val shared: Boolean = false,
     val note: String? = null,
+    @SerialName("proposal_id") val proposalId: Long? = null,
 ) {
-    /** Noted by hand (no money in the books): the member may delete it. */
-    val deletable: Boolean get() = entryId == null
+    /** Added by hand: a note, or a cash gift (deleting gives the cash back). A filed payment is changed from its card. */
+    val deletable: Boolean get() = proposalId == null && (entryId == null || (how == "cash" && kind.startsWith("gift")))
 
     val label: String get() = when (kind) {
         "lent" -> "Lent"
@@ -72,7 +73,11 @@ data class NewLoan(
     val note: String? = null,
 )
 
-/** POST /people/gifts: a gift with no payment behind it here (an envelope, a present). */
+/**
+ * POST /people/gifts: a gift and how it was paid. [how] cash books it from or into the member's cash
+ * wallet (it shows in History); bank with [proposalId] files that payment as the gift; bank without one
+ * is noted until the payment shows up; none is a thing, with no money here.
+ */
 @Serializable
 data class NewGift(
     val person: String,
@@ -83,6 +88,24 @@ data class NewGift(
     val occasion: String? = null,
     val on: String? = null,
     val household: Boolean = false,
+    /** cash | bank | none */
+    val how: String? = null,
+    @SerialName("proposal_id") val proposalId: Long? = null,
+)
+
+/** GET /people/gifts/matches: payments that may be the gift being added. */
+@Serializable
+data class GiftMatches(val matches: List<GiftMatch> = emptyList())
+
+@Serializable
+data class GiftMatch(
+    @SerialName("proposal_id") val proposalId: Long,
+    @SerialName("amount_paise") val amountPaise: Long,
+    val on: String,
+    val counterparty: String? = null,
+    val account: String? = null,
+    val category: String? = null,
+    @SerialName("same_person") val samePerson: Boolean = false,
 )
 
 @Serializable

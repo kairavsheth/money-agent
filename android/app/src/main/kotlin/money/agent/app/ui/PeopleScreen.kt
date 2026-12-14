@@ -41,12 +41,14 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.delay
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import money.agent.core.Money
 import money.agent.core.api.Contact
 import money.agent.core.api.LedgerPerson
+import money.agent.core.api.GiftMatch
 import money.agent.core.api.NewGift
 import money.agent.core.api.NewLoan
 import money.agent.core.api.SplitwiseLink
@@ -139,7 +141,8 @@ fun PeopleScreen(vm: MainViewModel) {
         AddContactDialog(name, onDismiss = { picked = null }) { vpa -> vm.addContact(name, number, vpa); picked = null }
     }
     paying?.let { t -> PayDialog(t, onDismiss = { paying = null }) }
-    if (adding) AddLedgerDialog(onDismiss = { adding = false }, onLoan = { vm.recordLoan(it); adding = false }, onGift = { vm.addGift(it); adding = false })
+    if (adding) AddLedgerDialog(onDismiss = { adding = false }, onLoan = { vm.recordLoan(it); adding = false }, onGift = { vm.addGift(it); adding = false },
+        findMatches = { dir, paise, who, done -> vm.giftMatches(dir, paise, who, done) })
     opened?.let { p ->
         PersonDialog(p, onDismiss = { opened = null },
             onPaidCash = { kind, amount -> vm.recordLoan(NewLoan(p.name, kind, amount, "cash")); opened = null },
@@ -306,7 +309,11 @@ private fun PersonDialog(
                 items(p.events, key = { it.id }) { e ->
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         val what = listOfNotNull(e.amountPaise?.let { Money.display(it) }, e.item, e.occasion?.let { "($it)" }).joinToString(" ")
-                        Text("${e.on}  ${e.label} $what" + if (e.how == "cash") " · cash" else "", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                        Text("${e.on}  ${e.label} $what" + when {
+                            e.how == "cash" -> " · cash"
+                            e.kind.startsWith("gift") && e.how == "bank" && e.entryId == null -> " · payment not seen yet"
+                            else -> ""
+                        }, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
                         if (e.deletable) TextButton(onClick = { onDelete(e.id) }) { Text("Delete") }
                     }
                 }
@@ -331,44 +338,118 @@ private fun PersonDialog(
     )
 }
 
-/** Note a gift (an envelope, a present) or a loan in cash or from before the app. */
+/**
+ * Add a gift or a loan in cash or from before the app. A gift asks how it was paid: cash is booked from
+ * or into the member's cash; UPI or bank is linked to the payment it was (likely ones are offered), so
+ * it counts once; a thing has no money.
+ */
 @Composable
-private fun AddLedgerDialog(onDismiss: () -> Unit, onLoan: (NewLoan) -> Unit, onGift: (NewGift) -> Unit) {
+private fun AddLedgerDialog(
+    onDismiss: () -> Unit,
+    onLoan: (NewLoan) -> Unit,
+    onGift: (NewGift) -> Unit,
+    findMatches: (String, Long, String, (List<GiftMatch>) -> Unit) -> Unit,
+) {
     val kinds = listOf(
         "gift_received" to "Gift received", "gift_given" to "Gift given",
         "lent" to "Lent (cash)", "borrowed" to "Borrowed (cash)",
         "lent_earlier" to "They owe me (from before)", "borrowed_earlier" to "I owe them (from before)",
     )
+    val hows = listOf("cash" to "Cash", "bank" to "UPI or bank", "none" to "A thing, no money")
     var kind by remember { mutableStateOf(kinds[0].first) }
     var person by remember { mutableStateOf("") }
     var amount by remember { mutableStateOf("") }
     var item by remember { mutableStateOf("") }
     var occasion by remember { mutableStateOf("") }
     var household by remember { mutableStateOf(false) }
+    var how by remember { mutableStateOf("cash") }
+    var matches by remember { mutableStateOf<List<GiftMatch>?>(null) }
+    var picked by remember { mutableStateOf<Long?>(null) }
     val paise = Money.parseRupees(amount) ?: 0
     val gift = kind.startsWith("gift")
-    val ok = person.isNotBlank() && (paise > 0 || (gift && item.isNotBlank()))
+    val direction = if (kind == "gift_given") "given" else "received"
+    // Look for the payment again whenever what it would match changes.
+    LaunchedEffect(gift, how, direction, paise, person) {
+        picked = null
+        matches = null
+        if (gift && how == "bank" && (paise > 0 || person.isNotBlank())) {
+            delay(400) // typing: wait for a pause
+            findMatches(direction, paise, person) { matches = it }
+        }
+    }
+    val ok = person.isNotBlank() && when {
+        !gift -> paise > 0
+        how == "cash" -> paise > 0
+        how == "bank" -> paise > 0 || picked != null
+        else -> item.isNotBlank()
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Add") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                kinds.chunked(2).forEach { row ->
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        row.forEach { (k, label) ->
-                            if (k == kind) Button(onClick = {}) { Text(label, style = MaterialTheme.typography.labelSmall) }
-                            else OutlinedButton(onClick = { kind = k }) { Text(label, style = MaterialTheme.typography.labelSmall) }
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                item {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        kinds.chunked(2).forEach { row ->
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                row.forEach { (k, label) ->
+                                    if (k == kind) Button(onClick = {}) { Text(label, style = MaterialTheme.typography.labelSmall) }
+                                    else OutlinedButton(onClick = { kind = k }) { Text(label, style = MaterialTheme.typography.labelSmall) }
+                                }
+                            }
+                        }
+                        OutlinedTextField(person, { person = it }, label = { Text("Who") }, singleLine = true)
+                        if (gift) {
+                            Text("How was it paid?", style = MaterialTheme.typography.labelMedium)
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                hows.forEach { (h, label) ->
+                                    if (h == how) Button(onClick = {}) { Text(label, style = MaterialTheme.typography.labelSmall) }
+                                    else OutlinedButton(onClick = { how = h }) { Text(label, style = MaterialTheme.typography.labelSmall) }
+                                }
+                            }
+                        }
+                        if (!gift || how != "none") OutlinedTextField(amount, { amount = it }, label = { Text("Amount (₹)") }, singleLine = true)
+                        if (gift && how == "none") OutlinedTextField(item, { item = it }, label = { Text("What it was") }, singleLine = true)
+                        if (gift && how == "cash") Text(
+                            if (direction == "given") "Taken from your cash, so it shows in History." else "Added to your cash, so it shows in History.",
+                            style = MaterialTheme.typography.bodySmall, color = HomeColors.Muted,
+                        )
+                    }
+                }
+                if (gift && how == "bank") {
+                    val list = matches
+                    when {
+                        list == null -> item {
+                            Text("Type the amount or name to find the payment.", style = MaterialTheme.typography.bodySmall, color = HomeColors.Muted)
+                        }
+                        list.isEmpty() -> item {
+                            Text("No payment like it yet. It's noted, and the payment becomes this gift when it shows up.",
+                                style = MaterialTheme.typography.bodySmall, color = HomeColors.Muted)
+                        }
+                        else -> {
+                            item { Text("Which payment was it?", style = MaterialTheme.typography.labelMedium) }
+                            items(list, key = { it.proposalId }) { m ->
+                                val label = listOfNotNull(Money.display(m.amountPaise), m.on, m.counterparty, m.account).joinToString(" · ")
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Checkbox(picked == m.proposalId, { picked = if (it) m.proposalId else null })
+                                    Text(label, style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
+                            item {
+                                Text("None of these: it's noted until the payment shows up.", style = MaterialTheme.typography.bodySmall,
+                                    color = HomeColors.Muted)
+                            }
                         }
                     }
                 }
-                OutlinedTextField(person, { person = it }, label = { Text("Who") }, singleLine = true)
-                OutlinedTextField(amount, { amount = it }, label = { Text("Amount (₹)") }, singleLine = true)
-                if (gift) {
-                    OutlinedTextField(item, { item = it }, label = { Text("Or what it was") }, singleLine = true)
-                    OutlinedTextField(occasion, { occasion = it }, label = { Text("Occasion") }, singleLine = true)
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(household, { household = it })
-                        Text("For the whole household", style = MaterialTheme.typography.bodySmall)
+                if (gift) item {
+                    Column {
+                        if (how != "none") OutlinedTextField(item, { item = it }, label = { Text("What it was for (optional)") }, singleLine = true)
+                        OutlinedTextField(occasion, { occasion = it }, label = { Text("Occasion") }, singleLine = true)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(household, { household = it })
+                            Text("For the whole household", style = MaterialTheme.typography.bodySmall)
+                        }
                     }
                 }
             }
@@ -376,8 +457,9 @@ private fun AddLedgerDialog(onDismiss: () -> Unit, onLoan: (NewLoan) -> Unit, on
         confirmButton = {
             TextButton(enabled = ok, onClick = {
                 when {
-                    gift -> onGift(NewGift(person.trim(), if (kind == "gift_given") "given" else "received", paise,
-                        item.trim().ifBlank { null }, occasion.trim().ifBlank { null }, household = household))
+                    gift -> onGift(NewGift(person.trim(), direction, if (how == "none") 0 else paise,
+                        item.trim().ifBlank { null }, occasion.trim().ifBlank { null }, household = household,
+                        how = how, proposalId = if (how == "bank") picked else null))
                     kind.endsWith("_earlier") -> onLoan(NewLoan(person.trim(), kind.removeSuffix("_earlier"), paise, "earlier"))
                     else -> onLoan(NewLoan(person.trim(), kind, paise, "cash"))
                 }
