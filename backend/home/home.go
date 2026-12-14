@@ -479,7 +479,7 @@ func inboxCards(it InboxItem, env Env) []Card {
 		return []Card{c}
 	case "staff_found", "staff_payday", "staff_payment", "staff_bonus":
 		return []Card{staffCard(c, it, p)}
-	case "loan_reminder", "loan_owed", "loan_found", "loan_confirm":
+	case "loan_reminder", "loan_owed", "loan_found", "loan_confirm", "gift_confirm":
 		return []Card{peopleCard(c, it, p)}
 	case "forecast_short", "goal_found", "goal_checkin", "goal_reached":
 		return []Card{planCard(c, it, p)}
@@ -606,6 +606,8 @@ func tagFor(kind string) (string, int) {
 		return "Loan", 3
 	case "loan_found", "loan_confirm":
 		return "Loan?", 2
+	case "gift_confirm":
+		return "Gift?", 2
 	case "forecast_short":
 		return "Money ahead", 1
 	case "spend_jump":

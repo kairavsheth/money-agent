@@ -262,6 +262,125 @@ func TestPeopleLedgerLoansAndGifts(t *testing.T) {
 	if !sunil || !shahs {
 		t.Fatalf("dictated: %v", ledger(kairav))
 	}
+
+	// How a gift was paid. Cash is booked from the wallet and shows in History; deleting it gives the
+	// money back to the wallet.
+	history := func(narr string) []map[string]any {
+		t.Helper()
+		st, out := kairav.json("GET", "/timeline?limit=100", nil)
+		if st != 200 {
+			t.Fatalf("timeline: %d %v", st, out)
+		}
+		var got []map[string]any
+		for _, r := range out["items"].([]any) {
+			if m := r.(map[string]any); strings.Contains(m["narration"].(string), narr) {
+				got = append(got, m)
+			}
+		}
+		return got
+	}
+	walletPaise := func() int64 {
+		t.Helper()
+		var bal int64
+		if err := db.InTx(ctx, d.Sys, func(tx pgx.Tx) error {
+			return tx.QueryRow(ctx, `SELECT COALESCE(sum(p.amount_paise), 0) FROM posting p JOIN account a ON a.id = p.account_id
+				WHERE a.name = 'Assets:Cash:Kairav'`).Scan(&bal)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return bal
+	}
+	before := walletPaise()
+	if st, out := kairav.json("POST", "/people/gifts", map[string]any{"person": "Meera", "direction": "given", "amount_paise": 210000,
+		"how": "cash", "occasion": "wedding"}); st != 201 || out["how"] != "cash" || out["entry_id"] == nil {
+		t.Fatalf("cash gift: %d %v", st, out)
+	}
+	if w := walletPaise(); w != before-210000 {
+		t.Fatalf("wallet after cash gift: %d, was %d", w, before)
+	}
+	if h := history("Gift to Meera"); len(h) != 1 || h[0]["amount_paise"] != float64(-210000) || h[0]["kind"] != "spend" {
+		t.Fatalf("cash gift in history: %v", h)
+	}
+	var meeraID float64
+	for _, p := range ledger(kairav) {
+		if m := p.(map[string]any); m["name"] == "Meera" {
+			meeraID = m["events"].([]any)[0].(map[string]any)["id"].(float64)
+		}
+	}
+	if st, out := kairav.json("DELETE", fmt.Sprintf("/people/gifts/%d", int64(meeraID)), nil); st != 200 {
+		t.Fatalf("delete cash gift: %d %v", st, out)
+	}
+	if w := walletPaise(); w != before {
+		t.Fatalf("wallet after deleting: %d, want %d", w, before)
+	}
+	if st, _ := kairav.json("POST", "/people/gifts", map[string]any{"person": "Meera", "direction": "given", "how": "cash", "item": "a saree"}); st != 400 {
+		t.Fatalf("cash with no amount: %d", st)
+	}
+
+	// UPI: the payment that already came in is offered and linked; it is filed as the gift once.
+	upi := move("credit", 310000, "ROHIT VERMA", "rohit.v@oksynth", "Rs 3100 credited to A/c XX1111 from ROHIT VERMA", 2)
+	st, out = kairav.json("GET", "/people/gifts/matches?direction=received&amount_paise=310000&person=Rohit", nil)
+	ms, _ := out["matches"].([]any)
+	if st != 200 || len(ms) != 1 || ms[0].(map[string]any)["proposal_id"] != float64(upi) || ms[0].(map[string]any)["same_person"] != true {
+		t.Fatalf("matches: %d %v", st, out)
+	}
+	if st, out := kairav.json("POST", "/people/gifts", map[string]any{"person": "Rohit Verma", "direction": "received", "how": "bank",
+		"proposal_id": upi, "occasion": "birthday"}); st != 201 || out["proposal_id"] != float64(upi) || out["occasion"] != "birthday" {
+		t.Fatalf("link gift: %d %v", st, out)
+	}
+	if st, out := kairav.json("GET", "/people/gifts/matches?direction=received&amount_paise=310000", nil); st != 200 || len(out["matches"].([]any)) != 0 {
+		t.Fatalf("linked payment offered again: %v", out)
+	}
+	var rows int
+	if err := db.InTx(ctx, d.Sys, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT count(*) FROM person_money WHERE person_key = $1`, people.Key("Rohit Verma")).Scan(&rows)
+	}); err != nil || rows != 1 {
+		t.Fatalf("rohit rows: %d %v", rows, err)
+	}
+	// The wrong way round is refused.
+	if st, _ := kairav.json("POST", "/people/gifts", map[string]any{"person": "Rohit", "direction": "given", "how": "bank", "proposal_id": upi}); st != 400 {
+		t.Fatalf("given on a credit: %d", st)
+	}
+
+	// UPI before the payment shows: a note, which the payment takes over when filed as a gift.
+	if st, out := kairav.json("POST", "/people/gifts", map[string]any{"person": "Kavya Rao", "direction": "given", "amount_paise": 150000,
+		"how": "bank", "occasion": "housewarming"}); st != 201 || out["how"] != "bank" || out["entry_id"] != nil {
+		t.Fatalf("bank note: %d %v", st, out)
+	}
+	later := move("debit", 150000, "KAVYA RAO", "kavya.r@oksynth", "Rs 1500 debited from A/c XX1111 to KAVYA RAO", 0)
+	if st, out := kairav.json("POST", "/answers", map[string]any{"proposal_id": later, "action": "change", "category": "Expenses:Gifts",
+		"spent_for": "member"}); st != 200 {
+		t.Fatalf("file gift: %d %v", st, out)
+	}
+	for _, p := range ledger(kairav) {
+		if m := p.(map[string]any); m["name"] == "Kavya Rao" {
+			evs := m["events"].([]any)
+			e := evs[0].(map[string]any)
+			if len(evs) != 1 || m["gave_them_paise"] != float64(150000) || e["occasion"] != "housewarming" || e["entry_id"] == nil {
+				t.Fatalf("kavya: %v", m)
+			}
+		}
+	}
+
+	// The agent's cash gift is a card; tapping it books the cash.
+	var giftCard int64
+	if err := db.InTx(ctx, d.Sys, func(tx pgx.Tx) (err error) {
+		var kid int64
+		if err := tx.QueryRow(ctx, `SELECT id FROM member WHERE display_name = 'Kairav'`).Scan(&kid); err != nil {
+			return err
+		}
+		giftCard, err = people.GiftConfirmCard(ctx, tx, hh, kid, people.GiftInput{Person: "Anil", Direction: "received", AmountPaise: 50000}, time.Now())
+		return
+	}); err != nil {
+		t.Fatal(err)
+	}
+	before = walletPaise()
+	if st, out := kairav.json("POST", fmt.Sprintf("/people/confirm/%d", giftCard), nil); st != 200 || out["kind"] != "gift_received" || out["how"] != "cash" {
+		t.Fatalf("confirm gift: %d %v", st, out)
+	}
+	if w := walletPaise(); w != before+50000 {
+		t.Fatalf("wallet after received cash gift: %d", w)
+	}
 }
 
 func runPeople(t *testing.T, d *testdb.DB, hh int64, now time.Time) {

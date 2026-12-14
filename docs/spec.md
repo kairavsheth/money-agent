@@ -402,7 +402,7 @@ Kairav's full list (2026-12-07). ★ marks his priorities. Each item names the w
 - ★ Cash tracking: "gave Mom ₹5,000 cash" opens a float that her dictated spends draw down (F2).
 - ★ Domestic staff: salaries for cook, driver and help, plus advances, leave and festival bonuses, mostly cash or UPI with nothing else to match against (F2).
 - Loans to relatives and friends, with gentle reminders (N1).
-- Gift ledger for weddings and festivals: who gave what, so you know what to give back (N1).
+- Gift ledger for weddings and festivals: who gave what, so you know what to give back (N1). Every gift says how it was paid: cash moves the member's cash wallet and shows in History; UPI or bank is the payment itself, so it is never counted twice.
 
 **Running the household**
 

@@ -26,6 +26,7 @@ import money.agent.core.api.Balances
 import money.agent.core.api.Contact
 import money.agent.core.api.ForgiveLoan
 import money.agent.core.api.LedgerPerson
+import money.agent.core.api.GiftMatch
 import money.agent.core.api.NewGift
 import money.agent.core.api.NewLoan
 import money.agent.core.api.ContactIn
@@ -243,7 +244,20 @@ class MainViewModel @Inject constructor(
         val api = engine.api() ?: return@work "Register this phone first"
         api.addGift(g)
         reloadLedger(api)
-        "Gift noted"
+        when {
+            g.how == "cash" -> "Recorded from your cash: it shows in History"
+            g.proposalId != null -> "Filed that payment as the gift"
+            g.how == "bank" -> "Noted. The payment becomes this gift when it shows up"
+            else -> "Gift noted"
+        }
+    }
+
+    /** Payments that may be the gift being added, handed to [onReady] on the main thread. */
+    fun giftMatches(direction: String, amountPaise: Long, person: String, onReady: (List<GiftMatch>) -> Unit) = work {
+        val api = engine.api() ?: return@work "Register this phone first"
+        val list = api.giftMatches(direction, amountPaise, person).matches
+        withContext(Dispatchers.Main) { onReady(list) }
+        null
     }
 
     fun deleteGift(id: Long) = work {

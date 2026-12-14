@@ -295,6 +295,16 @@ class ApiClient(
 
     fun addGift(g: NewGift): LedgerEvent = call("POST", "/people/gifts", g, NewGift.serializer(), LedgerEvent.serializer())
 
+    /** Payments that may be a gift: the right way, the amount when given, near the date, the person's first. */
+    fun giftMatches(direction: String, amountPaise: Long, person: String): GiftMatches {
+        val q = buildList {
+            add("direction=$direction")
+            if (amountPaise > 0) add("amount_paise=$amountPaise")
+            if (person.isNotBlank()) add("person=" + java.net.URLEncoder.encode(person.trim(), "UTF-8").replace("+", "%20"))
+        }.joinToString("&")
+        return call("GET", "/people/gifts/matches?$q", null, null, GiftMatches.serializer())
+    }
+
     fun deleteGift(id: Long) {
         call<Unit, Unit>("DELETE", "/people/gifts/$id", null, null, null)
     }
