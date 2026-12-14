@@ -1,21 +1,36 @@
 # Money agent: product and system spec
 
-2026-12-03 · @Kairav Sheth
+Updated 2026-12-14 · @Kairav Sheth
 
-> Copied from the Claude Doc https://claude.ai/artifact/B2v4mY1TfQ2iT4kYs6h5Pq (rev 25) on 2026-12-02. The two diagrams are rendered here as a table and a text sketch. The Doc stays the place to edit; refresh this copy when it changes.
+> First copied from the Claude Doc https://claude.ai/artifact/B2v4mY1TfQ2iT4kYs6h5Pq (rev 25) on 2026-12-02. Since 2026-12-14 this file is the current spec; the Doc is older. AGENTS.md says how to build it, `schema.sql` and the migrations hold the data shapes.
+
+## Goal
+
+In Kairav's words (2026-12-14, lightly edited):
+
+> A holistic financial assistant for the household. It is a proactive money agent whose job is to cut the effort of tracking expenses, budgets and accounts, doing what a financial secretary would: it tracks every expense and remembers all money activity that has happened and all that is still waiting to happen. It is easy to use, reports simply, and takes input on its own or very efficiently, so that the people using it have to do as little as possible.
+>
+> It automates the maths of accounts and prepares the data needed for filing tax. Tax calculations are set aside for now because of the tax rules, but the inputs are not: everything a CA would need must come out of it. It calculates and tracks investments, keeps family loans and running accounts that need settling, and splits with friends.
+>
+> Analytics are a focus. Reports and alerts come to me; I shouldn't have to go looking. If food or any other category suddenly costs more than usual, it warns me to review it and keeps track of it, and when spending drops it says so. Spends (what could be avoided) and obligations (insurance, investments and anything else I can't avoid) are kept apart: analytics aim to reduce spends, never obligations.
+>
+> The aim is a universal financial assistant, proactive and partly autonomous, working towards minimal human intervention.
+
+Every feature is judged against this: does it cut effort, remember something, or tell the household something it would otherwise have to look for?
 
 ## Summary
 
-A money agent for your household that captures every transaction as it happens, asks for context while you still remember it, and handles splits, settlements, refunds, bills, trips and tax for you. It runs on free tiers for about $0.25–5 a month, depending on which Claude model answers your questions (cost section).
+A money agent for your household that captures every transaction as it happens, asks for context while you still remember it, and handles splits, settlements, loans, refunds, bills, budgets and investments for you. It runs mostly on free tiers (cost section).
 
 It has two parts. An **Android app** is both the main feeder and the interface. It reads bank SMS and app notifications, nudges you the moment a transaction lands, takes dictation, and opens your UPI app with payments prefilled. A **backend** holds the ledger, syncs with email and Splitwise, and runs the agent.
 
 **Goals**
 
 - Capture at least 98% of transactions without manual entry, verified against monthly statements.
-- Get the context you can add yourself (what, who, which trip) within seconds of a transaction, in one or two taps or a voice note.
-- Keep splits, settlements, refunds and bills from slipping through, with reminders and one-tap actions.
-- Produce capital-gains and advance-tax figures that match broker statements to the paisa.
+- Get the context you can add yourself (what, who, which budget) within seconds of a transaction, in one or two taps or a voice note.
+- Keep splits, settlements, family loans, refunds and bills from slipping through, with reminders and one-tap actions.
+- Bring analytics to the member: category jumps flagged for review, kudos when spending drops, spends kept apart from obligations.
+- Hand a CA everything needed to file: holdings, sales, dividends, interest, AIS, documents. Tax calculations themselves stay off for now (`TAX_FEATURES`).
 - Ask less each month as the system learns.
 
 **Non-goals**
@@ -31,11 +46,12 @@ It has two parts. An **Android app** is both the main feeder and the interface. 
 2. The agent is free with context (tags, trips, reminders) and careful with money (entries go through a confidence gate or your confirmation).
 3. Statements are the source of truth. Alerts and dictation are the fast early record and are reconciled against statements monthly.
 4. Data stays private: redacted before it reaches any LLM, encrypted on the phone, with a full backup kept on your own machine.
+5. It comes to you. Findings, alerts and analytics arrive as Home cards with one-tap answers where the system is sure, approvals for confirmations, and words or voice always available. Nobody should need to open a report to learn something.
 
 ## Architecture
 
 ```
-Phone (Android app) --redacted alerts, answers, dictation--> Backend (Cloud Run + Neon + R2)
+Phone (Android app) --redacted alerts, answers, dictation--> Backend (Go on Cloud Run + Neon + R2)
 Backend --FCM pushes--> Phone
 Email / Splitwise / statements --> Backend   (Splitwise writes only after you confirm)
 Agent: reads ledger + context, writes context and reminders, money entries go through the gate
@@ -100,24 +116,27 @@ You get a confirm card back. Android's on-device speech recognizer is a free fal
 
 ### Screens
 
-- **Inbox**: things needing input.
-- **Timeline**: transactions grouped by day and context.
-- **People**: balances, UPI IDs, pay and settle.
-- **Contexts**: trips and events with budget burn.
-- **Reminders**: open obligations.
-- **Ask**: a chat with the agent, by text or voice.
-- **Settings**: sources, quiet hours, autonomy level.
+The app opens on **Home**: the cards that need you. The top bar has the menu, one "Search or ask" bar (a question goes to Ask, the agent chat with cited answers) and History (every transaction, searchable). The menu (2026-12-14) has eight entries:
+
+- **Spending**: your week and month against usual, spends apart from obligations, the weekly review.
+- **Coming up**: next 30 days, bills and dues, subscriptions.
+- **Budgets and goals**: budgets of any kind, savings goals and sinking funds.
+- **People**: friends and family (Splitwise, loans), staff, household cash.
+- **Accounts and cards**.
+- **Investments**: holdings, SIPs, dividends, IPO money, AIS; tax figures only when `TAX_FEATURES` is on.
+- **Family info**: medical claims and emergency information.
+- **Settings**: this phone, what's being read (sources health), mailboxes, read past history, my details, captured messages.
 
 ## Backend and integrations
 
-The backend is a Python container on Google Cloud Run in Mumbai (asia-south1), with Neon Postgres as the only database and Cloudflare R2 for raw files. It scales to zero when idle. A single Cloud Scheduler job calls /tick every 15 minutes, which runs polling, reminders and the daily agent pass. Your home machine only pulls nightly backups.
+The backend is a Go container on Google Cloud Run in Singapore (asia-southeast1, next to the Neon database), served at money.nitinsheth.com, with Neon Postgres as the only database and Cloudflare R2 for raw files. It scales to zero when idle. A single Cloud Scheduler job calls /tick every 15 minutes, which runs polling, reminders and the daily agent pass. Your home machine only pulls nightly backups.
 
 | Source | How | Notes |
 | --- | --- | --- |
 | Android app | HTTPS with a per-device key; FCM for server-to-phone pushes | Events arrive already redacted |
 | Email | Gmail API with the read-only scope. Each mailbox (personal, shared, or one with an alias per member) is signed in once from the app through your own External OAuth client, published but unverified | Works for @gmail.com and Workspace accounts alike. A published app keeps its refresh tokens (a "Testing" app loses them every 7 days); unverified apps are capped at 100 users, plenty for a household. The whole inbox is triaged on sender and subject; only money mail is fetched and kept |
-| Splitwise | Official API with your own key or OAuth. Poll `get_expenses` with `updated_after` every 15 minutes; `create_expense` only after you confirm | Store `splitwise_expense_id` against each matched ledger entry |
-| Statements | Monthly import: bank PDF or CSV, card statements, CAS for mutual funds and demat, broker tradebook and P&L, AIS | The source of truth that alerts are reconciled against |
+| Splitwise | Each member links their own Splitwise through Composio's managed OAuth (no API key; Pro is paid). Poll expenses every 15 minutes; create expenses and settle-ups only on your tap | Store `splitwise_expense_id` against each matched ledger entry |
+| Statements | Password-protected PDF attachments in mail are the main source; the password is built from member details (DOB, PAN) as the email describes. CSV or Excel import is a fallback. Bank and card statements, CAS, broker tradebook and P&L, AIS | The source of truth that alerts are reconciled against |
 | Contract notes | Your existing Rust parser, run as a CLI that prints JSON | Lots and fees |
 
 **Ledger.** This is `schema.sql` from the earlier work: double-entry in integer paise, append-only, a balance check on every entry, lots consumed FIFO. Add balance assertions: the closing balance in each statement and alert is checked against the ledger, and any gap opens a "missing transaction" item.
@@ -130,15 +149,13 @@ The backend is a Python container on Google Cloud Run in Mumbai (asia-south1), w
 
 It then compares Beancount's account balances and realized capital gains with Postgres. Beancount is a second, independent implementation, so any difference points to a bug. A difference opens a "books don't add up" item naming the accounts and dates. Each night's file is kept as a versioned copy in R2, and the home machine pulls it with the backups. The export is one-way: nothing is ever edited in the Beancount file.
 
-**Tax rules.** Rules are stored as rows with effective dates and source citations. One correction to the earlier design: each rule declares its lookup key. Rates and holding periods are looked up by **transaction date**, because they changed mid-year on 23 Jul 2024. Exemptions, slabs, deductions and cess are looked up by **tax year**. For example, the ₹1.25 lakh LTCG exemption [applied across all of FY 2024-25](https://www.bajajfinserv.in/investments/section-112a-income-tax-act), not ₹1 lakh before July. Rule updates are LLM-drafted pull requests with golden tests, approved by you.
+**Ledger lines after edits.** A transaction is its entry plus every entry from the same raw event (category moves, Splitwise re-classes) plus the reversals of any of them. A reversal keeps the original's date and raw event and folds into the row it undoes. The payment page shows the net current lines and a change trail; SQL `entry_lines(entry_id)` gives a payment's current category.
 
-**LLM routing.**
+**Spends and obligations.** Every payment is either a voluntary spend (could be avoided) or an obligation (insurance, investments and SIPs, EMIs, rent, utilities and bills, staff pay, fees, taxes, medical). Each category has a default class, the household can override a category or a group, and a payment that paid a tracked bill, SIP instalment or staff pay is always an obligation. Analytics, jump alerts and kudos look at spends only. All of it is rules and arithmetic, no model.
 
-- Workers AI open models (free daily allowance) for routine parsing, categorization and dictation intents, with Claude Haiku 5.5 when they're unsure.
-- Claude Haiku 5.5 by default for the daily agent pass and chat. Sonnet 5.5 if answers need more reasoning, and for drafting rule changes.
-- Workers AI Whisper for transcription.
+**Tax rules** (built, behind `TAX_FEATURES`, off since 2026-12-14). Rules are stored as rows with effective dates and source citations. One correction to the earlier design: each rule declares its lookup key. Rates and holding periods are looked up by **transaction date**, because they changed mid-year on 23 Jul 2024. Exemptions, slabs, deductions and cess are looked up by **tax year**. For example, the ₹1.25 lakh LTCG exemption [applied across all of FY 2024-25](https://www.bajajfinserv.in/investments/section-112a-income-tax-act), not ₹1 lakh before July. Rule updates are LLM-drafted pull requests with golden tests, approved by you.
 
-Only redacted text reaches any model. The full rules are in Model routing, next.
+**LLM routing.** Workers AI (free plan) and free-credit models on Vercel do routine parsing, categorizing and triage; Claude Haiku and Sonnet 5.5 through Amazon Bedrock do the agent, chat and hard cases. Only redacted text reaches any model. The full rules are in Model routing, next.
 
 ## Model routing
 
@@ -146,32 +163,38 @@ A plain-code router, not an LLM, picks the model for every call. It reads a regi
 
 ### Models to give access to
 
-| Model | Used for | Price per million tokens (input / output) |
-| --- | --- | --- |
-| Workers AI Gemma 4 26B-A4B (Qwen3-30B-A3B until Cloudflare retired it 2026-11-20) | Routine parsing, categorizing, dictation intent, email triage | $0.10 / $0.30, effectively $0 inside the free daily allowance |
-| Workers AI Qwen3-embedding-0.6b | Embeddings for similar-merchant lookup and semantic search | $0.012 (input only) |
-| Workers AI Whisper large-v3-turbo | Transcription | $0.00051 per audio minute |
-| Claude Haiku 5.5 | Step-up for anything uncertain; daily agent pass; chat | $0.10 / $0.50 for prompts up to 100K tokens |
-| Claude Sonnet 5.5 | Rare, high-stakes work: tax-rule drafting, SMS template regexes, the Tally mapping, hard chat questions, the weekly review | $2 / $10 |
-| Workers AI gpt-oss-120b | Independent second check on tax-rule extraction | $0.35 / $0.75 |
-| Jev (optional) | Calibrated yes/no and pick-one decisions, tried in shadow mode first | $0.042 (input) |
+The registry is `backend/router/models.yaml` (2026-12-14). Providers: Cloudflare Workers AI (free plan), Amazon Bedrock, and Vercel AI Gateway for free-credit models only. The direct Claude API is commented out: Claude runs through Bedrock only.
 
-The tax-rule checker is from a different model family on purpose: models from the same family tend to make the same mistakes. Skip Opus (nothing here needs it), China-hosted APIs (this is household financial data), and any free tier whose terms let it use your data.
+| Model | Routes | Used for |
+| --- | --- | --- |
+| Gemma 4 26B-A4B | Workers AI, then Vercel | First try for routine parsing, categorizing, dictation intent, email triage |
+| gpt-oss-120b | Workers AI, Vercel, Bedrock | Next step for routine tasks; independent tax-rule check |
+| Nemotron Nano 3 30B, Qwen3-Next 80B-A3B | Bedrock | Open-weights fallbacks for routine tasks |
+| gpt-5-nano | Vercel | Last cheap fallback |
+| Qwen3-embedding-0.6b, Whisper large-v3-turbo | Workers AI | Similar-payee lookup; transcription |
+| Claude Haiku 5.5 | Bedrock | Step-up for anything uncertain; daily agent pass; chat |
+| Claude Sonnet 5.5 | Bedrock | Think harder, weekly review, tax-rule drafting, SMS template and Tally mapping drafts |
+| GPT-6 Luna, GPT-6 Sol | Bedrock | Alternatives listed after Haiku and Sonnet, same prices |
+| Cloudflare Clef 2, Clef | Workers AI | System 1 decisions (chips, card order, look-alike groups); the rules take over once the free daily quota is used |
+
+Jev and Qwen3-30B were removed (Jev has no working route; Cloudflare retired Qwen3-30B). The tax-rule checker is from a different model family on purpose. Skip China-hosted APIs and any free tier or "-free" promo model whose terms let it train on your data; every Vercel call disallows prompt training.
+
+**Backfill.** Reading past history once produced more model work than the free quota allows, so a backfill's model work for old items is done by a Claude session through an external worker (`cmd/backfillworker`, `/external/*`), checked and filed exactly like a model's answer. No local LLMs for now.
 
 ### Which model each task uses
 
 | Task | Order of attempts |
 | --- | --- |
-| SMS or notification the templates don't recognize | Qwen3, then Haiku |
-| Category | Merchant memory, then the nearest confirmed example by embedding, then Qwen3, then Haiku |
+| SMS or notification the txnTracker engine and templates don't recognize; email triage; category; dictation intent | Merchant memory and rules first, then Gemma 4, gpt-oss, Nemotron, Qwen3-Next, gpt-5-nano, Haiku, GPT-6 Luna |
 | Who made the payment | No model: phone signals and patterns, then ask the account manager |
 | Splitwise, refund and settlement matching | Deterministic scorer, then Haiku for borderline cases |
-| Dictation | Whisper, then Qwen3 for intent, then Haiku if unsure |
+| Dictation | Whisper, then the routine chain for intent |
 | Booking and bill emails | Template, then Haiku |
-| Daily agent pass and digest | Haiku |
-| Chat | Haiku, then Sonnet when you tap "think harder" or the question needs several steps |
-| Weekly review | Sonnet |
-| Tax-rule drafting | Sonnet extracts, gpt-oss-120b checks independently, you approve |
+| Daily agent pass, chat | Haiku, then Sonnet |
+| Think harder, weekly review | Sonnet |
+| System 1 decisions | Clef 2, Clef, then the rules |
+| Spend analytics, jump alerts, kudos | No model |
+| Tax-rule drafting (only with `TAX_FEATURES`) | Sonnet extracts, gpt-oss-120b checks independently, you approve |
 | SMS template drafting, Tally mapping proposals | Sonnet, you approve |
 
 ### How the router decides
@@ -184,7 +207,7 @@ The tax-rule checker is from a different model family on purpose: models from th
 4. **Validating.** Output must match the schema, and every amount, date and reference it extracts must appear literally in the source text. If validation fails, the model errors, or confidence is low, the next candidate runs. If every candidate fails on a money task, you're asked; nothing is guessed.
 5. **Learning.** Every answer you confirm or edit becomes a labelled example. 5% of live calls also run a cheaper candidate in shadow mode, where its answer is scored but never used. After 200 or more examples at or above the floor, it's promoted automatically for context and text tasks. Money tasks need your approval. A model whose score drops after a provider update is demoted automatically.
 6. **Budgets.**
-   - Each provider has a monthly cap. Past 80%, text tasks drop to cheaper models.
+   - Each provider has a monthly cap (Workers AI $2, Bedrock $5, Vercel $5 = its free credit). Past 80%, text tasks drop to cheaper models. There is no overall AI budget cap for now, but cost is logged per task and member (`model_cost`).
    - Money tasks never drop below their floor. Their items wait for you instead.
    - Every call is logged with its model, tokens, cost, latency and outcome. The weekly digest shows the totals.
 
@@ -342,13 +365,15 @@ Once a week it gives a 2-minute review of what changed, what's due and what need
 | Core | Capture, nudge, categorize, Splitwise sync and matching, settlements with UPI pay, dictation |
 | Core | Refunds: failed payments, cancellations and returns, with follow-up drafts |
 | Core | Card bills and due dates; subscription and autopay tracking |
-| Core | Trips and contexts from bookings and location, with budget burn ("70% spent, 3 days left") |
+| Core | Budgets of any kind (trip, event, wedding, project, renovation) from bookings and location, with budget burn ("70% spent, 3 days left") |
+| Core | Spend analytics: spends apart from obligations, category jumps flagged for review, kudos when spending drops |
+| Core | Family loans and running accounts, Splitwise splits with friends |
 | Next | Return windows and warranties from invoices; orders charged but not delivered |
 | Next | 30-day cash-flow forecast; sinking funds for annual costs; "can I afford X" |
 | Next | Cash lent or borrowed outside Splitwise; shared subscriptions |
 | Next | Anomalies: duplicate charges, unknown merchants, unusual amounts |
 | Investments | Lots and capital gains across brokers, missed SIPs, IPO refunds still blocked, allocation drift |
-| Tax | Advance-tax dates, AIS/26AS cross-check, year-end filing pack |
+| CA inputs | AIS cross-check, a year-end data pack for the CA (gains, dividends, TDS, documents). Advance-tax and tax calculations are built but off (`TAX_FEATURES`) |
 | Later | Card reward points and expiry, which card to use, annual-fee waiver progress; a receipt vault; insurance and KYC renewals; developer and cloud spend |
 
 **Out of scope:** moving money on its own, placing trades, holding bank credentials, and recommending specific investments.
@@ -411,7 +436,12 @@ Kairav's full list (2026-12-07). ★ marks his priorities. Each item names the w
 - A 30-day cash-flow forecast from bills, SIPs and subscriptions against your balance (N2).
 - Sinking funds for annual costs like insurance, domains and card fees, plus savings goals (N2).
 
-**Investments and tax**
+**Analytics** (Kairav 2026-12-14)
+
+- ★ Easy-to-read spending in the app (Spending: this week and month against usual), spends and obligations kept apart.
+- ★ A card when a category jumps ("food is 1.8× usual this week"), with See what changed, It's expected, It's an obligation; kudos when a week or month comes in lower or a category is back to usual. Cards come to the member; nothing needs looking up.
+
+**Investments and CA inputs** (tax calculations off behind `TAX_FEATURES`; the inputs keep flowing)
 
 - Missed SIPs, dividends that never arrived, and IPO money still blocked after a non-allotment (N3).
 - Advance-tax dates (T1), and mismatches between your ledger and AIS/26AS (N3).
@@ -473,7 +503,7 @@ Access is enforced in the database with Postgres row-level security keyed on mem
 
 ## Cost estimate
 
-The chosen setup costs **about $****0.25**** a month** with Haiku answering agent and chat, or **about $****5** with Sonnet. Everything else stays inside free tiers: Cloud Run, Neon, Cloud Scheduler, Workers AI and R2. Your home machine only stores backups, so it adds nothing.
+The original estimate was **about $0.25 a month** with Haiku answering agent and chat, or **about $5** with Sonnet. Claude now runs through Bedrock at the same prices, capped at $5 a month there; Vercel is capped at its $5 free credit; Workers AI stays on the free plan (System 1 stops for the day when the quota is used). Everything else stays inside free tiers: Cloud Run, Neon, Cloud Scheduler and R2. GCP Secret Manager stays free by bundling secrets into one secret.
 
 **Assumptions:** 400 transactions a month, 300 parsed emails, 30 minutes of dictation, 100 questions, and one daily agent pass. Prices are list prices as of December 2026, at about ₹85–90 per dollar.
 
@@ -504,10 +534,10 @@ The chosen setup costs **about $****0.25**** a month** with Haiku answering agen
 | P2 Learning | Confidence gate, merchant memory, LLM fallback, Gmail intake, evening digest | At least 60% auto-posted with under 2% edited |
 | P3 People and pay | Contacts and UPI IDs, attribution and routing, family and Splitwise settlements | UPI flow works in each app you use; every Splitwise item matched or explained |
 | P4 Context | Dictation, trips and contexts, bookings, refunds, card bills, subscriptions | One real budgeted context (a trip, event, project or renovation) tagged at least 90% correctly, and no refund missed |
-| P5 Investments and tax | Lots, multi-broker capital gains, advance tax, filing pack | Last financial year matches broker P&L to the paisa |
+| P5 Investments and tax | Lots, multi-broker capital gains, advance tax, filing pack (tax calculations now off behind `TAX_FEATURES`; CA inputs stay on) | Last financial year matches broker P&L to the paisa |
 | P6 Accounting export (last stage, or a separate project) | Quarterly Tally export: you approve the account mapping and each voucher batch before import | Tally trial balance matches the checked Beancount books for the quarter |
 
-Each phase starts only after the previous gate passes.
+P0–P5 and the later packages (A1–A3, X1, C1–C4, H1, F1–F2, N1–N4, L1, System 1, spend analytics) are built; the exit gates still need real usage and are logged in docs/PROGRESS.md. Kairav lets Claude build ahead of the gates and merge its own PRs once CI is green. In progress (2026-12-14): family-wide custom categories, A3 tuning on real data, and the backfill run.
 
 Capture and nudges come first because every later feature depends on complete data. Investments and tax come last because statements and your broker already cover them.
 
@@ -527,10 +557,14 @@ Capture and nudges come first because every later feature depends on complete da
 - **Too many nudges.** Measure response time per kind and auto-silence any kind you consistently ignore.
 - **Misreading tax law.** Use golden tests, an AIS cross-check, and a yearly CA review of the rule set before filing.
 
-**Open decisions** (defaults in brackets)
+**Decisions taken**
 
-- [ ] Backend language (Python; Go if you prefer it)
-- [ ] Hosting: decided. Cloud Run + Neon + R2, with the home machine for backups only
-- [ ] Email intake (Gmail API sign-in per mailbox, two-pass money triage)
+- [x] Backend language: Go (2026-12-02).
+- [x] Hosting: Cloud Run (asia-southeast1) + Neon + R2, home machine for backups only.
+- [x] Email intake: Gmail API sign-in per mailbox, two-pass money triage (2026-12-05).
+- [x] Tax calculations off behind `TAX_FEATURES`; CA inputs stay on (2026-12-14).
+- [x] Beancount nightly books check: built.
+
+**Open**
+
 - [ ] Background location (only when an alert arrives; always-on only if trip detection needs it)
-- [ ] Beancount export for audit and reporting (optional, after P2)

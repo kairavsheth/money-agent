@@ -3,11 +3,21 @@
 A money agent for one household (several members, each with their own phone), made of two parts:
 
 - **Android app** (`android/`): reads bank SMS and app notifications, nudges the owner for context the moment a transaction lands, takes dictation, and opens UPI apps with payments prefilled.
-- **Backend** (`backend/`): keeps a double-entry ledger, syncs email and Splitwise, tracks trips and obligations, computes tax, and runs the agent.
+- **Backend** (`backend/`): keeps a double-entry ledger, syncs email and Splitwise, tracks budgets, obligations, people and investments, works out spend analytics, keeps the data a CA needs, and runs the agent.
+
+## Guiding principle
+
+Kairav's goal (2026-12-14, full text in docs/spec.md, Goal): a holistic financial secretary for the household. It cuts the effort of tracking expenses, budgets and accounts; remembers all money activity that has happened and all that is pending; takes input on its own with minimal interaction; reports simply and alerts. It automates the account maths and outputs everything a CA needs (tax calculations are set aside for now). It tracks and calculates investments, family loans and running settlements, and splits with friends. Analytics come to the member: sudden jumps in a category are flagged for review, drops get kudos, and spends (avoidable) are kept apart from obligations (unavoidable).
+
+Check every change against it:
+
+- Does it remove a step for the member, or add one? Prefer finding facts in SMS, mail, statements and Splitwise over asking. Ask only through cards, with one sure chip, a few likely ones, or words.
+- Does it remember something the household would otherwise have to keep in their heads?
+- Does it come to the member as a card, instead of waiting on a screen they must open?
 
 Sources of truth, in order:
 
-1. The product spec doc: *Money agent: product and system spec*. It covers what to build and why.
+1. The product spec: `docs/spec.md`. It covers what to build and why.
 2. `schema.sql`: data shapes.
 3. This file: how to build it.
 
@@ -35,23 +45,24 @@ If they disagree, stop and ask the owner.
     - Every read is filtered by what the requesting member may see: accounts they own, manage or use, accounts shared with them, and transactions where they paid, spent or benefited.
     - This is enforced with Postgres row-level security keyed on a session variable for the member, not only in app code. The admin gets no implicit access to other members' private accounts.
 12. **Three facts per transaction.** Every ledger entry from an account gets a `txn_attribution`: `paid_from_account`, `spent_by_member`, `spent_for` (a member, `family`, or `shared`). Balances between members are derived from these facts plus `settlement_policy`. Never post them by hand.
-13. **Transfers between household accounts are not income or spending.** Pair the debit and the credit and post one transfer entry. A household transfer that can't be paired stays a proposal until it is.
+13. **Transfers between household accounts are not income or spending.** Pair the debit and the credit and post one transfer entry. A household transfer that can't be paired stays a proposal until it is. Card bill payments are transfers too.
+14. **Read a payment's current lines with `entry_lines(entry_id)`**, never the head entry's own postings: edits and reversals are separate entries grouped by raw event (`ledger.Reverse` keeps the original's date and raw event).
+15. **Spends and obligations stay apart.** Analytics, jump alerts and kudos look at voluntary spends only (`backend/spending`); obligations are never a target to reduce.
+16. **Tax calculations are behind `TAX_FEATURES`** (`backend/features`, off). With it off, no tax cards, jobs, routes or agent tool; the inputs a CA needs (holdings, sales, SIPs, dividends, TDS, AIS, the data pack) are still collected and shown.
 
 ## Stack
 
 | Part | Choice |
 | --- | --- |
 | Android | Kotlin, Jetpack Compose, Room + SQLCipher, WorkManager, Hilt, minSdk 29, target current. Sideloaded, never published to Play |
-| Backend | Go (version pinned in `go.mod`), standard `net/http`, `pgx` for Postgres, one container on Google Cloud Run (asia-south1), scales to zero. No long-running worker: periodic work runs through `POST /tick`. The nightly books check runs `bean-check` (Python Beancount) as a subprocess in the same container |
+| Backend | Go (version pinned in `go.mod`), standard `net/http`, `pgx` for Postgres, one container on Google Cloud Run (asia-southeast1, Singapore, next to Neon; https://money.nitinsheth.com), scales to zero, deployed by GitHub Actions. No long-running worker: periodic work runs through `POST /tick`. The nightly books check runs `bean-check` (Python Beancount) as a subprocess in the same container |
 | Database | Neon Postgres (free plan) is the only database. Enable `btree_gist` (and `pgvector` when semantic search lands) in P0 and confirm both are available |
 | Files | Cloudflare R2: raw emails, statement PDFs, dictation audio. Postgres stores pointers only |
 | Scheduling | One Cloud Scheduler job calls `/tick` every 15 minutes (OIDC-authenticated) |
 | Backups | Nightly encrypted `pg_dump` to R2 from `/tick`. The owner's home machine pulls a copy. The home machine does no other work |
 | Email intake | Gmail API, read-only scope, through the owner's External Google OAuth client (published, unverified; owner's choice on 2026-12-05). Anyone in the household links any number of mailboxes (personal, shared, alias-per-member); `/tick` triages each new message on sender and subject and fetches only money mail. Forwarding and the Cloudflare Email Worker were removed |
 | Push | FCM from server to phone |
-| Models | Chosen per call by `backend/router` from `models.yaml` and `tasks.yaml` (see Model routing). Initial set: Workers AI Gemma 4 26B-A4B (replaced Qwen3-30B-A3B, retired by Cloudflare 2026-11-20), Qwen3-embedding-0.6b, Whisper large-v3-turbo, gpt-oss-120b (tax-rule checker); Claude Haiku 5.5, Claude Sonnet 5.5 (Claude API, and the same models through Amazon Bedrock); Vercel AI Gateway as the backup route of Gemma, gpt-oss and the embeddings and a third Claude route, always with prompt training disallowed; System One decision models Cloudflare Clef then TypeSafe Jev on Workers AI for System 1 (`backend/system1`) |
-
-The owner switched the backend from Python to Go on 2026-12-02. Everything else is unchanged.
+| Models | Chosen per call by `backend/router` from `models.yaml` and `tasks.yaml` (see Model routing). Providers: Workers AI (free plan: Gemma 4 26B-A4B, gpt-oss-120b, Qwen3-embedding-0.6b, Whisper large-v3-turbo, Clef 2 and Clef for System 1), Amazon Bedrock (Claude Haiku 5.5 and Sonnet 5.5, GPT-6 Luna and Sol, gpt-oss-120b, Nemotron Nano 3 30B, Qwen3-Next 80B-A3B) and Vercel AI Gateway (free-credit models only: Gemma, gpt-oss, gpt-5-nano; prompt training always disallowed). The direct Claude API provider is commented out: Claude runs through Bedrock only. Jev and Qwen3-30B are removed. A backfill's model work for old items is done by a Claude session through `cmd/backfillworker`; no local LLMs |
 
 ## Layout
 
@@ -63,7 +74,7 @@ android/
   people/       contacts, UPI IDs, upi:// link builder, settle-up flow
   context/      last-known location, place clusters, active-context cache
   sync/         device auth, event queue, FCM handler
-  ui/           Inbox, Timeline, People, Contexts, Reminders, Ask, Settings
+  ui/           Home cards, History, Ask; menu: Spending, Coming up, Budgets and goals, People, Accounts and cards, Investments, Family info, Settings
 backend/
   ingest/       device events, email, Splitwise sync, statement and CAS importers, contract-note CLI bridge
   parsers/      templates, LLM fallback, template promotion
@@ -235,7 +246,10 @@ All requests are HTTPS to the Cloud Run service. Every phone request is signed w
   - Every figure it states comes from a tool; an answer or card naming a rupee figure no tool returned goes back to the model.
   - Tools: `sql_read` (read-only role, views only), `propose_txn`, `propose_split`, `upsert_context`, `open_obligation`, `close_obligation`, `schedule_reminder`, `draft_email`, `explain_tax_run`, `ask_user`.
   - Every call is written to `agent_log`. Context-lane writes can be undone from the app.
-- **tax**
+- **spending**
+  - Spends against usual (median of the prior 8 weeks or 3 months), jump and kudos cards from the daily `spending` job: rules and arithmetic on History rows read as the member, no model. Budget-tagged spends are watched by their budget, not here.
+  - New categories need a default class in `DefaultClass`; the household overrides it in `spend_class`.
+- **tax** (only with `TAX_FEATURES=on`)
   - Pure and deterministic.
   - F&O is business income, handled on a separate path.
   - Classification comes from `cg.classify` and the instrument's facts, never from a hardcoded switch on asset type.
@@ -293,13 +307,13 @@ No code calls a model provider directly. Everything goes through `router.run(tas
 Kairav, 2026-12-11 (design doc "System 1 model driving the app UI"). Stages A to E are built (C, D, E in migration 230).
 
 - **Graph**: one Postgres edge table, `assoc` (migration 210), of decayed counts (60-day half-life): merchant → category, for, person, group, plan, account; place → plan, merchant; person → group; merchant ↔ merchant (same member, same day). A trigger on `txn_proposal` updates it in the same transaction as each filing, and takes a re-filed answer's old edges back out. No graph database. Embeddings (`embed_text`, stored as `real[]` in `merchant_embedding`) only find similar payees for a payee never filed.
-- **Decisions**: router task `s1_decide` (kind `decide`, capability `decisions`): Clef, then Jev, both on Workers AI, then the rules. The model gets a state built in Go from the graph and typed questions (choice, yes/no, score) and returns only probabilities over the ids it was given; unknown ids are dropped and Go fills every label and figure.
+- **Decisions**: router task `s1_decide` (kind `decide`, capability `decisions`): Clef 2, then Clef, both on Workers AI, then the rules. Workers AI stays on the free plan (Kairav, 2026-12-14): when the daily quota is used, the rules decide. The model gets a state built in Go from the graph and typed questions (choice, yes/no, score) and returns only probabilities over the ids it was given; unknown ids are dropped and Go fills every label and figure.
 - **Ahead of time**: decisions run after a phone's `POST /events` and `POST /cards/events` commit, and in the `system1` /tick job (catch-up, embeddings, card order). Home only reads `s1_decision` and `s1_order` and never waits on a model.
 - **Live straight away**: chips (top answer ≥ 0.85 is one chip, else up to 3 of ≥ 0.10 covering 0.85), card order below the pinned safety band (score per card, stored with 0.08 hysteresis so nothing flickers), and look-alike grouping. Every card keeps its reply box. A payment without a stored decision, or one whose answers are no longer candidates, gets the counting rules.
 - **Auto-fill (C)**: the `system1` job tallies, per slot (category, for, split, plan), the latest 60 answers System 1 was ≥ 0.95 sure of against what was filed (`s1_trust`). A slot is trusted at ≥ 30 checked and ≥ 95% right. Then a ≥ 0.95 answer for it comes as a sure step (filled, shown, changeable; `ask.auto` names the slots) and chips that disagree go. Nothing is filed without the member's tap.
 - **Agent notes (D)**: the agent's `note_payee` tool (also nudged in the evening pass) adds `note` edges (merchant → category, for). System 1 sees them in the state and the noted category becomes a candidate answer. Each note is an agent action: listed in `GET /agent/actions`, undone with `POST /agent/actions/{id}/undo`.
 - **Payment page (E)**: the non-urgent editors (plan, Splitwise, people) are ordered by how often the payee is split or put in a plan in the graph. Urgent ones (open question, split missing on Splitwise) stay first.
-- **Jev** is disabled in models.yaml: `@cf/typesafe/jev` answers 400 No route. Find the real id before turning it on.
+- **Jev** was removed from the registry and `s1_decide` (no working route on Workers AI).
 - **Logging**: `s1_decision` keeps the state, candidates, probabilities, what Go showed and what the member filed. Calls name the member in their subject (`s1:m<member>:...`), so `model_cost` shows System 1's cost per member.
 
 ## Tax rule system
@@ -334,12 +348,14 @@ Seeds in `schema.sql` are unverified drafts that cannot be activated until real 
 | P2 Learning | Gate, merchant memory, LLM fallback, email intake, evening digest | At least 60% auto-posted with under 2% edited |
 | P3 People and pay | Contacts and UPI IDs, pay/settle links, Splitwise matching, attribution and routing across phones, family settlements and household transfer pairing | UPI flow verified in each UPI app the owner uses; every Splitwise item matched or explained; one month of household balances agreed by every member |
 | P4 Context | Dictation, contexts and trips, bookings, refunds, card bills, subscriptions, cash floats, household bill ownership, family deadline calendar | One real budgeted context (a trip, event, project or renovation) tagged at least 90% correctly; no refund missed |
-| P5 Investments and tax | CAS import (moved from P0 on 2026-12-03), lots, multi-broker gains, harvesting nudges for each member, family portfolio, advance tax, filing pack per legal owner | Last FY matches broker P&L to the paisa or each diff is explained |
+| P5 Investments and tax | CAS import (moved from P0 on 2026-12-03), lots, multi-broker gains, family portfolio, advance tax, filing pack per legal owner. Tax calculations now off behind `TAX_FEATURES`; harvesting nudges out of scope | Last FY matches broker P&L to the paisa or each diff is explained |
 | P6 Accounting export (last stage, or a separate project) | Quarterly Tally export on the home machine: mapping review, voucher batches the owner approves and imports | Tally trial balance matches the checked Beancount books for the quarter |
 
-## Later (not scheduled)
+## Built after the phases, and what's next
 
-Allowances and money requests, domestic staff, loans and gift ledger, delegation, tax-relevant family flags. (Medical claims and emergency information: built, L1.)
+Built (2026-12-14): agent loop and Ask (A1, A2), shared payments and "Ask Dad" (X1), refunds and odd charges (C1), subscriptions and mandates (C2), returns and warranties (C3), card statements (C4), bills and deadlines (H1), pocket money and requests (F1), staff and cash (F2), loans and gifts (N1), forecast and goals (N2), SIPs, dividends, IPOs, AIS (N3), email drafts (N4), medical claims and emergency info (L1), joint accounts, System 1 (A–E), the one-pass classifier and sources health, spend analytics, the 8-entry menu, ledger current lines.
+
+Next: family-wide custom categories (in progress), A3 card tuning on real data, the backfill run. Not scheduled: tax-relevant family flags.
 
 Deferred until the app is shared beyond this household: scam watch for older members, and a simple large-text mode in Indian languages.
 
@@ -351,8 +367,9 @@ Deferred until the app is shared beyond this household: scam watch for older mem
 
 ## Cost guardrails
 
-- Set a Google Cloud budget alert (around ₹100 a month), an Anthropic API spend limit and, if Bedrock is used, an AWS budget alert.
-- Alert when Neon CU-hours pass 70% of the monthly allowance, or Workers AI passes 70% of its daily neurons.
+- Set a Google Cloud budget alert (around ₹100 a month) and an AWS budget alert for Bedrock. Provider caps in `models.yaml`: Workers AI $2, Bedrock $5, Vercel $5 (its free credit, so it never bills). No overall AI cap for now; keep test spend low and read cost per task and member from `model_cost`.
+- Workers AI stays on the free plan; System 1 falls back to rules once the daily neurons are used. Alert when Neon CU-hours pass 70% of the monthly allowance.
+- GCP Secret Manager stays on the free tier: bundle secrets into one secret (`BACKEND_ENV`), never one per key.
 - Keep everything exportable (pg_dump, R2 objects) so any free tier can be left in an afternoon.
 
 ## Working agreements for coding agents
@@ -361,5 +378,6 @@ Deferred until the app is shared beyond this household: scam watch for older mem
 - Don't edit `schema.sql` after P0. Add numbered migrations instead.
 - Never write to `rule_version` with ad-hoc SQL.
 - If a rule or a requirement is unclear, stop and ask. Don't guess.
-- Keep PRs small and work on one phase at a time. Don't start a phase until the previous phase's exit check passes.
+- Keep PRs small. Exit checks need real usage, so building ahead of them is fine (Kairav, 2026-12-03); log what is still unverified in docs/PROGRESS.md. Claude may merge its own PRs once CI is green.
+- Never copy code from kairavsheth/tally-integration except for contract-note imports. SMS reading uses the engine from kairavsheth/txnTracker.
 - Ask before adding a permission, a third-party SDK or a network destination.
