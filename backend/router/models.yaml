@@ -24,11 +24,11 @@ providers:
   - name: bedrock             # Amazon Bedrock; BEDROCK_API_KEY or BEDROCK_ACCESS_KEY_ID + BEDROCK_SECRET_ACCESS_KEY; BEDROCK_REGION
     monthly_cap_usd: "5"
   # Vercel AI Gateway; AI_GATEWAY_API_KEY. Only models its free credit covers (Kairav, 2026-12-14;
-  # vercel.com/ai-gateway/models?freeTier=true): today that is Qwen 4 35B A3B alone. GPT, Gemma,
-  # gpt-oss and embedding models are not covered, so they have no gateway route. Every call asks for
-  # vendors that don't train on prompts (disallowPromptTraining). The "-free" promo models (e.g.
-  # nvidia/nemotron-3.5-lightning-free) may keep prompts for training: never list them for bank data.
-  # The cap matches the $5 of free credit a month, so it never bills.
+  # vercel.com/ai-gateway/models, Free Credit filter): Gemma 4 26B, gpt-oss-120b/20b and the GPT-4/5
+  # small models are on it; GPT-6 and the Qwen3 embeddings are not. Backup route after Workers AI.
+  # Every call asks for vendors that don't train on prompts (disallowPromptTraining). The "-free"
+  # promo models (e.g. nvidia/nemotron-3.5-lightning-free) may keep prompts for training: never list
+  # them for bank data. The cap matches the $5 of free credit a month, so it never bills.
   - name: vercel
     monthly_cap_usd: "5"
 
@@ -37,8 +37,15 @@ models:
   # (only Gemma 3 is, and Gemma 3 27B runs on to max_tokens under a JSON schema), so the open-weights
   # models below are the Bedrock step after it.
   - id: gemma-4-26b-a4b
-    provider: workers_ai
-    endpoint: "@cf/google/gemma-4-26b-a4b-it"
+    routes:                   # Workers AI first; the gateway when Workers AI fails or is out of neurons
+      - provider: workers_ai
+        endpoint: "@cf/google/gemma-4-26b-a4b-it"
+      - provider: vercel
+        endpoint: google/gemma-4-26b-a4b-it
+        price_in: "0.15"
+        price_out: "0.60"
+        quota: {requests_per_minute: 60}
+        privacy: {region: us, retention: "gateway: no prompt training"}
     price_in: "0.10"
     price_out: "0.30"
     context_tokens: 256000
@@ -49,7 +56,7 @@ models:
     latency_ms: 2000
 
   - id: qwen3-embedding-0.6b
-    provider: workers_ai      # no free-credit embedding model on the gateway
+    provider: workers_ai      # no gateway route: not on the gateway's free-credit list
     endpoint: "@cf/qwen/qwen3-embedding-0.6b"
     price_in: "0.012"
     price_out: "0"
@@ -76,6 +83,12 @@ models:
     routes:
       - provider: workers_ai
         endpoint: "@cf/openai/gpt-oss-120b"
+      - provider: vercel
+        endpoint: openai/gpt-oss-120b
+        price_in: "0.10"
+        price_out: "0.50"
+        quota: {requests_per_minute: 60}
+        privacy: {region: us, retention: "gateway: no prompt training"}
       - provider: bedrock     # Mumbai on-demand; ignores the JSON schema at times, the object is cut out
         endpoint: openai.gpt-oss-120b-1:0
         price_in: "0.18"
@@ -144,24 +157,24 @@ models:
     status: active
     latency_ms: 2500
 
-  # The gateway's only free-credit text model that doesn't train on prompts (free-tier list checked
-  # 2026-12-14; no GPT, Gemma or gpt-oss model is on it). Served by Alibaba (China). JSON only: the
-  # gateway's tool loop is wired for Claude alone.
-  - id: qwen4-35b-a3b
+  # Cheapest GPT on the gateway's free credit, a backup for the JSON tasks when Workers AI and
+  # Bedrock both fail.
+  # JSON only: the gateway's tool loop is wired for Claude alone.
+  - id: gpt-5-nano
     provider: vercel
-    endpoint: alibaba/qwen4-35b-a3b
-    price_in: "0.06"
-    price_out: "0.36"
-    context_tokens: 1000000
+    endpoint: openai/gpt-5-nano
+    price_in: "0.05"
+    price_out: "0.40"
+    context_tokens: 400000
     capabilities: [json_schema, reasoning, long_context]
-    privacy: {region: cn, retention: "gateway: no prompt training"}
+    privacy: {region: us, retention: "gateway: no prompt training"}
     quota: {requests_per_minute: 60}
     status: active
-    latency_ms: 2500
+    latency_ms: 4000
 
   # Frontier GPT alternatives to the Claude models, at the same prices: GPT-6 Luna for Haiku, GPT-6
   # Sol for Sonnet. Bedrock global profiles (JSON schema and tools passed a live check 2026-12-14).
-  # Not on the gateway: GPT models aren't covered by its free credit.
+  # No gateway route: GPT-6 isn't covered by the gateway's free credit.
   - id: gpt-6-luna
     provider: bedrock
     endpoint: global.openai.gpt-6-luna

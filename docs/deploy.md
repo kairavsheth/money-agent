@@ -376,12 +376,13 @@ times out meanwhile falls through to the next route or model as usual.
 
 ## Vercel AI Gateway (optional AI provider)
 
-One key reaches many vendors; every Vercel team gets USD 5 of free gateway credit a month, but only
-for the models on the free-credit list (vercel.com/ai-gateway/models?freeTier=true). No GPT, Gemma,
-gpt-oss or embedding model is on it, so `backend/router/models.yaml` lists only Qwen 4 35B A3B on the
-gateway: a cheap JSON backup for the high-volume tasks after Workers AI and Bedrock. It is served by
-Alibaba (China) under the no-training flag. The `vercel` provider cap is USD 5, the free credit, so it
-never bills on its own. Check the free list again before adding a gateway model.
+One key reaches many vendors; every Vercel team gets USD 5 of free gateway credit a month, for the
+models marked Free Credit on vercel.com/ai-gateway/models. Only those go in
+`backend/router/models.yaml`: the gateway is the backup route of Gemma 4 26B and gpt-oss-120b (Workers
+AI first, so it takes over when Workers AI is out of its daily neurons, errors or rate limits), and
+the only route of GPT-5 nano, a cheap JSON backup. GPT-6 and the Qwen3 embeddings are not on the free
+list and have no gateway route. The `vercel` provider cap is USD 5, the free credit, so it never
+bills on its own.
 
 Every call sets `providerOptions.gateway.disallowPromptTraining`, so the gateway only routes to
 vendors that don't train on prompts (for Gemma it skips Novita, for example); a model with no such

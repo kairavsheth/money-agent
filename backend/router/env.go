@@ -16,8 +16,8 @@ import (
 //	WORKERS_AI_ACCOUNT_ID, WORKERS_AI_TOKEN   Cloudflare Workers AI (Gemma 4, embeddings, Whisper, gpt-oss, Clef)
 //	BEDROCK_API_KEY, or                       Amazon Bedrock (Claude, GPT-6, gpt-oss, open weights); BEDROCK_REGION
 //	BEDROCK_ACCESS_KEY_ID + BEDROCK_SECRET_ACCESS_KEY (+ BEDROCK_SESSION_TOKEN)   defaults to ap-south-1
-//	AI_GATEWAY_API_KEY                        Vercel AI Gateway (free-credit models only: Qwen 4 35B A3B);
-//	                                          AI_GATEWAY_ZDR=1 also demands zero retention
+//	AI_GATEWAY_API_KEY                        Vercel AI Gateway, free-credit models only (Gemma, gpt-oss,
+//	                                          GPT-5 nano); AI_GATEWAY_ZDR=1 also demands zero retention
 func FromEnv(getenv func(string) string, sys *pgxpool.Pool, log *slog.Logger) (*Router, error) {
 	cfg, err := DefaultConfig()
 	if err != nil {

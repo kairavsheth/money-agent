@@ -163,10 +163,11 @@ func TestDefaultConfigClaudeRoutes(t *testing.T) {
 		}
 	}
 	for id, want := range map[string][]string{
-		"gpt-oss-120b":  {"workers_ai", "bedrock"},
-		"gpt-6-luna":    {"bedrock"},
-		"gpt-6-sol":     {"bedrock"},
-		"qwen4-35b-a3b": {"vercel"},
+		"gpt-oss-120b":    {"workers_ai", "vercel", "bedrock"},
+		"gemma-4-26b-a4b": {"workers_ai", "vercel"},
+		"gpt-6-luna":      {"bedrock"},
+		"gpt-6-sol":       {"bedrock"},
+		"gpt-5-nano":      {"vercel"},
 	} {
 		var got []string
 		for _, rt := range cfg.Models[id].Routes {
