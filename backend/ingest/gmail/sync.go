@@ -68,6 +68,10 @@ type SyncResult struct {
 	// More: mail is still queued or a look back still has pages, so the job should run again soon.
 	More bool           `json:"more,omitempty"`
 	Why  map[string]int `json:"why,omitempty"` // triage reasons, counted
+	// Moved / Dropped: stored mail moved to another member, or set aside as sent to an alias not
+	// read, after the mailbox's aliases changed.
+	Moved   int `json:"moved,omitempty"`
+	Dropped int `json:"dropped,omitempty"`
 }
 
 type conn struct {
@@ -84,6 +88,7 @@ type conn struct {
 	backfillBefore          *time.Time
 	backfillListed          int
 	coveredFrom             *time.Time
+	reattribute             bool
 	lastSynced              *time.Time
 	linkedAt                time.Time
 }
@@ -92,10 +97,10 @@ func (s *Syncer) load(ctx context.Context, id int64) (conn, error) {
 	var c conn
 	err := s.Sys.QueryRow(ctx, `SELECT id, household_id, linked_by, address, status, member_id, shared, refresh_token_sealed,
 			history_id, queue, backfill_after, backfill_page, backfill_done, last_synced_at, linked_at, backfill_before, backfill_listed,
-			covered_from
+			covered_from, reattribute
 		FROM gmail_connection WHERE id = $1`, id).Scan(&c.id, &c.household, &c.linkedBy, &c.address, &c.status, &c.member,
 		&c.shared, &c.sealed, &c.historyID, &c.queue, &c.backfillAfter, &c.backfillPage, &c.backfillDone, &c.lastSynced, &c.linkedAt,
-		&c.backfillBefore, &c.backfillListed, &c.coveredFrom)
+		&c.backfillBefore, &c.backfillListed, &c.coveredFrom, &c.reattribute)
 	return c, err
 }
 
@@ -124,6 +129,11 @@ func (s *Syncer) Sync(ctx context.Context, id int64, deadline time.Time) (res Sy
 	}
 	if s.Google == nil || len(s.Key) != 32 || s.Intake == nil {
 		return res, ErrNotConfigured
+	}
+	if c.reattribute {
+		if res.Moved, res.Dropped, err = s.Reattribute(ctx, c.id); err != nil {
+			return res, err
+		}
 	}
 	tok, err := secrets.OpenBytes(s.Key, tokenLabel(c.id), c.sealed)
 	if err != nil {
@@ -365,7 +375,7 @@ func (s *Syncer) rules(ctx context.Context, household int64) (Rules, error) {
 }
 
 func (s *Syncer) aliases(ctx context.Context, connID int64) (map[string]int64, error) {
-	rows, err := s.Sys.Query(ctx, `SELECT address, member_id FROM gmail_alias WHERE connection_id = $1`, connID)
+	rows, err := s.Sys.Query(ctx, `SELECT address, CASE WHEN skip THEN 0 ELSE member_id END FROM gmail_alias WHERE connection_id = $1`, connID)
 	if err != nil {
 		return nil, err
 	}
@@ -395,7 +405,7 @@ func unplus(addr string) string {
 
 // Recipient decides whose an email is: the first alias it was addressed to, else the mailbox's
 // member; a shared mailbox's mail that no alias claims is the household's (filed under the member
-// who linked it, unless the mailbox names one).
+// who linked it, unless the mailbox names one). Member 0: the first alias is one not to read.
 func Recipient(aliases map[string]int64, to []string, owner *int64, shared bool, linkedBy int64) (member int64, householdShared bool) {
 	for _, a := range Addresses(to) {
 		if m, ok := aliases[a]; ok {
@@ -453,6 +463,16 @@ func (s *Syncer) process(ctx context.Context, mb *Session, c conn, rules Rules, 
 				continue // deleted since it was listed
 			}
 			return nil, err
+		}
+		if m, _ := Recipient(aliases, h.To, c.member, c.shared, c.linkedBy); m == 0 {
+			// Sent to an alias the household doesn't read: dropped before anything is fetched.
+			res.Checked++
+			res.Skipped++
+			res.Why["alias not read"]++
+			if hasExt {
+				handedBack = append(handedBack, it.ID)
+			}
+			continue
 		}
 		if hasExt && it.State == external.StatePending {
 			continue // still waiting for the backfill processor (listed again by Gmail)

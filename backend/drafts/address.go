@@ -82,7 +82,7 @@ func Words(name string) []string {
 // aliasOrMailbox: the member's alias on the mailbox the mail reached (the address the sender knows
 // them by), else the mailbox's own address.
 const aliasOrMailbox = `COALESCE((SELECT a.address FROM gmail_alias a WHERE a.connection_id = e.gmail_connection_id
-		  AND a.member_id = e.member_id ORDER BY a.id LIMIT 1), e.envelope_to)`
+		  AND a.member_id = e.member_id AND NOT a.skip ORDER BY a.id LIMIT 1), e.envelope_to)`
 
 // ForName finds addresses from the household's stored mail whose sender names any of words.
 // member, when set, prefers mail that reached that member's mailbox.

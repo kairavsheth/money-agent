@@ -57,7 +57,9 @@ func (l *Linker) Configured() bool { return l != nil && l.Google != nil && len(l
 // Alias hands mail sent to Address (in a To, Cc or Delivered-To header) to MemberID.
 type Alias struct {
 	Address  string `json:"address"`
-	MemberID int64  `json:"member_id"`
+	MemberID int64  `json:"member_id"` // 0 when Skip
+	// Skip: mail sent to this address isn't read at all.
+	Skip bool `json:"skip,omitempty"`
 }
 
 // Mailbox is what the app shows about a linked mailbox.
@@ -277,7 +279,7 @@ func (l *Linker) load(ctx context.Context, where string, args ...any) ([]Mailbox
 		byID[ms[i].ID] = &ms[i]
 		ids[i] = ms[i].ID
 	}
-	rows, err = l.Sys.Query(ctx, `SELECT connection_id, address, member_id FROM gmail_alias WHERE connection_id = ANY($1) ORDER BY address`, ids)
+	rows, err = l.Sys.Query(ctx, `SELECT connection_id, address, COALESCE(member_id, 0), skip FROM gmail_alias WHERE connection_id = ANY($1) ORDER BY address`, ids)
 	if err != nil {
 		return nil, err
 	}
@@ -285,7 +287,7 @@ func (l *Linker) load(ctx context.Context, where string, args ...any) ([]Mailbox
 	for rows.Next() {
 		var cid int64
 		var a Alias
-		if err := rows.Scan(&cid, &a.Address, &a.MemberID); err != nil {
+		if err := rows.Scan(&cid, &a.Address, &a.MemberID, &a.Skip); err != nil {
 			return nil, err
 		}
 		byID[cid].Aliases = append(byID[cid].Aliases, a)
@@ -343,16 +345,25 @@ func (l *Linker) Edit(ctx context.Context, household, id int64, u Update) (Mailb
 			if _, err := tx.Exec(ctx, `DELETE FROM gmail_alias WHERE connection_id = $1`, id); err != nil {
 				return err
 			}
+			// Mail already stored follows the new aliases on the next read (Syncer.reattribute).
+			if _, err := tx.Exec(ctx, `UPDATE gmail_connection SET reattribute = true WHERE id = $1`, id); err != nil {
+				return err
+			}
 			for _, a := range *u.Aliases {
 				addr := strings.ToLower(strings.TrimSpace(a.Address))
 				if !strings.Contains(addr, "@") || strings.HasPrefix(addr, "@") || strings.HasSuffix(addr, "@") {
 					return fmt.Errorf("%w: %q is not an email address", ErrInvalid, a.Address)
 				}
-				if err := inHousehold(ctx, tx, household, a.MemberID); err != nil {
-					return err
+				var member *int64
+				if !a.Skip {
+					if err := inHousehold(ctx, tx, household, a.MemberID); err != nil {
+						return err
+					}
+					member = &a.MemberID
 				}
-				if _, err := tx.Exec(ctx, `INSERT INTO gmail_alias (household_id, connection_id, address, member_id) VALUES ($1, $2, $3, $4)
-					ON CONFLICT (connection_id, address) DO UPDATE SET member_id = EXCLUDED.member_id`, household, id, addr, a.MemberID); err != nil {
+				if _, err := tx.Exec(ctx, `INSERT INTO gmail_alias (household_id, connection_id, address, member_id, skip) VALUES ($1, $2, $3, $4, $5)
+					ON CONFLICT (connection_id, address) DO UPDATE SET member_id = EXCLUDED.member_id, skip = EXCLUDED.skip`,
+					household, id, addr, member, a.Skip); err != nil {
 					return err
 				}
 			}

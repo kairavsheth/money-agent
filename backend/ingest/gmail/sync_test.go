@@ -282,6 +282,29 @@ func TestSharedMailboxWithAliases(t *testing.T) {
 	if n != 2 {
 		t.Fatalf("dad sees %d emails", n)
 	}
+	// An alias added late moves the mail already read; an alias not read drops new mail before it
+	// is fetched.
+	aliases = []gmail.Alias{{Address: "dad.bank@family.example", MemberID: w.dad}, {Address: "subs@family.example", MemberID: w.dad},
+		{Address: "kairav.bank@family.example", Skip: true}}
+	mb, err = w.link.Edit(ctx, w.hh, mb.ID, gmail.Update{Aliases: &aliases})
+	w.must(err)
+	if !mb.Aliases[1].Skip || mb.Aliases[1].MemberID != 0 {
+		t.Fatalf("skip alias: %+v", mb.Aliases)
+	}
+	g.Add("a4", mail("alerts@icicibank.com", "kairav.bank@family.example", "Rs 900 debited from a/c XX2222", "a4", "Rs 900 debited."))
+	res, err := w.sync.Sync(ctx, mb.ID, far())
+	w.must(err)
+	if res.Moved != 1 {
+		t.Fatalf("moved %+v", res)
+	}
+	if m, sh := who("a3"); m != w.dad || sh {
+		t.Fatalf("moved to dad: %d %v", m, sh)
+	}
+	var stored int
+	w.must(w.d.Sys.QueryRow(ctx, `SELECT count(*) FROM email_message WHERE gmail_id = 'a4'`).Scan(&stored))
+	if stored != 0 || res.Why["alias not read"] != 1 {
+		t.Fatalf("skipped alias stored %d, %+v", stored, res)
+	}
 	// Relabel and hand it to Dad.
 	mb, err = w.link.Edit(ctx, w.hh, mb.ID, gmail.Update{Label: ptr("Family"), MemberID: &w.dad, Shared: ptr(false)})
 	w.must(err)

@@ -88,7 +88,7 @@ fun EmailScreen(vm: MainViewModel) {
                             },
                         style = MaterialTheme.typography.bodySmall,
                     )
-                    m.aliases.forEach { a -> Text("${a.address} → ${email.name(a.memberId)}", style = MaterialTheme.typography.bodySmall) }
+                    m.aliases.forEach { a -> Text("${a.address} → ${if (a.skip) "not read" else email.name(a.memberId)}", style = MaterialTheme.typography.bodySmall) }
                     Row {
                         if (m.status != "active") {
                             TextButton(onClick = { vm.linkGmail(GmailLinkRequest(connectionId = m.id), open) }, enabled = !busy) { Text("Sign in again") }
@@ -196,10 +196,10 @@ private fun EditMailboxDialog(m: Mailbox, email: MainViewModel.Email, onDismiss:
                 OutlinedTextField(label, { label = it }, label = { Text("Name") }, singleLine = true)
                 Text("Whose mail is it by default?", style = MaterialTheme.typography.bodyMedium)
                 OwnerChips(email, owner) { owner = it }
-                Text("Aliases: mail sent to these addresses belongs to that member.", style = MaterialTheme.typography.bodyMedium)
+                Text("Aliases: mail sent to these addresses belongs to that member, or isn't read at all.", style = MaterialTheme.typography.bodyMedium)
                 aliases.forEach { a ->
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("${a.address} → ${email.name(a.memberId)}", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                        Text("${a.address} → ${if (a.skip) "not read" else email.name(a.memberId)}", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
                         TextButton(onClick = { aliases = aliases - a }) { Text("Remove") }
                     }
                 }
@@ -208,11 +208,12 @@ private fun EditMailboxDialog(m: Mailbox, email: MainViewModel.Email, onDismiss:
                     email.members?.members?.forEach { mem ->
                         FilterChip(selected = aliasOwner == mem.id, onClick = { aliasOwner = mem.id }, label = { Text(email.name(mem.id)) })
                     }
+                    FilterChip(selected = aliasOwner == SKIP_ALIAS, onClick = { aliasOwner = SKIP_ALIAS }, label = { Text("Don't read") })
                 }
                 TextButton(
                     onClick = {
                         val who = aliasOwner ?: return@TextButton
-                        aliases = aliases.filter { it.address != newAlias.trim().lowercase() } + MailAlias(newAlias.trim().lowercase(), who)
+                        aliases = aliases.filter { it.address != newAlias.trim().lowercase() } + (if (who == SKIP_ALIAS) MailAlias(newAlias.trim().lowercase(), skip = true) else MailAlias(newAlias.trim().lowercase(), who))
                         newAlias = ""
                     },
                     enabled = newAlias.contains('@') && aliasOwner != null,
@@ -230,3 +231,6 @@ private fun EditMailboxDialog(m: Mailbox, email: MainViewModel.Email, onDismiss:
 
 private fun openBrowser(context: Context, url: String): Boolean =
     runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }.isSuccess
+
+/** The alias owner chip that means "don't read mail sent to this address". */
+private const val SKIP_ALIAS = -1L
