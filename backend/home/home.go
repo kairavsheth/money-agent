@@ -523,6 +523,17 @@ func inboxCards(it InboxItem, env Env) []Card {
 		}
 	case "statement_locked", "statement_unmatched", "statement_unreadable":
 		return []Card{statementCard(c, it, p)}
+	case "trades_unconfirmed":
+		c.Body, _ = p["body"].(string)
+		if lines, ok := p["lines"].([]any); ok {
+			for _, l := range lines {
+				if s, ok := l.(string); ok {
+					c.Body += "\n• " + s
+				}
+			}
+		}
+		c.Actions = []Action{dismiss(it.ID, "Got it", true)}
+		return []Card{c}
 	case "gmail_relink":
 		c.Actions = []Action{{Label: "Sign in again", Primary: true, Type: LinkGmail, Body: map[string]any{"connection_id": p["connection_id"]}},
 			dismiss(it.ID, "Not now", false)}
@@ -637,6 +648,8 @@ func tagFor(kind string) (string, int) {
 		return "Splitwise", 4
 	case "statement_locked", "statement_unmatched", "statement_unreadable":
 		return "Statement", 4
+	case "trades_unconfirmed":
+		return "Investments", 4
 	case "gmail_relink":
 		return "Email", 4
 	case "model_ask", "model_promotion", "gate_disabled", "gate_widened":

@@ -56,6 +56,17 @@ func Keep(ctx context.Context, q db.Q, hh, rawID, member int64, n Notice, now ti
 	return nil
 }
 
+// KeepAs is Keep under another ref than the message's (an emailed PDF's, "att:<id>"), so a notice the
+// email's text gave and one its attachment gives are both read.
+func KeepAs(ctx context.Context, q db.Q, hh, rawID, member int64, ref string, n Notice, now time.Time, res *Result) error {
+	res.Notices++
+	raw := rawID
+	if err := handle(ctx, q, hh, member, n, ref, &raw, nil, now, res); err != nil {
+		return fmt.Errorf("found: %s: %w", ref, err)
+	}
+	return nil
+}
+
 // Run reads the household's payments to known billers for bills nobody added, once a day. New
 // messages are read by the classifier pass (package classify, Keep). q: the owner role.
 func Run(ctx context.Context, q db.Q, hh int64, now time.Time) (Result, error) {

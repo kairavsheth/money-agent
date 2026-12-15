@@ -10,7 +10,7 @@ A backfill run has `processing`: `external` (the default for new runs) or `model
 `POST /backfill` takes an optional `"processing"`; the app sends none, so its runs are external.
 
 While the household's newest run is external and not released, four kinds of old work are set
-aside as `external_item` rows (migration 220) instead of going to a model:
+aside as `external_item` rows (migration 220) instead of going to a model (five kinds now):
 
 | Kind | What | Old means | The processor sees | Its answer |
 | --- | --- | --- | --- | --- |
@@ -18,6 +18,7 @@ aside as `external_item` rows (migration 220) instead of going to a model:
 | `email_triage` | A mail the triage rules (sender rules, registry senders, labels, subject words) can't decide | Gmail received it before the run started | redacted sender and subject, date, mailbox | `{"keep": bool, "kind": "alert"\|"other"}` |
 | `s1_decide` | System 1's decision for a pending payment | the payment happened before the run started | the same state and typed questions a System One model gets | `{"decision": {question: {option id: p}}}` |
 | `pdf_tables` | An emailed statement or contract note PDF that docling would read (text layer didn't parse or add up) | the mail was sent before the run started | document type, sender, subject, file name, and the PDF's `pdftotext -layout` text with account and card numbers masked to the last 4 (balances kept: Kairav 2026-12-15) | `{"markdown": "..."}` (the document as Markdown pipe tables, numbers as printed); or `{"give_up": true}` to hand it to docling |
+| `pdf_read` | Any other emailed PDF (invoice, receipt, ticket, bill, policy, TDS certificate, broker ledger, exchange trades list or balance report, ...) the rules or code readers can't finish (migration 390) | the mail was sent before the run started | sender, subject, file name, the kind the rules gave (or none) and the redacted text (numbers masked; balances kept only for funds statements) | `{"kind": "invoice", "reading": {...}}` with the reading in the `pdf_extract` schema for that kind's group (instructions come with the items); `{"kind": "corporate"}` for a kind with nothing to read; or `{"give_up": true}` |
 
 Live messages (received after the run started) keep using the models, so System 1 and dictation keep
 their allowance.
@@ -42,6 +43,11 @@ Every answer goes through the same checks and filing path a model answer takes:
   the same parsers and checks as docling's output (statement balance checks, contract-note parser,
   account matching); a reading that doesn't parse or add up ends unreadable with a card, as docling's
   would. A released or given-up item goes to docling.
+- `pdf_read`: the kind must be one of the listed kinds, and the reading must pass the same schema and
+  literal checks as a model's (every amount, date and name printed in the text). The next /tick files it
+  exactly as a model reading: an invoice is linked to its payment, a broker ledger checked against the
+  funds account, a trades list checked against contract notes. A released or given-up item goes to the
+  `pdf_classify`/`pdf_extract` models.
 
 A rejected answer leaves the item pending with the reason in `error`; answer it again.
 

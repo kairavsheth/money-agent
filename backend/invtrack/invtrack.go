@@ -167,6 +167,14 @@ func scanMessages(ctx context.Context, q db.Q, hh int64, now time.Time, res *Res
 	return err
 }
 
+// Keep handles one notice read from elsewhere than the message scan (an emailed PDF: a registrar's
+// dividend intimation carries the gross, TDS and net the email's text often leaves out). sent is
+// the message's day. q: the owner role.
+func Keep(ctx context.Context, q db.Q, hh, member, raw int64, n Notice, sent time.Time) error {
+	var res Result
+	return handle(ctx, q, hh, member, raw, n, day(sent), &res)
+}
+
 func handle(ctx context.Context, q db.Q, hh, member, raw int64, n Notice, sent time.Time, res *Result) error {
 	switch n.Kind {
 	case SIPPaid, SIPFailed, SIPRegistered, SIPUpcoming, SIPStopped:

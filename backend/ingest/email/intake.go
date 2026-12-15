@@ -31,6 +31,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/kairavsheth/money-agent/backend/db"
+	"github.com/kairavsheth/money-agent/backend/docread"
 	"github.com/kairavsheth/money-agent/backend/inbox"
 	"github.com/kairavsheth/money-agent/backend/ingest"
 	"github.com/kairavsheth/money-agent/backend/ingest/statement"
@@ -59,6 +60,7 @@ type Intake struct {
 	Store      Store
 	SecretsKey []byte             // nil: only passwords given with a manual import are tried
 	Docling    *statement.Docling // nil: no fallback for PDFs whose text layer misreads
+	Docs       docread.Models     // nil: documents that need a model to be named or read are set aside
 	Tools      statement.PDFTools
 	Now        func() time.Time
 	Log        *slog.Logger
@@ -407,30 +409,6 @@ type Options struct {
 // statement; otherwise (an invoice, a policy document) it is quietly ignored.
 var statementWords = regexp.MustCompile(`(?i)statement|e-?stmt|account summary|passbook`)
 
-// marketSenders are exchanges, brokers, depositories and registrars. What they send that isn't a
-// contract note, CAS or funds statement (trade confirmations, securities balances, margin and
-// holding reports, settlement letters) is never a bank or card statement, and docling can't make it
-// one: those files are set aside at once instead of waiting minutes each for docling.
-var marketSenders = []string{"nse.co.in", "nseindia.com", "bseindia.in", "bseindia.com", "zerodha.net", "zerodha.com",
-	"groww.in", "upstox.com", "angelone.in", "icicidirect.com", "hdfcsec.com", "kotaksecurities.com", "njindiaonline.in",
-	"njindiaonline.com", "njwealth.in", "njcare.co.in", "njmutualfund.com", "camsonline.com", "kfintech.com", "karvy.com",
-	"mufg.com", "linkintime.co.in", "bigshareonline.com", "cdslindia.com", "cdslstatement.com", "nsdl.co.in", "nsdl.com",
-	"mfcentral.com"}
-
-func fromAny(from string, domains []string) bool {
-	from = strings.ToLower(from)
-	if a, err := mail.ParseAddress(from); err == nil {
-		from = a.Address
-	}
-	from = strings.TrimSuffix(strings.TrimSpace(from), ">")
-	for _, d := range domains {
-		if strings.HasSuffix(from, "@"+d) || strings.HasSuffix(from, "."+d) {
-			return true
-		}
-	}
-	return false
-}
-
 // maxDoclingTries bounds how often an attachment waits again after docling was busy or too slow.
 const maxDoclingTries = 6
 
@@ -438,7 +416,7 @@ const maxDoclingTries = 6
 // time: it must call itself a statement and not come from the securities market's senders. Invoices,
 // receipts, policies and broker reports would only use up docling's minutes and end up ignored.
 func doclingWorthy(a attachment) bool {
-	return statementWords.MatchString(a.fileName+" "+a.subject) && !fromAny(a.headerFrom, marketSenders)
+	return statementWords.MatchString(a.fileName+" "+a.subject) && !docread.FromAny(a.headerFrom, docread.MarketSenders)
 }
 
 // process reads one attachment and imports it, updating its status. It returns an error only for
@@ -467,7 +445,14 @@ func (in *Intake) process(ctx context.Context, a attachment, hint string, opt Op
 		}
 		ropt.Passwords = append(ropt.Passwords, secrets.Passwords(hint+"\n"+sender, ids...)...)
 	}
-	if kind := investKind(a, data); kind != "" {
+	kind := investKind(a, data)
+	// A document the rules name from sender, subject and file name (an invoice, an exchange's trade
+	// confirmation, a registrar's dividend intimation) is read as one, unless it is an investment
+	// document by name; a registrar's mail is a CAS by sender only when nothing names it otherwise.
+	if dk := docRuleKind(a); dk != "" && opt.RegistryID == nil && (kind == "" || (kind == "cas" && !casWords.MatchString(a.fileName+" "+a.subject))) {
+		return in.processDocument(ctx, a, data, ropt.Passwords, hint, dk, "rules", opt)
+	}
+	if kind != "" {
 		a.doc = map[string]string{"contract_note": "contract note", "cas": "CAS", "funds": "funds statement", "ais": "AIS"}[kind]
 		return in.processInvest(ctx, a, data, ropt.Passwords, hint, kind, opt)
 	}
@@ -501,10 +486,11 @@ func (in *Intake) process(ctx context.Context, a attachment, hint string, opt Op
 			return in.setStatus(ctx, a, "pending", map[string]any{"reason": "waiting for docling", "docling_busy": err.Error()}, nil, nil)
 		case in.Docling != nil && !useDocling && worthy:
 			return in.setStatus(ctx, a, "pending", map[string]any{"reason": "waiting for docling"}, nil, nil)
-		case doclingWorthy(a):
+		case doclingWorthy(a) || opt.RegistryID != nil:
 			return in.fail(ctx, a, "unreadable", err.Error(), "")
 		default:
-			return in.setStatus(ctx, a, "ignored", map[string]any{"reason": err.Error()}, nil, nil)
+			// Not a statement: read it as a document (an invoice, a broker's report).
+			return in.processDocument(ctx, a, data, ropt.Passwords, hint, "", "", opt)
 		}
 	}
 

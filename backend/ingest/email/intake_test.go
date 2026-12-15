@@ -312,7 +312,8 @@ func TestDoclingDeferredToTick(t *testing.T) {
 	}
 }
 
-// A non-statement PDF from a broker or exchange is set aside at once: it never waits for docling.
+// A non-statement PDF from a broker or exchange never waits for docling: it is named by the rules and
+// kept (no model is configured here, so nothing is read from it).
 func TestMarketReportSkipsDocling(t *testing.T) {
 	w := setup(t, true)
 	calls := 0
@@ -326,8 +327,8 @@ func TestMarketReportSkipsDocling(t *testing.T) {
 		buildMail("Akasa <invoice@travel-akasaair.in>", "Tax Invoice 091C53Y9P0626001", textPart("attached"),
 			filePart("C53Y9P_Sheth.pdf", "application/pdf", pdf)),
 	} {
-		if res := w.receive("kairav@mail.example.in", m); res.Attachments[0].Status != "ignored" {
-			t.Fatalf("should be ignored without docling: %+v", res.Attachments[0])
+		if res := w.receive("kairav@mail.example.in", m); res.Attachments[0].Status != "read" {
+			t.Fatalf("should be kept without docling: %+v", res.Attachments[0])
 		}
 	}
 	if n, err := w.in.ProcessPending(context.Background(), farFuture()); err != nil || n != 0 || calls != 0 {

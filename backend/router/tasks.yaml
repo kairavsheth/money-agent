@@ -87,6 +87,28 @@ tasks:
     min_confidence: 0.75
     candidates: [claude-haiku-5-5, gpt-6-luna, claude-sonnet-5-5, gpt-6-sol]
 
+  - id: pdf_classify              # which kind of document an emailed PDF is, when sender/subject rules can't tell
+    needs: [json_schema]           # (redacted first page; nothing it says lands in the ledger)
+    risk: context
+    latency_ms: 6000
+    max_tokens: 200
+    quality_floor: 0.90
+    min_confidence: 0.7
+    score_fields: [kind]
+    shadow_rate: 0
+    candidates: [gemma-4-26b-a4b, gpt-oss-120b, nemotron-nano-3-30b, qwen3-next-80b-a3b, gpt-5-nano, claude-haiku-5-5, gpt-6-luna]
+
+  - id: pdf_extract               # invoices, broker funds statements, exchange trades, policies, tax papers
+    needs: [json_schema, long_context]   # literal checks on every amount, date and reference; context and
+    risk: context                  # checks only: nothing it reads is posted to the ledger
+    latency_ms: 20000
+    timeout_ms: 60000
+    max_tokens: 6000
+    quality_floor: 0.95
+    min_confidence: 0.7
+    shadow_rate: 0
+    candidates: [claude-haiku-5-5, gpt-6-luna, claude-sonnet-5-5]
+
   - id: agent_daily               # daily agent pass and evening digest
     needs: [json_schema, tools]
     risk: text

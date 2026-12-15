@@ -98,15 +98,18 @@ func externalSpecs() map[string]externalTaskSpec {
 			Answer: `{"decision": {"<question name>": {"<option id>": probability, ...}, ...}}`},
 		external.KindPDF: {Instructions: email.PDFInstructions,
 			Answer: `{"markdown": "<the whole document as Markdown>"}, or {"give_up": true} to hand the file to docling.`},
+		external.KindDoc: {Instructions: email.DocInstructions(),
+			Answer: `{"kind": "<kind>", "reading": <the object its group's schema describes, or null for kinds that aren't read>}, ` +
+				`or {"give_up": true} to hand the file to the models.`},
 	}
 }
 
 func (s *Server) externalItems(ctx context.Context, tx pgx.Tx, c capture.Caller, r *http.Request) (int, any, error) {
 	kind := r.URL.Query().Get("kind")
 	switch kind {
-	case "", external.KindSMS, external.KindTriage, external.KindS1, external.KindPDF:
+	case "", external.KindSMS, external.KindTriage, external.KindS1, external.KindPDF, external.KindDoc:
 	default:
-		return 0, nil, bad("kind must be sms_parse, email_triage, s1_decide or pdf_tables")
+		return 0, nil, bad("kind must be sms_parse, email_triage, s1_decide, pdf_tables or pdf_read")
 	}
 	limit := 50
 	if v := r.URL.Query().Get("limit"); v != "" {
@@ -246,6 +249,9 @@ func (s *Server) applyExternal(ctx context.Context, q pgx.Tx, hh int64, a Extern
 	case external.KindPDF:
 		// The next /tick reads the attachment with this answer through the usual parsers.
 		return email.ApplyPDF(ctx, q, it, a.Answer, now)
+	case external.KindDoc:
+		// The next /tick files the document with this kind and reading.
+		return email.ApplyDoc(ctx, q, nil, it, a.Answer, now)
 	}
 	return "", fmt.Errorf("%w: unknown kind %q", external.ErrInvalid, it.Kind)
 }
