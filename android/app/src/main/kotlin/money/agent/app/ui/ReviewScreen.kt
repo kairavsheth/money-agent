@@ -41,6 +41,16 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.draw.clip
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
+import money.agent.core.api.DueDetail
 import money.agent.core.api.DueItem
 import money.agent.core.api.WeekCategory
 import money.agent.core.api.WeekReview
@@ -58,13 +68,25 @@ private val Down = Color(0xFF1B6B3A)
  * next two weeks, and what needs a decision (the home cards), with a way to ask about any of it.
  */
 @Composable
-fun ReviewScreen(vm: MainViewModel, openTxn: (Long?, Long?) -> Unit, onAsk: (String) -> Unit, onDecisions: () -> Unit, onClose: () -> Unit) {
+fun ReviewScreen(
+    vm: MainViewModel,
+    openTxn: (Long?, Long?) -> Unit,
+    onAsk: (String) -> Unit,
+    onDecisions: () -> Unit,
+    onClose: () -> Unit,
+    openBills: () -> Unit = {},
+) {
     androidx.compose.runtime.LaunchedEffect(Unit) { money.agent.app.telemetry.Telemetry.screen("review") }
     val ui by vm.review.collectAsStateWithLifecycle()
     val home by vm.home.collectAsStateWithLifecycle()
     BackHandler(onBack = onClose)
     LaunchedEffect(Unit) { vm.refreshReview() }
     val w = ui.review
+    var opened by rememberSaveable { mutableStateOf<String?>(null) }
+    opened?.let { ref ->
+        DueSheet(vm, ref, openTxn = { e, p -> opened = null; openTxn(e, p) }, onAsk = { q -> opened = null; onAsk(q) },
+            openBills = { opened = null; openBills() }) { opened = null }
+    }
     Column(Modifier.fillMaxSize().background(HomeColors.Ground)) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onClose) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
@@ -129,7 +151,7 @@ fun ReviewScreen(vm: MainViewModel, openTxn: (Long?, Long?) -> Unit, onAsk: (Str
             item {
                 Block {
                     if (w.due.isEmpty()) Text("Nothing due in the next two weeks.", color = HomeColors.Muted)
-                    w.due.forEach { DueRow(it) }
+                    w.due.forEach { d -> DueRow(d) { if (d.ref.isNotBlank()) opened = d.ref } }
                 }
             }
 
@@ -238,9 +260,12 @@ private fun CategoryRow(c: WeekCategory, top: Long) {
 }
 
 @Composable
-private fun DueRow(d: DueItem) {
+private fun DueRow(d: DueItem, onOpen: () -> Unit) {
     val date = runCatching { LocalDate.parse(d.dueOn) }.getOrNull()
-    Row(verticalAlignment = Alignment.CenterVertically) {
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable(enabled = d.ref.isNotBlank(), onClick = onOpen).padding(vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         Surface(color = if (d.overdue) Up.copy(alpha = 0.12f) else HomeColors.AccentSoft, shape = RoundedCornerShape(10.dp), modifier = Modifier.size(44.dp)) {
             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
                 Text(date?.dayOfMonth?.toString() ?: "?", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold,
@@ -266,6 +291,98 @@ private val DUE_KINDS = mapOf(
     "bill" to "Bill", "deadline" to "Deadline", "refund" to "Refund due", "reimbursement" to "Reimbursement due",
     "return_window" to "Return window", "card_bill" to "Card bill", "subscription" to "Subscription", "settlement" to "Settlement",
 )
+
+/** A Coming up row opened: what it is, why it's here, the messages it came from and its payments. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun DueSheet(
+    vm: MainViewModel,
+    ref: String,
+    openTxn: (Long?, Long?) -> Unit,
+    onAsk: (String) -> Unit,
+    openBills: () -> Unit,
+    onClose: () -> Unit,
+) {
+    var detail by remember(ref) { mutableStateOf<DueDetail?>(null) }
+    var failed by remember(ref) { mutableStateOf<String?>(null) }
+    LaunchedEffect(ref) {
+        money.agent.app.telemetry.Telemetry.screen("due_detail")
+        vm.dueDetail(ref).onSuccess { detail = it }.onFailure { failed = it.message ?: "Couldn't load it" }
+    }
+    ModalBottomSheet(onDismissRequest = onClose, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = HomeColors.Ground) {
+        val d = detail
+        LazyColumn(Modifier.fillMaxWidth(), contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 32.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            when {
+                failed != null -> item { Text(failed!!, color = HomeColors.Muted) }
+                d == null -> item { Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() } }
+                else -> {
+                    item {
+                        Column {
+                            Text(d.title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                            val date = runCatching { LocalDate.parse(d.dueOn) }.getOrNull()
+                            val state = when (d.status) {
+                                "settled" -> "Settled"
+                                "cancelled" -> "No longer expected"
+                                "done" -> "Done"
+                                else -> when_(date, d.status == "overdue")
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
+                                Text(
+                                    listOfNotNull(state, DUE_KINDS[d.kind]).joinToString(" · "),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (d.status == "overdue") Up else HomeColors.Muted,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                d.amountPaise?.let {
+                                    Text((if (d.incoming) "+" else "") + rupees(it), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
+                                        color = if (d.incoming) Down else HomeColors.Ink)
+                                }
+                            }
+                        }
+                    }
+                    if (d.facts.isNotEmpty()) item {
+                        Block {
+                            d.facts.forEach { f ->
+                                Row(Modifier.fillMaxWidth()) {
+                                    Text(f.label, style = MaterialTheme.typography.bodyMedium, color = HomeColors.Muted, modifier = Modifier.width(120.dp))
+                                    Text(f.value, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                                }
+                            }
+                        }
+                    }
+                    if (d.note.isNotBlank()) item { Text(d.note, style = MaterialTheme.typography.bodySmall, color = HomeColors.Muted) }
+                    d.payments.forEach { g ->
+                        item { Text(g.title, style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 6.dp)) }
+                        items(g.rows, key = { "${g.title}:${it.key}" }) { r ->
+                            TxnRow(r, onSources = { openTxn(r.entryId, null) }) { openTxn(r.entryId, r.proposalId) }
+                        }
+                    }
+                    if (d.messages.isNotEmpty()) {
+                        item { Text("Where this came from", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 6.dp)) }
+                        items(d.messages, key = { "m${it.rawEventId}" }) { SourceRow(it) }
+                    }
+                    item {
+                        Column(Modifier.padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            if (d.canCancel && d.obligationId != null) {
+                                OutlinedButton(onClick = { vm.cancelDue(d.obligationId!!); onClose() }, modifier = Modifier.fillMaxWidth()) {
+                                    Text("Not expecting it any more")
+                                }
+                            }
+                            if (d.page == "bills") {
+                                OutlinedButton(onClick = openBills, modifier = Modifier.fillMaxWidth()) { Text("Open in Bills and dues") }
+                            }
+                            TextButton(onClick = { onAsk("Tell me about \"${d.title}\": what is it, and what should I do about it?") }, modifier = Modifier.fillMaxWidth()) {
+                                Icon(HomeIcons.Sparkle, contentDescription = null, modifier = Modifier.size(16.dp), tint = HomeColors.Accent)
+                                Spacer(Modifier.width(6.dp))
+                                Text("Ask about this")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
 
 private fun when_(d: LocalDate?, overdue: Boolean): String? {
     d ?: return null

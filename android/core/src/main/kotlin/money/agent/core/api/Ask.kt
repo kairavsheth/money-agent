@@ -61,7 +61,36 @@ data class DueItem(
     val overdue: Boolean = false,
     /** Money coming to the household (a refund), not money to pay. */
     val incoming: Boolean = false,
+    /** Opens its detail: GET /due/{ref} ("obligation/12", "bill/3", "deadline/4", "purchase/9"). */
+    val ref: String = "",
 )
+
+/** GET /due/{ref}: a Coming up item with its facts, the messages it was read from and its payments. */
+@Serializable
+data class DueDetail(
+    val ref: String,
+    val kind: String,
+    val title: String,
+    @SerialName("due_on") val dueOn: String = "",
+    @SerialName("amount_paise") val amountPaise: Long? = null,
+    val incoming: Boolean = false,
+    /** open | overdue | settled | cancelled | done */
+    val status: String = "open",
+    val note: String = "",
+    val facts: List<DueFact> = emptyList(),
+    val messages: List<TxnSource> = emptyList(),
+    val payments: List<DuePayments> = emptyList(),
+    @SerialName("can_cancel") val canCancel: Boolean = false,
+    @SerialName("obligation_id") val obligationId: Long? = null,
+    /** Where it's kept in the app: "bills" (Coming up, Bills and dues), or empty. */
+    val page: String = "",
+)
+
+@Serializable
+data class DueFact(val label: String, val value: String)
+
+@Serializable
+data class DuePayments(val title: String, val rows: List<TimelineRow> = emptyList())
 
 /** The agent's "Your week" card from its Sunday pass. */
 @Serializable
