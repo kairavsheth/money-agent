@@ -30,6 +30,29 @@ type Identity struct {
 	DOB       string `json:"dob,omitempty"`        // YYYY-MM-DD
 	PAN       string `json:"pan,omitempty"`
 	Mobile    string `json:"mobile,omitempty"` // digits
+	// CustomerIDs: a bank's customer ID (HDFC locks its account statements with it), one per bank.
+	CustomerIDs []CustomerID `json:"customer_ids,omitempty"`
+}
+
+// CustomerID is the ID a bank knows its customer by ("Customer ID", "CRN", "CIF").
+type CustomerID struct {
+	Bank string `json:"bank"` // as the member named it: "HDFC Bank"
+	ID   string `json:"id"`
+}
+
+// SetCustomerID adds or replaces the bank's ID; an empty id removes it. Banks match without case.
+func (id *Identity) SetCustomerID(bank, cid string) {
+	bank = strings.Join(strings.Fields(bank), " ")
+	var out []CustomerID
+	for _, c := range id.CustomerIDs {
+		if !strings.EqualFold(c.Bank, bank) {
+			out = append(out, c)
+		}
+	}
+	if cid != "" {
+		out = append(out, CustomerID{Bank: bank, ID: cid})
+	}
+	id.CustomerIDs = out
 }
 
 var panShape = regexp.MustCompile(`^[A-Z]{5}[0-9]{4}[A-Z]$`)
@@ -49,6 +72,22 @@ func (id Identity) Normalize() (Identity, error) {
 	id.Mobile = digits(id.Mobile)
 	if len(id.Mobile) > 10 {
 		id.Mobile = id.Mobile[len(id.Mobile)-10:] // drop a country code
+	}
+	ids := id.CustomerIDs
+	id.CustomerIDs = nil
+	for _, c := range ids {
+		bank := strings.Join(strings.Fields(c.Bank), " ")
+		cid := strings.Join(strings.Fields(c.ID), "")
+		if cid == "" {
+			continue
+		}
+		if bank == "" {
+			return id, fmt.Errorf("say which bank the customer ID is for")
+		}
+		if len(cid) > 40 {
+			return id, fmt.Errorf("a customer ID is at most 40 characters")
+		}
+		id.SetCustomerID(bank, cid)
 	}
 	return id, nil
 }
@@ -166,6 +205,14 @@ func Household(ctx context.Context, q db.Q, key []byte, householdID, firstMember
 			return nil, err
 		}
 		out = append(out, id)
+	}
+	// Then the account holders who don't use the app (an HUF, a grandparent), after every member.
+	holders, err := Holders(ctx, q, key, householdID)
+	if err != nil {
+		return nil, err
+	}
+	for _, h := range holders {
+		out = append(out, h.Identity)
 	}
 	return out, nil
 }

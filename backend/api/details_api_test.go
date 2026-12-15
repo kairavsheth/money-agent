@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -66,7 +68,7 @@ func TestDetailsWriteOnly(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatal(ok, err)
 	}
-	if id != (secrets.Identity{LegalName: "Kairav N Sheth", PAN: "ABCDE1234F", Mobile: "9999900000"}) {
+	if !reflect.DeepEqual(id, secrets.Identity{LegalName: "Kairav N Sheth", PAN: "ABCDE1234F", Mobile: "9999900000"}) {
 		t.Fatalf("stored: %+v", id)
 	}
 	if st, _ := p.json("PUT", "/me/details", map[string]any{"pan": "12345"}); st != 400 {
@@ -74,5 +76,49 @@ func TestDetailsWriteOnly(t *testing.T) {
 	}
 	if st, _ := p.json("PUT", "/me/details", map[string]any{"clear": []string{"password"}}); st != 400 {
 		t.Fatalf("bad clear: %d", st)
+	}
+
+	// Bank customer IDs: one per bank, shown only as the bank and the last two characters.
+	st, out = p.json("PUT", "/me/details", map[string]any{"customer_ids": []map[string]string{{"bank": "HDFC Bank", "id": "50123487"}}})
+	if st != 200 {
+		t.Fatalf("customer id: %d %v", st, out)
+	}
+	b, _ = json.Marshal(out)
+	if strings.Contains(string(b), "501234") || !strings.Contains(string(b), `"bank":"HDFC Bank","hint":"••••87"`) {
+		t.Fatalf("customer id view: %s", b)
+	}
+	if st, _ := p.json("PUT", "/me/details", map[string]any{"customer_ids": []map[string]string{{"id": "1"}}}); st != 400 {
+		t.Fatalf("customer id without bank: %d", st)
+	}
+	if st, out = p.json("PUT", "/me/details", map[string]any{"clear": []string{"customer_id:hdfc bank"}}); st != 200 || len(out["customer_ids"].([]any)) != 0 {
+		t.Fatalf("clear customer id: %d %v", st, out)
+	}
+
+	// The admin keeps account holders who don't use the app, the same write-only way.
+	if out["can_manage_holders"] != true {
+		t.Fatalf("admin: %v", out)
+	}
+	st, out = p.json("POST", "/household/holders", map[string]any{"name": "Nitin HUF", "pan": "aaaph1234q",
+		"customer_ids": []map[string]string{{"bank": "HDFC Bank", "id": "7654321"}}})
+	if st != 200 {
+		t.Fatalf("add holder: %d %v", st, out)
+	}
+	b, _ = json.Marshal(out)
+	if strings.Contains(string(b), "AAAPH") || strings.Contains(string(b), "76543") || !strings.Contains(string(b), "Nitin HUF") {
+		t.Fatalf("holder view: %s", b)
+	}
+	hid := int64(out["holders"].([]any)[0].(map[string]any)["id"].(float64))
+	if st, _ := p.json("POST", "/household/holders", map[string]any{"name": "nitin huf"}); st != 409 {
+		t.Fatalf("same name: %d", st)
+	}
+	if st, out = p.json("PUT", fmt.Sprintf("/household/holders/%d", hid), map[string]any{"clear": []string{"pan"}}); st != 200 ||
+		out["holders"].([]any)[0].(map[string]any)["pan"].(map[string]any)["set"] != false {
+		t.Fatalf("edit holder: %d %v", st, out)
+	}
+	if st, out = p.json("DELETE", fmt.Sprintf("/household/holders/%d", hid), nil); st != 200 || len(out["holders"].([]any)) != 0 {
+		t.Fatalf("delete holder: %d %v", st, out)
+	}
+	if st, _ := p.json("DELETE", "/me/passwords/99", nil); st != 404 {
+		t.Fatalf("forget unknown: %d", st)
 	}
 }

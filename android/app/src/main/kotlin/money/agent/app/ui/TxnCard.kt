@@ -25,6 +25,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -47,6 +48,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -297,28 +301,41 @@ private fun CategorySearch(all: List<String>, spend: Boolean, onPick: (String) -
  * none, the keyboard's own mic works in the same box). A spoken answer is sent as soon as it ends.
  */
 @Composable
-fun ReplyBox(hint: String, enabled: Boolean, onSend: (String) -> Unit) {
+fun ReplyBox(
+    hint: String,
+    enabled: Boolean,
+    onSend: (String) -> Unit,
+    /** A password: hidden as typed, no voice input. */
+    secret: Boolean = false,
+    /** Shows an unticked box under the reply; with it, [onSendRemember] gets whether it was ticked. */
+    rememberLabel: String? = null,
+    onSendRemember: ((String, Boolean) -> Unit)? = null,
+) {
     val context = LocalContext.current
     var text by remember { mutableStateOf("") }
+    var keep by remember { mutableStateOf(false) }
+    fun deliver(s: String) {
+        if (rememberLabel != null && onSendRemember != null) onSendRemember(s, keep) else onSend(s)
+    }
     var listening by remember { mutableStateOf(false) }
     val speech = remember { OnDeviceSpeech(context.applicationContext) }
     DisposableEffect(Unit) { onDispose { speech.cancel() } }
     var granted by remember {
         mutableStateOf(ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
     }
-    val canSpeak = remember { speech.available() }
+    val canSpeak = remember { speech.available() } && !secret
     fun listen() {
         listening = true
         speech.listen(onPartial = { text = it }) { said ->
             listening = false
             val s = said?.trim().orEmpty()
-            if (s.isNotEmpty()) { text = ""; onSend(s) }
+            if (s.isNotEmpty()) { text = ""; deliver(s) }
         }
     }
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok -> granted = ok; if (ok) listen() }
     fun send() {
         val s = text.trim()
-        if (s.isNotEmpty()) { text = ""; onSend(s) }
+        if (s.isNotEmpty()) { text = ""; deliver(s) }
     }
     OutlinedTextField(
         value = text,
@@ -347,10 +364,18 @@ fun ReplyBox(hint: String, enabled: Boolean, onSend: (String) -> Unit) {
                 }
             }
         },
-        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+        keyboardOptions = if (secret) KeyboardOptions(imeAction = ImeAction.Send, keyboardType = KeyboardType.Password, autoCorrectEnabled = false)
+        else KeyboardOptions(imeAction = ImeAction.Send),
+        visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
         keyboardActions = KeyboardActions(onSend = { send() }),
         modifier = Modifier.fillMaxWidth(),
     )
+    if (rememberLabel != null) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.clickable(enabled = enabled) { keep = !keep }) {
+            Checkbox(keep, { keep = it }, enabled = enabled)
+            Text(rememberLabel, style = MaterialTheme.typography.bodySmall)
+        }
+    }
 }
 
 /** "Expenses:Food:Dining" → "Food · Dining". */

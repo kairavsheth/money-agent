@@ -425,6 +425,74 @@ func TestReceivedWhenMailboxGotIt(t *testing.T) {
 	}
 }
 
+// An account holder who doesn't use the app (an HUF) has a bank customer ID saved by the admin; the
+// bank's statement opens with it (Kairav 2026-12-15: HDFC locks account statements with it).
+func TestLockedOpensWithHolderCustomerID(t *testing.T) {
+	w := setup(t, false)
+	w.accounts(true, false)
+	key := bytes.Repeat([]byte{7}, 32)
+	w.in.SecretsKey = key
+	ctx := context.Background()
+	if a := w.receive("kairav@mail.example.in", bankMail(t, "Statement")).Attachments[0]; a.Status != "locked" {
+		t.Fatalf("locked: %+v", a)
+	}
+	_, err := secrets.SaveHolder(ctx, w.d.Sys, key, w.hh, w.dad, secrets.Holder{Name: "Dad HUF",
+		Identity: secrets.Identity{CustomerIDs: []secrets.CustomerID{{Bank: "Synth Bank", ID: "01011990"}}}})
+	w.must(err)
+	if n, err := w.in.ProcessPending(ctx, farFuture()); err != nil || n != 1 {
+		t.Fatalf("retry after holder saved: %d %v", n, err)
+	}
+	if n := w.count(`SELECT count(*) FROM email_attachment WHERE status = 'imported'`); n != 1 {
+		t.Fatal("not opened with the holder's customer ID")
+	}
+}
+
+// A typed password is kept only when the member asks and it opens the file; the sender's next
+// statement then opens on its own.
+func TestRememberTypedPassword(t *testing.T) {
+	w := setup(t, false)
+	w.accounts(true, false)
+	key := bytes.Repeat([]byte{7}, 32)
+	w.in.SecretsKey = key
+	ctx := context.Background()
+	first := w.receive("kairav@mail.example.in", bankMail(t, "Statement")).Attachments[0]
+	second := w.receive("kairav@mail.example.in", bankMail(t, "Statement for next month")).Attachments[0]
+	if first.Status != "locked" || second.Status != "locked" {
+		t.Fatalf("locked: %+v %+v", first, second)
+	}
+	// Not asked: nothing kept.
+	if r, err := w.in.Import(ctx, w.hh, w.me, first.ID, Options{Password: "wrong", Remember: true}); err != nil || r.Remembered {
+		t.Fatalf("wrong password kept: %v %+v", err, r)
+	}
+	if n := w.count(`SELECT count(*) FROM statement_password`); n != 0 {
+		t.Fatalf("kept %d", n)
+	}
+	r, err := w.in.Import(ctx, w.hh, w.me, first.ID, Options{Password: "01011990", Remember: true})
+	if err != nil || r.Status != "imported" || !r.Remembered {
+		t.Fatalf("remember: %v %+v", err, r)
+	}
+	var sealed []byte
+	w.must(w.d.Sys.QueryRow(ctx, `SELECT sealed FROM statement_password WHERE member_id = $1 AND sender = 'estatement@synthbank.example' AND registry_id = $2`,
+		w.me, w.bank.ID).Scan(&sealed))
+	if bytes.Contains(sealed, []byte("01011990")) {
+		t.Fatal("stored in the clear")
+	}
+	if n, err := w.in.ProcessPending(ctx, farFuture()); err != nil || n != 1 {
+		t.Fatalf("retry with the kept password: %d %v", n, err)
+	}
+	if n := w.count(`SELECT count(*) FROM email_attachment WHERE status = 'locked'`); n != 0 {
+		t.Fatal("next statement still locked")
+	}
+	saved, err := secrets.SavedPasswords(ctx, w.d.Sys, w.me)
+	if err != nil || len(saved) != 1 || saved[0].Sender != "estatement@synthbank.example" || !strings.Contains(saved[0].Account, "2210") {
+		t.Fatalf("saved: %v %+v", err, saved)
+	}
+	w.must(secrets.Forget(ctx, w.d.Sys, w.me, saved[0].ID))
+	if n := w.count(`SELECT count(*) FROM statement_password`); n != 0 {
+		t.Fatal("not forgotten")
+	}
+}
+
 // While a backfill run's processing is external, the backfill processor reads a statement docling
 // would have read: the file waits, its masked text is queued, and the answer goes through the
 // usual parser and checks.

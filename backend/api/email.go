@@ -46,8 +46,9 @@ func (s *Server) importAttachment(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, res)
 }
 
-// replyAttachment: POST /email/attachments/{id}/reply {"text"}: the password typed into a locked
-// statement's card. It is used once to open the file and never stored or logged.
+// replyAttachment: POST /email/attachments/{id}/reply {"text", "remember"}: the password typed into a
+// locked statement's card. It is never logged. It is stored (sealed) only when the member ticked
+// "remember" and it opened the file; otherwise it is used once and dropped.
 func (s *Server) replyAttachment(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	c, err := auth.Device(ctx, s.Sys, r, s.now())
@@ -65,7 +66,8 @@ func (s *Server) replyAttachment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Text string `json:"text"`
+		Text     string `json:"text"`
+		Remember bool   `json:"remember"`
 	}
 	if err := decode(r, &body); err != nil {
 		s.fail(w, err)
@@ -76,7 +78,7 @@ func (s *Server) replyAttachment(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, Reply{Question: "What's the PDF's password?"})
 		return
 	}
-	res, err := s.Email.Import(ctx, c.HouseholdID, c.MemberID, id, email.Options{Password: pw})
+	res, err := s.Email.Import(ctx, c.HouseholdID, c.MemberID, id, email.Options{Password: pw, Remember: body.Remember})
 	if err != nil {
 		s.fail(w, err)
 		return
@@ -86,6 +88,14 @@ func (s *Server) replyAttachment(w http.ResponseWriter, r *http.Request) {
 
 // attachmentReply says what happened to a statement retried from its card.
 func attachmentReply(res email.AttachmentResult) Reply {
+	r := attachmentOutcome(res)
+	if res.Remembered && r.Done != "" {
+		r.Done += ". Saved the password for next time"
+	}
+	return r
+}
+
+func attachmentOutcome(res email.AttachmentResult) Reply {
 	switch res.Status {
 	case "imported":
 		return Reply{Filed: true, Done: "Opened and imported " + res.FileName}
