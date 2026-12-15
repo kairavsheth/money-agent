@@ -83,7 +83,7 @@ func transferCards(lines []settle.Line, members []home.Member, me int64, now tim
 		sender := name(ln.FromMember, false)
 		c := home.Card{ID: "xfer:" + strconv.FormatInt(ln.TransferID, 10), Kind: "transfer_counts", Tag: "Family", At: now,
 			Title: fmt.Sprintf("%s sent %s %s on %s: what was it?", name(ln.FromMember, true), receiver, home.Rupees(ln.AmountPaise), day),
-			Body: fmt.Sprintf("%s → %s. A loan or paying back counts in who owes whom; support doesn't.", ln.From, ln.To)}
+			Body:  fmt.Sprintf("%s → %s. A loan or paying back counts in who owes whom; support doesn't.", ln.From, ln.To)}
 		c.Actions = []home.Action{
 			act("Loan", settle.CountsOwed, fmt.Sprintf("Counted: %s owes %s %s", receiver, sender, home.Rupees(ln.AmountPaise))),
 			act("Paying back", settle.CountsOwed, "Counted as paying back"),
