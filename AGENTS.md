@@ -108,7 +108,7 @@ All requests are HTTPS to the Cloud Run service. Every phone request is signed w
 | `POST /devices/register` | Enrol a phone with an invite or device code; binds it to one member |
 | `GET/POST /accounts` | Account registry: owner, managers, users, purpose, spend default, visibility, settlement policies |
 | `POST /attribution` | Answer "who made this?" or "what was it for?" for an entry |
-| `GET  /balances` | Balances between members and with the family pool; suggested settle-ups |
+| `GET  /balances`, `GET /settle/balances`, `POST /settle/transfers/{id}` | Balances between members and with the family pool; suggested settle-ups. Each balance carries its `lines` (the payments that add up to it, signed; the app's People page shows them on tap). Money moved between two members' accounts counts only once someone answers what it was (Kairav 2026-12-15): `owed` (loan or paying back), `support` (no debt, shown as support) or `not_transfer` (undoes the pair; both payments are asked about again, `not_transfer` table, migration 350). Until then it is in `unanswered` and a `transfer_counts` card asks both sides. Money leaving a credit card is never auto-paired as a transfer (the matcher used to pair card purchases with unrelated credits); old such pairs are undone on the next pairing run |
 | `POST /events` | Batch of redacted capture events, each with `client_id`, `source` (sms/notification), `sender`, `text_redacted`, `parsed` (nullable), `received_at`, `place_id` |
 | `POST /answers` | Owner's response to a nudge: `{nudge_id, action, category?, context_id?, split?, note?}` |
 | `POST /dictation` | Audio upload; returns the parsed intent and a confirm card |

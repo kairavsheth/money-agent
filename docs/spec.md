@@ -319,7 +319,7 @@ A settlement policy is set for each pair of (account, member who uses it):
 - **Allowance:** no debt. Reports count it as support from the owner to the member.
 - **Family-covered:** charged to the family pool.
 
-Transfers between household accounts are recognised by matching the debit on one with the credit on the other, so they never count as spending or income. The agent suggests netted settle-ups weekly or monthly. One tap builds a UPI link to the right family account, and the resulting debit and credit close the balance.
+Transfers between household accounts are recognised by matching the debit on one with the credit on the other, so they never count as spending or income. Money leaving a credit card is a purchase, never one side of an automatic pair. Money moved between two members counts in a balance only once someone says what it was (Kairav, 2026-12-15): a loan or paying back counts, support is shown as support and owed by nobody, and "not a transfer" undoes the pair. Until then a one-tap card asks. Every balance shows the payments that add up to it. The agent suggests netted settle-ups weekly or monthly. One tap builds a UPI link to the right family account, and the resulting debit and credit close the balance.
 
 ### Reports
 

@@ -146,7 +146,7 @@ private fun App(vm: MainViewModel) {
                             }
                             Page.BUDGETS -> if (tab == 0) PlansScreen(vm, PlanPart.BUDGETS) else AheadScreen(vm, AheadPart.GOALS)
                             Page.PEOPLE -> when (tab) {
-                                0 -> PeopleScreen(vm)
+                                0 -> PeopleScreen(vm, openTxn = { entry, proposal -> sourcesOf = entry to proposal })
                                 1 -> StaffScreen(vm)
                                 else -> PlansScreen(vm, PlanPart.HOUSEHOLD)
                             }
@@ -163,6 +163,8 @@ private fun App(vm: MainViewModel) {
                             Page.CAPTURED -> CapturedScreen(vm)
                         }
                     }
+                    // A payment opened from a page (a balance's breakdown) shows over it.
+                    sourcesOf?.let { (entry, proposal) -> TxnPageScreen(entry, proposal, vm, onClose = { sourcesOf = null }) }
                 }
             }
         }

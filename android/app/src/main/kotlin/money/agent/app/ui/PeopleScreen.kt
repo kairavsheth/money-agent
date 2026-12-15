@@ -46,6 +46,8 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import money.agent.core.Money
+import money.agent.core.api.Balance
+import money.agent.core.api.BalanceLine
 import money.agent.core.api.Contact
 import money.agent.core.api.LedgerPerson
 import money.agent.core.api.GiftMatch
@@ -56,7 +58,7 @@ import money.agent.core.people.Upi
 
 /** Balances between members, settle-ups with a UPI link, the inbox, and contacts to pay. */
 @Composable
-fun PeopleScreen(vm: MainViewModel) {
+fun PeopleScreen(vm: MainViewModel, openTxn: (entryId: Long?, proposalId: Long?) -> Unit = { _, _ -> }) {
     val people by vm.people.collectAsStateWithLifecycle()
     val busy by vm.busy.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -68,6 +70,7 @@ fun PeopleScreen(vm: MainViewModel) {
     var unlinking by remember { mutableStateOf(false) }
     var adding by remember { mutableStateOf(false) }
     var opened by remember { mutableStateOf<LedgerPerson?>(null) }
+    var breakdown by remember { mutableStateOf<Balance?>(null) }
     // A phone-number pick grants access to that one row; no contacts permission is needed.
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
         res.data?.data?.let { uri -> readPicked(context, uri)?.let { picked = it } }
@@ -82,7 +85,20 @@ fun PeopleScreen(vm: MainViewModel) {
         val b = people.balances
         if (b == null || (b.balances.isEmpty() && b.allowances.isEmpty())) item { Text("All square: nobody owes anybody.", style = MaterialTheme.typography.bodyMedium, color = HomeColors.Muted) }
         b?.balances?.let { list ->
-            items(list) { x -> Text("${people.name(x.debtorMemberId)} owe${if (x.debtorMemberId == people.members?.me) "" else "s"} ${people.name(x.creditorMemberId)} ${Money.display(x.amountPaise)}") }
+            items(list) { x ->
+                TextButton(onClick = { breakdown = x }, modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.fillMaxWidth()) {
+                        Text("${people.name(x.debtorMemberId)} owe${if (x.debtorMemberId == people.members?.me) "" else "s"} ${people.name(x.creditorMemberId)} ${Money.display(x.amountPaise)}")
+                        Text("${x.lines.size} payment${if (x.lines.size == 1) "" else "s"} add up to this · See how", style = MaterialTheme.typography.bodySmall, color = HomeColors.Muted)
+                    }
+                }
+            }
+        }
+        b?.unanswered?.takeIf { it.isNotEmpty() }?.let { list ->
+            item {
+                Text("Money moved between you that doesn't count yet. Say what each was:", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
+            }
+            items(list, key = { "xfer:" + it.transferId }) { ln -> UnansweredTransfer(ln, people, busy) { counts -> vm.answerTransfer(ln.transferId, counts) } }
         }
         b?.allowances?.let { list ->
             items(list) { x -> Text("${people.name(x.giverMemberId)} supported ${people.name(x.receiverMemberId)} with ${Money.display(x.amountPaise)}", style = MaterialTheme.typography.bodySmall) }
@@ -135,6 +151,15 @@ fun PeopleScreen(vm: MainViewModel) {
             Text("Only a hash of the number is stored, never the number.", style = MaterialTheme.typography.bodySmall)
         }
         items(people.contacts, key = { it.phoneSha256 ?: it.name }) { c -> ContactRow(c, vm) { vpa -> paying = PayTarget(vpa, c.name, 0, "") } }
+    }
+
+    breakdown?.let { x ->
+        // Reloads keep the sheet on the same pair, with fresh lines.
+        val cur = people.balances?.balances?.firstOrNull { it.debtorMemberId == x.debtorMemberId && it.creditorMemberId == x.creditorMemberId }
+        if (cur == null) breakdown = null else BalanceBreakdown(cur, people, busy,
+            onOpen = { entry -> breakdown = null; openTxn(entry, null) },
+            onAnswer = { id, counts -> vm.answerTransfer(id, counts) },
+            onDismiss = { breakdown = null })
     }
 
     picked?.let { (name, number) ->
@@ -287,6 +312,98 @@ private fun LedgerRow(p: LedgerPerson, onOpen: () -> Unit) {
             Text(parts.joinToString(" · "), style = MaterialTheme.typography.bodySmall)
         }
     }
+}
+
+/** One line of a balance in words: "Nitin sent you · 17 Oct". */
+private fun lineTitle(ln: BalanceLine, people: MainViewModel.People): String {
+    val from = people.name(ln.fromMemberId)
+    val to = people.name(ln.toMemberId).let { if (it == "You") "you" else it }
+    return when (ln.kind) {
+        "spend" -> when (ln.spentFor) {
+            "family" -> "$from paid for the family"
+            else -> "$from's account paid for $to"
+        }
+        else -> "$from sent $to"
+    } + " · " + shortDay(ln.date)
+}
+
+private val lineDay = java.time.format.DateTimeFormatter.ofPattern("d MMM")
+private fun shortDay(iso: String): String = runCatching { java.time.LocalDate.parse(iso.take(10)).format(lineDay) }.getOrDefault(iso)
+
+/** A transfer between members nobody has answered: what was it? */
+@Composable
+private fun UnansweredTransfer(ln: BalanceLine, people: MainViewModel.People, busy: Boolean, onAnswer: (String) -> Unit) {
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("${lineTitle(ln, people)} · ${Money.display(ln.amountPaise)}", style = MaterialTheme.typography.titleSmall)
+            Text("${ln.narration} · ${ln.from} → ${ln.to}", style = MaterialTheme.typography.bodySmall, color = HomeColors.Muted)
+            TransferAnswers(busy, onAnswer)
+        }
+    }
+}
+
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+private fun TransferAnswers(busy: Boolean, onAnswer: (String) -> Unit) {
+    androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedButton(onClick = { onAnswer("owed") }, enabled = !busy) { Text("Loan") }
+        OutlinedButton(onClick = { onAnswer("owed") }, enabled = !busy) { Text("Paying back") }
+        OutlinedButton(onClick = { onAnswer("support") }, enabled = !busy) { Text("Support") }
+        TextButton(onClick = { onAnswer("not_transfer") }, enabled = !busy) { Text("Not a transfer") }
+    }
+}
+
+/** What adds up to one balance: each payment with its sign, tap to open it; transfers can be re-answered. */
+@Composable
+private fun BalanceBreakdown(
+    x: Balance,
+    people: MainViewModel.People,
+    busy: Boolean,
+    onOpen: (Long) -> Unit,
+    onAnswer: (Long, String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var changing by remember { mutableStateOf<Long?>(null) }
+    val debtor = people.name(x.debtorMemberId)
+    val creditor = people.name(x.creditorMemberId).let { if (it == "You") "you" else it }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("$debtor owe${if (x.debtorMemberId == people.members?.me) "" else "s"} $creditor ${Money.display(x.amountPaise)}") },
+        text = {
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                item {
+                    Text("Adds to it: payments made for $debtor from $creditor's money, and money $creditor sent as a loan. Takes from it: the other way round.",
+                        style = MaterialTheme.typography.bodySmall, color = HomeColors.Muted)
+                }
+                items(x.lines, key = { it.kind + it.entryId }) { ln ->
+                    Column(Modifier.fillMaxWidth()) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            TextButton(onClick = { onOpen(ln.entryId) }, modifier = Modifier.weight(1f)) {
+                                Column(Modifier.fillMaxWidth()) {
+                                    Text(lineTitle(ln, people), style = MaterialTheme.typography.bodyMedium)
+                                    Text(ln.narration + (if (ln.counts == "owed") " · counted as a loan or paying back" else ""),
+                                        style = MaterialTheme.typography.bodySmall, color = HomeColors.Muted)
+                                }
+                            }
+                            Text((if (ln.amountPaise >= 0) "+" else "−") + Money.display(kotlin.math.abs(ln.amountPaise)), style = MaterialTheme.typography.bodyMedium)
+                        }
+                        if (ln.transferId > 0) {
+                            if (changing == ln.transferId) TransferAnswers(busy) { counts -> changing = null; onAnswer(ln.transferId, counts) }
+                            else TextButton(onClick = { changing = ln.transferId }) { Text("Not a loan?") }
+                        }
+                    }
+                }
+                item {
+                    HorizontalDivider()
+                    Row(Modifier.fillMaxWidth().padding(top = 4.dp)) {
+                        Text("Total", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                        Text(Money.display(x.amountPaise), style = MaterialTheme.typography.titleSmall)
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } },
+    )
 }
 
 /** A person's history, with what can be done about an open loan. */
