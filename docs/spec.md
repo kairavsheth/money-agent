@@ -499,7 +499,7 @@ Access is enforced in the database with Postgres row-level security keyed on mem
 - **Backend access.** The Cloud Run service accepts only requests signed with a device key, or coming from Cloud Scheduler (plus Google's sign-in redirect, which carries a single-use state). Neon encrypts data at rest. An encrypted nightly pg_dump goes to R2, and your home machine pulls a copy.
 - **Contacts.** The app syncs only contacts you link, and stores a phone-number hash rather than the number itself.
 - **Location.** Locations are stored as place clusters. Raw coordinates are kept 30 days and then dropped.
-- **LLMs.** The LLM sees redacted text only. Gmail access is read-only. Mail is triaged on sender and subject; only money mail is fetched in full, and nothing of the rest is stored.
+- **LLMs.** The LLM sees redacted text only. The one exception is a statement or contract note read for import: account and card numbers are still cut to the last 4, but its balances stay, because the opening-plus-transactions-equals-closing check needs them (Kairav, 2026-12-15). Gmail access is read-only. Mail is triaged on sender and subject; only money mail is fetched in full, and nothing of the rest is stored.
 - **Logs.** Every agent action is logged and can be undone.
 
 ## Cost estimate

@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -21,6 +23,9 @@ type Docling struct {
 	// so the call carries an ID token for the service's audience.
 	Token func(ctx context.Context, audience string) (string, error)
 	HTTP  *http.Client
+	// Convert, when set, stands in for the service: the Markdown comes from elsewhere (the backfill
+	// processor's reading of the file) and is checked by the same parsers.
+	Convert func(ctx context.Context, pdf []byte) ([]byte, error)
 }
 
 // DoclingFromEnv configures docling from DOCLING_URL, or returns nil when it is unset. Requests carry
@@ -45,8 +50,15 @@ func (d *Docling) client() *http.Client {
 	return &http.Client{Timeout: 5 * time.Minute}
 }
 
+// ErrDoclingBusy marks a docling failure worth trying again later: the service was cold, busy or
+// took longer than its wait limit. Callers keep the file for a later run instead of giving up on it.
+var ErrDoclingBusy = errors.New("docling is busy or timed out")
+
 // Markdown converts one unlocked PDF.
 func (d *Docling) Markdown(ctx context.Context, pdf []byte) ([]byte, error) {
+	if d.Convert != nil {
+		return d.Convert(ctx, pdf)
+	}
 	var body bytes.Buffer
 	mw := multipart.NewWriter(&body)
 	for k, v := range map[string]string{"to_formats": "md", "image_export_mode": "placeholder"} {
@@ -79,6 +91,10 @@ func (d *Docling) Markdown(ctx context.Context, pdf []byte) ([]byte, error) {
 	}
 	resp, err := d.client().Do(req)
 	if err != nil {
+		var nerr net.Error
+		if errors.As(err, &nerr) && nerr.Timeout() || errors.Is(err, context.DeadlineExceeded) {
+			return nil, fmt.Errorf("docling: %w: %w", ErrDoclingBusy, err)
+		}
 		return nil, fmt.Errorf("docling: %w", err)
 	}
 	defer resp.Body.Close()
@@ -86,7 +102,12 @@ func (d *Docling) Markdown(ctx context.Context, pdf []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if resp.StatusCode != http.StatusOK {
+	switch resp.StatusCode {
+	case http.StatusOK:
+	case http.StatusTooManyRequests, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		// Cold, overloaded or over docling-serve's sync wait: the same file can work on a later try.
+		return nil, fmt.Errorf("docling: %w: %s: %s", ErrDoclingBusy, resp.Status, strings.TrimSpace(string(raw[:min(len(raw), 300)])))
+	default:
 		return nil, fmt.Errorf("docling: %s: %s", resp.Status, strings.TrimSpace(string(raw[:min(len(raw), 300)])))
 	}
 	var out struct {

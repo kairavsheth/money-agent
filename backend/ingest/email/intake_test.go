@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/kairavsheth/money-agent/backend/db"
+	"github.com/kairavsheth/money-agent/backend/external"
 	"github.com/kairavsheth/money-agent/backend/household"
 	"github.com/kairavsheth/money-agent/backend/ingest"
 	"github.com/kairavsheth/money-agent/backend/ingest/statement"
@@ -310,6 +312,96 @@ func TestDoclingDeferredToTick(t *testing.T) {
 	}
 }
 
+// A non-statement PDF from a broker or exchange is set aside at once: it never waits for docling.
+func TestMarketReportSkipsDocling(t *testing.T) {
+	w := setup(t, true)
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) { calls++ }))
+	defer srv.Close()
+	w.in.Docling = &statement.Docling{URL: srv.URL}
+	pdf := fixture(t, "../contractnotes/nj_note.pdf")
+	for _, m := range [][]byte{
+		buildMail("no-reply@reportsmailer.zerodha.net", "Weekly Account Statement for GXX0907 - XX0912", textPart("attached"),
+			filePart("GX6889-securities.pdf", "application/pdf", pdf)),
+		buildMail("Akasa <invoice@travel-akasaair.in>", "Tax Invoice 091C53Y9P0626001", textPart("attached"),
+			filePart("C53Y9P_Sheth.pdf", "application/pdf", pdf)),
+	} {
+		if res := w.receive("kairav@mail.example.in", m); res.Attachments[0].Status != "ignored" {
+			t.Fatalf("should be ignored without docling: %+v", res.Attachments[0])
+		}
+	}
+	if n, err := w.in.ProcessPending(context.Background(), farFuture()); err != nil || n != 0 || calls != 0 {
+		t.Fatalf("nothing for docling: n=%d err=%v calls=%d", n, err, calls)
+	}
+	if n := w.count(`SELECT count(*) FROM inbox_item`); n != 0 {
+		t.Fatal("nobody should be asked about these")
+	}
+}
+
+// Docling cold or over its wait limit (503/504) keeps a statement pending for a later run, up to a
+// limit, instead of marking it unreadable for good.
+func TestDoclingBusyRetried(t *testing.T) {
+	w := setup(t, true)
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		calls++
+		http.Error(rw, `{"detail":"Conversion is taking too long."}`, http.StatusGatewayTimeout)
+	}))
+	defer srv.Close()
+	w.in.Docling = &statement.Docling{URL: srv.URL}
+	raw := buildMail("estatement@synthbank.example", "Your e-statement", textPart("attached"),
+		filePart("estatement.pdf", "application/pdf", fixture(t, "../contractnotes/nj_note.pdf")))
+	if res := w.receive("kairav@mail.example.in", raw); res.Attachments[0].Status != "pending" || calls != 0 {
+		t.Fatalf("waits for docling: %+v calls=%d", res.Attachments[0], calls)
+	}
+	ctx := context.Background()
+	for i := 1; i < maxDoclingTries-1; i++ {
+		if _, err := w.in.ProcessPending(ctx, farFuture()); err != nil {
+			t.Fatal(err)
+		}
+		if n := w.count(`SELECT count(*) FROM email_attachment WHERE status = 'pending' AND detail ? 'docling_busy'`); n != 1 || calls != i {
+			t.Fatalf("try %d: still pending expected, calls=%d", i, calls)
+		}
+	}
+	if _, err := w.in.ProcessPending(ctx, farFuture()); err != nil {
+		t.Fatal(err)
+	}
+	if n := w.count(`SELECT count(*) FROM email_attachment WHERE status = 'unreadable'`); n != 1 {
+		t.Fatal("gives up after the last try")
+	}
+	if n := w.count(`SELECT count(*) FROM inbox_item WHERE kind = 'statement_unreadable'`); n != 1 {
+		t.Fatal("member told once it gives up")
+	}
+}
+
+// Files are tried least recently first, and a try is marked before docling is called, so a file
+// whose run is cut off mid-call goes to the back of the queue instead of blocking it.
+func TestPendingLeastRecentlyTriedFirst(t *testing.T) {
+	w := setup(t, true)
+	ctx, cancel := context.WithCancel(context.Background())
+	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		cancel() // the run ends while docling works on the first file
+		http.Error(rw, "cold", http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+	w.in.Docling = &statement.Docling{URL: srv.URL}
+	pdf := fixture(t, "../contractnotes/nj_note.pdf")
+	for _, s := range []string{"Your e-statement 1", "Your e-statement 2"} {
+		w.receive("kairav@mail.example.in", buildMail("estatement@synthbank.example", s, textPart(s),
+			filePart("estatement.pdf", "application/pdf", append(append([]byte{}, pdf...), []byte(s)...))))
+	}
+	atts, err := w.in.loadAttachments(context.Background(), `a.status = 'pending'`)
+	if err != nil || len(atts) != 2 {
+		t.Fatalf("pending: %+v %v", atts, err)
+	}
+	first := atts[0].id
+	w.in.ProcessPending(ctx, farFuture()) // cut off: errors expected
+	atts, err = w.in.loadAttachments(context.Background(), `a.status = 'pending'`)
+	if err != nil || len(atts) != 2 || atts[0].id == first {
+		t.Fatalf("the file cut off should go last: first=%d %+v %v", first, atts, err)
+	}
+}
+
 // A mail is dated when the mailbox received it, not when it was read (a backfill reads months at once).
 func TestReceivedWhenMailboxGotIt(t *testing.T) {
 	w := setup(t, false)
@@ -329,5 +421,69 @@ func TestReceivedWhenMailboxGotIt(t *testing.T) {
 	res = w.receive("kairav@gmail.example", buildMail("alerts@synthbank.example", "Debit alert two", "Content-Type: text/plain\r\n\r\nRs.20.00 debited"))
 	if got := at(res.RawEventID); !got.Equal(time.Date(2025, 12, 1, 9, 15, 0, 0, time.FixedZone("", 19800))) {
 		t.Fatalf("date header: %s", got)
+	}
+}
+
+// While a backfill run's processing is external, the backfill processor reads a statement docling
+// would have read: the file waits, its masked text is queued, and the answer goes through the
+// usual parser and checks.
+func TestPDFReadByBackfillProcessor(t *testing.T) {
+	w := setup(t, true)
+	w.accounts(true, false)
+	ctx := context.Background()
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) { calls++ }))
+	defer srv.Close()
+	w.in.Docling = &statement.Docling{URL: srv.URL}
+	w.must(w.d.Sys.QueryRow(ctx, `INSERT INTO backfill_run (household_id, since, requested_by, processing)
+		VALUES ($1, '2025-01-01', $2, 'external') RETURNING id`, w.hh, w.me).Scan(new(int64)))
+	raw := buildMail("estatement@synthbank.example", "Your e-statement", textPart("attached"),
+		filePart("estatement.pdf", "application/pdf", fixture(t, "../contractnotes/nj_note.pdf")))
+	if res := w.receive("kairav@mail.example.in", raw); res.Attachments[0].Status != "pending" {
+		t.Fatalf("waits: %+v", res.Attachments[0])
+	}
+	if _, err := w.in.ProcessPending(ctx, farFuture()); err != nil {
+		t.Fatal(err)
+	}
+	items, err := external.Pending(ctx, w.d.Sys, w.hh, external.KindPDF, 10)
+	if err != nil || len(items) != 1 || calls != 0 {
+		t.Fatalf("queued for the processor, not docling: %+v %v calls=%d", items, err, calls)
+	}
+	var in PDFItem
+	w.must(json.Unmarshal(items[0].Input, &in))
+	if in.Text == "" || in.Document != "statement" {
+		t.Fatalf("item input: %+v", in)
+	}
+	// Still waiting on the next run.
+	if _, err := w.in.ProcessPending(ctx, farFuture()); err != nil {
+		t.Fatal(err)
+	}
+	if n := w.count(`SELECT count(*) FROM email_attachment WHERE status = 'pending'`); n != 1 {
+		t.Fatal("waits for the answer")
+	}
+	if _, _, err := CheckPDFAnswer(json.RawMessage(`{"markdown": "no tables here"}`)); err == nil {
+		t.Fatal("an answer without a table is refused")
+	}
+	md := "Synthetic Bank Ltd\n\nStatement of account for XXXXXXXX2210\n\nPeriod: 01/11/2026 to 30/11/2026\n\n" +
+		"| Date | Narration | Chq./Ref.No. | Value Dt | Withdrawal Amt. | Deposit Amt. | Closing Balance |\n" +
+		"|---|---|---|---|---|---|---|\n" +
+		"| 01/11/2026 | NEFT-ACME PAYROLL-NOV | N305260001 | 01/11/2026 | | 85,000.00 | 1,35,000.00 |\n" +
+		"| 02/11/2026 | UPI/Swiggy | 402912345678 | 02/11/2026 | 450.00 | | 1,34,550.00 |\n" +
+		"| 15/11/2026 | UPI/Priya S | 402955555555 | 15/11/2026 | | 1,200.50 | 1,35,750.50 |\n"
+	ans, _ := json.Marshal(PDFAnswer{Markdown: md})
+	st, err := ApplyPDF(ctx, w.d.Sys, items[0], ans, time.Now())
+	if err != nil || st != "answered" {
+		t.Fatalf("apply: %s %v", st, err)
+	}
+	if _, err := w.in.ProcessPending(ctx, farFuture()); err != nil {
+		t.Fatal(err)
+	}
+	if n := w.count(`SELECT count(*) FROM email_attachment WHERE status = 'imported'`); n != 1 {
+		var det string
+		w.must(w.d.Sys.QueryRow(ctx, `SELECT status || ' ' || detail::text FROM email_attachment`).Scan(&det))
+		t.Fatalf("imported from the processor's reading: %s", det)
+	}
+	if n := w.count(`SELECT count(*) FROM external_item WHERE state = 'applied'`); n != 1 || calls != 0 {
+		t.Fatalf("item applied, docling never called (calls=%d)", calls)
 	}
 }

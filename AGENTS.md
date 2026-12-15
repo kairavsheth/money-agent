@@ -33,7 +33,7 @@ If they disagree, stop and ask the owner.
    - *Money lane*: it may only propose (`txn_proposal`, Splitwise drafts). Money moves through the confidence gate or the owner's confirmation.
 5. **No autonomous payments.** The app only builds a `upi://pay` link and hands it to the owner's UPI app. It never handles a PIN, and it never calls a payment API.
 6. **Idempotent ingest.** Re-running anything must not duplicate it. Dedupe on `raw_event(source, source_ref)` and `txn_proposal.dedupe_key`, built from UTR or reference, amount and time.
-7. **Redact on the phone.** Raw SMS and notification text stays on the device, encrypted. The backend and any LLM only see redacted text: account and card numbers reduced to the last 4 digits, and no OTPs or balances. Unit tests cover the redactor.
+7. **Redact on the phone.** Raw SMS and notification text stays on the device, encrypted. The backend and any LLM only see redacted text: account and card numbers reduced to the last 4 digits, and no OTPs or balances. Unit tests cover the redactor. One exception (Kairav 2026-12-15): a statement or contract note read for import (the backfill processor's `pdf_tables` items) keeps its balances, numbers still masked (`ingest.RedactNumbers`), because the balance checks need them.
 8. **Tax rules are data.** Read rules with `rule_at(key, date)`. Each `rule_def.lookup` says which date to pass:
    - `transaction_date`: the sale or transaction date (rates, holding periods).
    - `tax_year`: the first day of the financial year (exemptions, slabs, deductions, cess).
