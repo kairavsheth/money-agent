@@ -94,13 +94,15 @@ func (in *Intake) converter(ctx context.Context, a attachment, data []byte, pass
 			md := []byte(ans.Markdown)
 			return &statement.Docling{Convert: func(context.Context, []byte) ([]byte, error) { return md, nil }}, false, nil
 		case external.StatePending:
-			if lane != nil {
-				return nil, true, nil
+			if lane == nil {
+				return in.Docling, false, nil
 			}
+			// Still waiting: rebuild the input below, so a change to the redaction reaches the
+			// processor (an unchanged hash leaves the item as it is).
+		default:
+			return in.Docling, false, nil // released or dropped: docling reads it
 		}
-		return in.Docling, false, nil // released or dropped: docling reads it
-	}
-	if !lane.Takes(a.sentAt) {
+	} else if !lane.Takes(a.sentAt) {
 		return in.Docling, false, nil
 	}
 	text, _, err := in.Tools.PDFText(ctx, data, passwords)

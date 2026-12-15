@@ -12,6 +12,7 @@ var (
 	// A day-month-year date written with dashes, which longNumber would otherwise take for a number.
 	dashedDate = regexp.MustCompile(`^(?:0?[1-9]|[12]\d|3[01])-(?:0?[1-9]|1[0-2])-(?:19|20)\d\d$`)
 	// Already-masked numbers such as XXXX1234 or ****1234 keep their last 4 only.
+	isin         = regexp.MustCompile(`\b[A-Z]{2}[A-Z0-9]{9}[0-9]\b`)
 	maskedNumber = regexp.MustCompile(`(?i)[x*]{2,}[ -]?(\d{4})\b`)
 	otp          = regexp.MustCompile(`(?i)\b(otp|one[- ]time password|verification code)\b([^0-9]{0,30})\d{4,8}`)
 	// "OTP for txn of Rs 500 is 9921": an amount sits between the word and the code.
@@ -40,6 +41,17 @@ func Redact(s string) string {
 // keeps balances. It is for a statement read for import, where the opening, running and closing
 // balances are what checks the reading (Kairav allowed this for statement tables only).
 func RedactNumbers(s string) string {
+	// ISINs (INE154A01025) name securities, not accounts: a contract note can't be read without them.
+	isins := isin.FindAllString(s, -1)
+	s = isin.ReplaceAllString(s, "\x00ISIN\x00")
+	s = redactNumbers(s)
+	for _, v := range isins {
+		s = strings.Replace(s, "\x00ISIN\x00", v, 1)
+	}
+	return s
+}
+
+func redactNumbers(s string) string {
 	s = otpIs.ReplaceAllString(s, "$1$2[OTP]")
 	s = otp.ReplaceAllString(s, "$1$2[OTP]")
 	s = longNumber.ReplaceAllStringFunc(s, func(m string) string {
