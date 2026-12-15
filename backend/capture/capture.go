@@ -46,7 +46,11 @@ type Parsed struct {
 	Counterparty string     `json:"counterparty,omitempty"`
 	VPA          string     `json:"vpa,omitempty"`
 	OccurredAt   *time.Time `json:"occurred_at,omitempty"`
-	Template     string     `json:"template,omitempty"` // the device template that matched
+	// PrintedDate is the transaction date written in the text (a model's reading, no time of day),
+	// used when OccurredAt isn't given: an alert can arrive a day after the payment, and an old
+	// mail read in a backfill must not land on the day it was read.
+	PrintedDate *time.Time `json:"-"`
+	Template    string     `json:"template,omitempty"` // the device template that matched
 }
 
 type Event struct {
@@ -286,6 +290,31 @@ type Source struct {
 	SpentFor string
 }
 
+// printedDateWindow is how far before the message a printed transaction date is believed: older
+// dates are more likely a due date or a statement period than the payment's.
+const printedDateWindow = 45 * 24 * time.Hour
+
+// OccurredAt is when a parsed transaction happened: the time the text gives, else the date printed
+// in it (at the message's own time of day when it is the same day, else noon IST), else when the
+// message arrived. A printed date after the message, or long before it, is not believed.
+func OccurredAt(received time.Time, p Parsed) time.Time {
+	if p.OccurredAt != nil && !p.OccurredAt.IsZero() {
+		return *p.OccurredAt
+	}
+	if p.PrintedDate == nil || p.PrintedDate.IsZero() || received.IsZero() {
+		return received
+	}
+	y, m, d := p.PrintedDate.Date()
+	day := time.Date(y, m, d, 0, 0, 0, 0, IST)
+	r := received.In(IST)
+	ry, rm, rd := r.Date()
+	recvDay := time.Date(ry, rm, rd, 0, 0, 0, 0, IST)
+	if !day.Before(recvDay) || recvDay.Sub(day) > printedDateWindow {
+		return received
+	}
+	return day.Add(12 * time.Hour)
+}
+
 // DocKind is the parser_template kind of a parsed transaction.
 func DocKind(p Parsed) string { return docKind(p) }
 
@@ -312,10 +341,7 @@ func Propose(ctx context.Context, q db.Q, c Caller, src Source, p Parsed, confid
 		res.Status, res.Message = "unparsed", "parsed amount or direction invalid; kept for review"
 		return res, nil
 	}
-	occurred := src.ReceivedAt
-	if p.OccurredAt != nil && !p.OccurredAt.IsZero() {
-		occurred = *p.OccurredAt
-	}
+	occurred := OccurredAt(src.ReceivedAt, p)
 
 	var regID, accID *int64
 	var err error
@@ -685,6 +711,11 @@ var refChars = regexp.MustCompile(`[^A-Za-z0-9]`)
 
 func usableRef(r string) string {
 	r = strings.ToUpper(refChars.ReplaceAllString(r, ""))
+	// Mail is redacted before it is read, so its reference is masked (XX0956): it can't be told
+	// apart from another payment's, nor match the SMS that prints it in full.
+	if strings.HasPrefix(r, "XX") {
+		return ""
+	}
 	if len(r) < 6 || strings.Trim(r, "0") == "" {
 		return ""
 	}
