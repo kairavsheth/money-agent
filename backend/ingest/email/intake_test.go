@@ -309,3 +309,93 @@ func TestDoclingDeferredToTick(t *testing.T) {
 		t.Fatal("member should be told")
 	}
 }
+
+// A non-statement PDF from a broker or exchange is set aside at once: it never waits for docling.
+func TestMarketReportSkipsDocling(t *testing.T) {
+	w := setup(t, true)
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) { calls++ }))
+	defer srv.Close()
+	w.in.Docling = &statement.Docling{URL: srv.URL}
+	pdf := fixture(t, "../contractnotes/nj_note.pdf")
+	for _, m := range [][]byte{
+		buildMail("no-reply@reportsmailer.zerodha.net", "Weekly Account Statement for GXX0907 - XX0912", textPart("attached"),
+			filePart("GX6889-securities.pdf", "application/pdf", pdf)),
+		buildMail("Akasa <invoice@travel-akasaair.in>", "Tax Invoice 091C53Y9P0626001", textPart("attached"),
+			filePart("C53Y9P_Sheth.pdf", "application/pdf", pdf)),
+	} {
+		if res := w.receive("kairav@mail.example.in", m); res.Attachments[0].Status != "ignored" {
+			t.Fatalf("should be ignored without docling: %+v", res.Attachments[0])
+		}
+	}
+	if n, err := w.in.ProcessPending(context.Background(), farFuture()); err != nil || n != 0 || calls != 0 {
+		t.Fatalf("nothing for docling: n=%d err=%v calls=%d", n, err, calls)
+	}
+	if n := w.count(`SELECT count(*) FROM inbox_item`); n != 0 {
+		t.Fatal("nobody should be asked about these")
+	}
+}
+
+// Docling cold or over its wait limit (503/504) keeps a statement pending for a later run, up to a
+// limit, instead of marking it unreadable for good.
+func TestDoclingBusyRetried(t *testing.T) {
+	w := setup(t, true)
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		calls++
+		http.Error(rw, `{"detail":"Conversion is taking too long."}`, http.StatusGatewayTimeout)
+	}))
+	defer srv.Close()
+	w.in.Docling = &statement.Docling{URL: srv.URL}
+	raw := buildMail("estatement@synthbank.example", "Your e-statement", textPart("attached"),
+		filePart("estatement.pdf", "application/pdf", fixture(t, "../contractnotes/nj_note.pdf")))
+	if res := w.receive("kairav@mail.example.in", raw); res.Attachments[0].Status != "pending" || calls != 0 {
+		t.Fatalf("waits for docling: %+v calls=%d", res.Attachments[0], calls)
+	}
+	ctx := context.Background()
+	for i := 1; i < maxDoclingTries-1; i++ {
+		if _, err := w.in.ProcessPending(ctx, farFuture()); err != nil {
+			t.Fatal(err)
+		}
+		if n := w.count(`SELECT count(*) FROM email_attachment WHERE status = 'pending' AND detail ? 'docling_busy'`); n != 1 || calls != i {
+			t.Fatalf("try %d: still pending expected, calls=%d", i, calls)
+		}
+	}
+	if _, err := w.in.ProcessPending(ctx, farFuture()); err != nil {
+		t.Fatal(err)
+	}
+	if n := w.count(`SELECT count(*) FROM email_attachment WHERE status = 'unreadable'`); n != 1 {
+		t.Fatal("gives up after the last try")
+	}
+	if n := w.count(`SELECT count(*) FROM inbox_item WHERE kind = 'statement_unreadable'`); n != 1 {
+		t.Fatal("member told once it gives up")
+	}
+}
+
+// Files are tried least recently first, and a try is marked before docling is called, so a file
+// whose run is cut off mid-call goes to the back of the queue instead of blocking it.
+func TestPendingLeastRecentlyTriedFirst(t *testing.T) {
+	w := setup(t, true)
+	ctx, cancel := context.WithCancel(context.Background())
+	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		cancel() // the run ends while docling works on the first file
+		http.Error(rw, "cold", http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+	w.in.Docling = &statement.Docling{URL: srv.URL}
+	pdf := fixture(t, "../contractnotes/nj_note.pdf")
+	for _, s := range []string{"Your e-statement 1", "Your e-statement 2"} {
+		w.receive("kairav@mail.example.in", buildMail("estatement@synthbank.example", s, textPart(s),
+			filePart("estatement.pdf", "application/pdf", append(append([]byte{}, pdf...), []byte(s)...))))
+	}
+	atts, err := w.in.loadAttachments(context.Background(), `a.status = 'pending'`)
+	if err != nil || len(atts) != 2 {
+		t.Fatalf("pending: %+v %v", atts, err)
+	}
+	first := atts[0].id
+	w.in.ProcessPending(ctx, farFuture()) // cut off: errors expected
+	atts, err = w.in.loadAttachments(context.Background(), `a.status = 'pending'`)
+	if err != nil || len(atts) != 2 || atts[0].id == first {
+		t.Fatalf("the file cut off should go last: first=%d %+v %v", first, atts, err)
+	}
+}

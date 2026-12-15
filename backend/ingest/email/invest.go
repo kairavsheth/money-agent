@@ -276,6 +276,9 @@ func (in *Intake) processInvest(ctx context.Context, a attachment, data []byte, 
 		switch {
 		case errors.Is(err, statement.ErrLocked):
 			return in.fail(ctx, a, "locked", in.lockedReason(), hint)
+		case errors.Is(err, statement.ErrDoclingBusy) && a.attempts+1 < maxDoclingTries:
+			return in.setStatus(ctx, a, "pending", map[string]any{"reason": "waiting for docling", "document": kind,
+				"docling_busy": err.Error()}, nil, nil)
 		case err != nil:
 			return in.fail(ctx, a, "unreadable", "couldn't read the contract note: "+err.Error(), "")
 		}
