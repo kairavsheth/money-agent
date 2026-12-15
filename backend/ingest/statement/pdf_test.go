@@ -62,6 +62,12 @@ func TestReadPDF(t *testing.T) {
 		t.Fatalf("locked: %v %v", err, st)
 	}
 
+	// The PAN is the owner password here, not the open one (as in NSE's balance mails).
+	st, err = Read(ctx, fixture(t, "bank_nov_ownerpw.pdf"), ReadOptions{Passwords: []string{"01011990", "ABCDE1234F"}})
+	if err != nil || !eq(amounts(st), want) {
+		t.Fatalf("owner password: %v %v", err, st)
+	}
+
 	card, err := Read(ctx, fixture(t, "card_nov_locked.pdf"), ReadOptions{Passwords: []string{"kair0101"}})
 	if err != nil {
 		t.Fatal(err)
@@ -84,6 +90,14 @@ func TestUnlock(t *testing.T) {
 	text, pw, err := PDFTools{}.PDFText(ctx, plain, nil)
 	if err != nil || pw != "" || !strings.Contains(string(text), "NETFLIX.COM") {
 		t.Fatalf("unlocked copy: %v %q", err, pw)
+	}
+
+	plain, err = PDFTools{}.Unlock(ctx, fixture(t, "bank_nov_ownerpw.pdf"), "ABCDE1234F")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, pw, err := (PDFTools{}).PDFText(ctx, plain, nil); err != nil || pw != "" {
+		t.Fatalf("unlocked owner-password copy: %v %q", err, pw)
 	}
 }
 
