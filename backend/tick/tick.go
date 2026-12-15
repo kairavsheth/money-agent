@@ -464,7 +464,13 @@ func (r *Runner) runOne(ctx context.Context, c *claimed) (any, error) {
 			budget = defaultBudget
 		}
 		done, err := r.Email.ProcessPending(ctx, time.Now().Add(budget/2))
-		return map[string]any{"statements_retried": done}, err
+		out := map[string]any{"statements_retried": done}
+		// Read invoices find the payments that came in since; exchange trades their contract notes.
+		docs, derr := r.Email.DocFollowUp(ctx)
+		for k, v := range docs {
+			out[k] = v
+		}
+		return out, errors.Join(err, derr)
 
 	case KindGmail:
 		if r.Gmail == nil {

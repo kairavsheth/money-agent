@@ -1,0 +1,46 @@
+%PDF-1.7
+1 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+2 0 obj
+<< /Length 895 >>
+stream
+BT /F1 9 Tf 40 800 Td (TAX INVOICE) Tj ET
+BT /F1 9 Tf 40 784 Td (BRICKWORKS TOYS PRIVATE LIMITED) Tj ET
+BT /F1 9 Tf 40 768 Td (GSTIN : 29AAAAA0000A1Z5) Tj ET
+BT /F1 9 Tf 40 752 Td (Bill No : BWT-2026-00417) Tj ET
+BT /F1 9 Tf 40 736 Td (Date : 25-Nov-2026) Tj ET
+BT /F1 9 Tf 40 720 Td (Customer Name : ASHA TESTER) Tj ET
+BT /F1 9 Tf 40 704 Td (Description              Qty      Amount) Tj ET
+BT /F1 9 Tf 40 688 Td (Star Cruiser Mini Build    1      399.00) Tj ET
+BT /F1 9 Tf 40 672 Td (Space Rover Mini Build     1      399.00) Tj ET
+BT /F1 9 Tf 40 656 Td (Sub Total                         798.00) Tj ET
+BT /F1 9 Tf 40 640 Td (INVOICE TOTAL : 798.00) Tj ET
+BT /F1 9 Tf 40 624 Td (Payment Details :) Tj ET
+BT /F1 9 Tf 40 608 Td (BY Points                         271.00) Tj ET
+BT /F1 9 Tf 40 592 Td (BY CreditCard                     527.00) Tj ET
+BT /F1 9 Tf 40 576 Td (Card No.: XXXX4321) Tj ET
+endstream
+endobj
+3 0 obj
+<< /Type /Page /Parent 4 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 1 0 R >> >> /Contents 2 0 R >>
+endobj
+4 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+5 0 obj
+<< /Type /Catalog /Pages 4 0 R >>
+endobj
+xref
+0 6
+0000000000 65535 f 
+0000000009 00000 n 
+0000000079 00000 n 
+0000001025 00000 n 
+0000001151 00000 n 
+0000001208 00000 n 
+trailer
+<< /Size 6 /Root 5 0 R >>
+startxref
+1257
+%%EOF

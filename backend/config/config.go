@@ -18,6 +18,7 @@ import (
 	"github.com/kairavsheth/money-agent/backend/booking"
 	"github.com/kairavsheth/money-agent/backend/books"
 	"github.com/kairavsheth/money-agent/backend/db"
+	"github.com/kairavsheth/money-agent/backend/docread"
 	"github.com/kairavsheth/money-agent/backend/ingest/email"
 	"github.com/kairavsheth/money-agent/backend/ingest/gmail"
 	"github.com/kairavsheth/money-agent/backend/ingest/statement"
@@ -84,6 +85,9 @@ func Runner(e Env, sys, app *pgxpool.Pool, log *slog.Logger) *tick.Runner {
 		log.Error("model router not configured", "err", err)
 	} else if len(rt.Providers) > 0 {
 		triage = &gmail.RouterTriage{R: rt} // what the header rules leave undecided: email_triage
+		if r.Email != nil {
+			r.Email.Docs = docread.RouterModels{R: rt} // emailed PDFs that aren't statements: pdf_classify, pdf_extract
+		}
 		r.Shadows = func(ctx context.Context, deadline time.Time) (any, error) {
 			return rt.RunShadows(ctx, 50, deadline)
 		}

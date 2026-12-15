@@ -895,3 +895,29 @@ Open to every member of the household with no gated access (Kairav, 2026-12-07).
 - Tests: reader fixtures (`medical/read_test.go`), bill to claim to approved to bank credit settled, rejection,
   emergency sync and edits under row-level security (`medical_test.go`), cards and replies (`agent/medical_test.go`),
   API (`api/medical_api_test.go`), Gmail triage and phone capture words.
+
+## Emailed documents: invoices, broker reports, trades lists and other PDFs (built, synthetic data only)
+
+Kairav 2026-12-15: "start developing parsers and ingestion for those as well / an invoice from amazon should be
+read and context should be added to txn". Migration 390, `backend/docread`, `backend/ingest/email/docs.go`.
+
+- Every PDF no importer reads (PR 101 set them aside as `ignored`) is named by rules on sender, subject and file
+  name (from the prod backlog's senders and file names), then on first-page words, then by `pdf_classify` (cheap
+  route, redacted first page). Migration 390 sends the set-aside ones and the broker "couldn't find the closing
+  balance" failures back to pending, so the next ticks read them.
+- Readers: dividend intimations in code (dividend tracker, no model); bills and deadlines in code (`found.Read`);
+  broker funds statements by `brokermail.ParseFunds`, else `pdf_extract`; invoices, receipts, tickets, bills,
+  policies, TDS certificates, exchange trade lists by `pdf_extract` with literal checks.
+- Invoice context: matched to the payment of the part paid by bank, card or UPI; the payment's page shows what was
+  bought, the seller and invoice number, and lists the invoice as a source. Proposal evidence kind `invoice`.
+- Broker ledgers and NSE/BSE balance reports only check the funds account (`funds_mismatch`). Exchange trade lists
+  are checked against contract-note trades after 3 days (`trades_unconfirmed`).
+- Backfill processor: `pdf_read` items for old mail while a run is external.
+- Unverified: broker, exchange and registrar layouts (no real files read; many are locked and the PDFs are in R2),
+  so the model does the reading. Invoice numbers are masked by the redactor like any long number. Prod broker
+  funds accounts are keyed by demat last 4 while ledgers print the UCC, so many ledgers may not find their account
+  until the UCC is known. An invoice that comes only as a link in the mail (not a PDF attachment) is not
+  fetched; that mail still adds context through order mail (`backend/orders`).
+- Tests: `docread/docread_test.go` (rules, schemas compile, literal checks, dates, funds sign), `email/docs_test.go`
+  (invoice to payment, late payment, model naming, dividend in code, broker ledger, trades without contract note,
+  backfill processor). Fixtures: `testdata/documents/make_pdfs.py`.

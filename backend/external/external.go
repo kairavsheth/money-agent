@@ -26,6 +26,9 @@ const (
 	// KindPDF: a statement or contract note PDF whose text layer did not read; the answer is its
 	// tables as Markdown, read by the same parsers as docling's output.
 	KindPDF = "pdf_tables"
+	// KindDoc: an emailed PDF that isn't a statement (an invoice, a broker's ledger, an exchange's
+	// trade confirmation); the answer names its kind and reads it (package docread's schemas).
+	KindDoc = "pdf_read"
 )
 
 // States.

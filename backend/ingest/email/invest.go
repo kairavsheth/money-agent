@@ -13,6 +13,7 @@ import (
 
 	"github.com/kairavsheth/money-agent/backend/ais"
 	"github.com/kairavsheth/money-agent/backend/db"
+	"github.com/kairavsheth/money-agent/backend/docread"
 	householdpkg "github.com/kairavsheth/money-agent/backend/household"
 	"github.com/kairavsheth/money-agent/backend/ingest/statement"
 	"github.com/kairavsheth/money-agent/backend/invest"
@@ -603,14 +604,25 @@ func (in *Intake) importFunds(ctx context.Context, a attachment, data []byte, pa
 	}
 	f, err := brokermail.ParseFunds(string(text))
 	if err != nil {
-		return in.fail(ctx, a, "unreadable", "couldn't find the closing balance and its date in the funds statement", "")
+		// The code didn't find the closing balance: read it as a document (a model, or the backfill
+		// processor, with the balances left in).
+		if !statement.IsPDF(data) {
+			return in.fail(ctx, a, "unreadable", "couldn't find the closing balance and its date in the funds statement", "")
+		}
+		return in.processDocument(ctx, a, data, passwords, hint, docread.BrokerLedger, "rules", Options{})
 	}
+	return in.checkFunds(ctx, a, data, *f, nil)
+}
+
+// checkFunds records a funds balance (read by code or a model) against the funds account it is for.
+// doc, when the balance came from a document reading, is saved with the outcome.
+func (in *Intake) checkFunds(ctx context.Context, a attachment, data []byte, f brokermail.Funds, doc *docread.Doc) error {
 	type fundsAcc struct {
 		candidate
 		code, broker string
 	}
 	var accts []fundsAcc
-	err = db.AsMember(ctx, in.App, a.household, a.member, func(tx pgx.Tx) error {
+	err := db.AsMember(ctx, in.App, a.household, a.member, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `SELECT r.id, r.kind, r.institution, COALESCE(r.last4, ''), f.client_code, f.broker
 			FROM account_registry r JOIN broker_funds f ON f.registry_id = r.id WHERE can_manage_registry(r.id) ORDER BY r.id`)
 		if err != nil {
@@ -655,6 +667,12 @@ func (in *Intake) importFunds(ctx context.Context, a attachment, data []byte, pa
 		if len(pick) > 1 {
 			reason = "several broker funds accounts could be the statement's"
 		}
+		if doc != nil {
+			doc.Status, doc.Note = "failed", reason
+			if err := docread.Save(ctx, in.Sys, *doc); err != nil {
+				return err
+			}
+		}
 		return in.fail(ctx, a, "unmatched", reason, "", cands...)
 	}
 	reg := pick[0].RegistryID
@@ -674,6 +692,16 @@ func (in *Intake) importFunds(ctx context.Context, a attachment, data []byte, pa
 		"books_paise": res.BooksPaise, "mismatch": res.Mismatch}
 	if res.AlreadyDone {
 		detail["already_imported"] = true
+	}
+	if doc != nil {
+		doc.Status = "checked"
+		if res.Mismatch {
+			doc.Note = fmt.Sprintf("the books say %d paise on %s", res.BooksPaise, res.AsOf)
+		}
+		if err := docread.Save(ctx, in.Sys, *doc); err != nil {
+			return err
+		}
+		detail["read_by"] = doc.ReadBy
 	}
 	return in.imported(ctx, a, detail, &reg)
 }

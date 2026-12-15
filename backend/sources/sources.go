@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/kairavsheth/money-agent/backend/db"
+	"github.com/kairavsheth/money-agent/backend/docread"
 	"github.com/kairavsheth/money-agent/backend/places"
 )
 
@@ -411,6 +412,8 @@ func build(ctx context.Context, q db.Q, hh int64, group []int64, props []proposa
 				add(x.id, Enriched, "refund")
 			case "order":
 				add(x.id, Enriched, "order")
+			case "invoice":
+				add(x.id, Enriched, "invoice", "items")
 			default:
 				add(x.id, Enriched, "details")
 			}
@@ -737,6 +740,40 @@ func addFacts(ctx context.Context, q db.Q, hh int64, d *Detail, main *proposal, 
 		}
 		if err := rows.Err(); err != nil {
 			return err
+		}
+	}
+	if main != nil {
+		// An emailed invoice, receipt or ticket matched to the payment says what it was for.
+		rows, err := q.Query(ctx, `SELECT facts FROM pdf_document WHERE household_id = $1 AND proposal_id = $2 AND status = 'matched'
+			AND facts IS NOT NULL ORDER BY attachment_id`, hh, main.id)
+		if err != nil {
+			return err
+		}
+		list, err := pgx.CollectRows(rows, pgx.RowTo[[]byte])
+		if err != nil {
+			return err
+		}
+		for _, raw := range list {
+			var p docread.Purchase
+			if json.Unmarshal(raw, &p) != nil {
+				continue
+			}
+			if w := p.What(); w != "" {
+				d.Facts = append(d.Facts, Fact{Label: "Bought", Value: w, From: Email})
+			}
+			if p.Seller != "" {
+				d.Facts = append(d.Facts, Fact{Label: "Seller", Value: p.Seller, From: Email})
+			}
+			if p.InvoiceNo != "" {
+				d.Facts = append(d.Facts, Fact{Label: "Invoice", Value: p.InvoiceNo, From: Email})
+			}
+			if len(p.Items) > 1 && p.Summary != "" {
+				var items []string
+				for _, it := range p.Items {
+					items = append(items, it.Description)
+				}
+				d.Facts = append(d.Facts, Fact{Label: "Items", Value: strings.Join(items, ", "), From: Email})
+			}
 		}
 	}
 	if main != nil && main.placeID != nil {

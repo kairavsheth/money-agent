@@ -1,0 +1,38 @@
+%PDF-1.7
+1 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+2 0 obj
+<< /Length 488 >>
+stream
+BT /F1 9 Tf 40 800 Td (National Synthetic Exchange) Tj ET
+BT /F1 9 Tf 40 784 Td (Trades executed on 12-Nov-2026) Tj ET
+BT /F1 9 Tf 40 768 Td (Trading Member : SYNTHETIC BROKING LIMITED) Tj ET
+BT /F1 9 Tf 40 752 Td (UCC : 7700123) Tj ET
+BT /F1 9 Tf 40 736 Td (Trade Date   Symbol      Buy/Sell   Quantity   Price) Tj ET
+BT /F1 9 Tf 40 720 Td (12-Nov-2026  SYNTHCO     Buy        10         1,520.50) Tj ET
+BT /F1 9 Tf 40 704 Td (12-Nov-2026  TESTINFRA   Sell       5          210.00) Tj ET
+endstream
+endobj
+3 0 obj
+<< /Type /Page /Parent 4 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 1 0 R >> >> /Contents 2 0 R >>
+endobj
+4 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+5 0 obj
+<< /Type /Catalog /Pages 4 0 R >>
+endobj
+xref
+0 6
+0000000000 65535 f 
+0000000009 00000 n 
+0000000079 00000 n 
+0000000618 00000 n 
+0000000744 00000 n 
+0000000801 00000 n 
+trailer
+<< /Size 6 /Root 5 0 R >>
+startxref
+850
+%%EOF
