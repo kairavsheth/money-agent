@@ -43,9 +43,9 @@ def pdf(pages):
     out.write(b"trailer\n<< /Size %d /Root %d 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objs) + 1, catalog, xref))
     return out.getvalue()
 
-def encrypt(data, password, algorithm):
+def encrypt(data, password, algorithm, owner=None):
     w = PdfWriter(clone_from=PdfReader(io.BytesIO(data)))
-    w.encrypt(user_password=password, owner_password=password + "-owner", algorithm=algorithm)
+    w.encrypt(user_password=password, owner_password=owner or password + "-owner", algorithm=algorithm)
     out = io.BytesIO()
     w.write(out)
     return out.getvalue()
@@ -110,3 +110,5 @@ if __name__ == "__main__":
     open(base + "bank_nov_locked.pdf", "wb").write(encrypt(plain, "01011990", "AES-256"))
     # Password = first four letters of the name in lower case + DDMM of birth.
     open(base + "card_nov_locked.pdf", "wb").write(encrypt(pdf(card_pages()), "kair0101", "AES-128"))
+    # Like NSE's funds/securities balance mail: a random open password, the PAN as owner password.
+    open(base + "bank_nov_ownerpw.pdf", "wb").write(encrypt(plain, "x9Qz7random", "RC4-40", owner="ABCDE1234F"))

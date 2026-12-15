@@ -60,6 +60,17 @@ func withTemp(data []byte, fn func(dir, path string) error) error {
 	return fn(dir, path)
 }
 
+// pwFlags gives the poppler flags to try a password with: first as the user (open) password, then
+// as the owner password. Some senders lock with a random open password and put the documented one
+// (e.g. NSE's funds and securities balance mail, which says "your PAN") in the owner slot; poppler
+// opens the file with either.
+func pwFlags(pw string) [][]string {
+	if pw == "" {
+		return [][]string{nil}
+	}
+	return [][]string{{"-upw", pw}, {"-opw", pw}}
+}
+
 // PDFText returns the PDF's text layer in layout mode and the password that opened it ("" when it
 // needed none). An unlocked PDF is opened without trying any password; a locked one tries each
 // password in order.
@@ -71,20 +82,19 @@ func (t PDFTools) PDFText(ctx context.Context, data []byte, passwords []string) 
 				continue
 			}
 			tried[pw] = true
-			args := []string{"-layout", "-enc", "UTF-8"}
-			if pw != "" {
-				args = append(args, "-upw", pw)
-			}
-			var out, stderr bytes.Buffer
-			cmd := exec.CommandContext(ctx, t.text(), append(args, path, "-")...)
-			cmd.Stdout, cmd.Stderr = &out, &stderr
-			runErr := cmd.Run()
-			if runErr == nil {
-				text, password = out.Bytes(), pw
-				return nil
-			}
-			if !strings.Contains(strings.ToLower(stderr.String()), "password") {
-				return fmt.Errorf("%w: pdftotext: %v: %s", ErrNotAStatement, runErr, strings.TrimSpace(stderr.String()))
+			for _, flag := range pwFlags(pw) {
+				args := append([]string{"-layout", "-enc", "UTF-8"}, flag...)
+				var out, stderr bytes.Buffer
+				cmd := exec.CommandContext(ctx, t.text(), append(args, path, "-")...)
+				cmd.Stdout, cmd.Stderr = &out, &stderr
+				runErr := cmd.Run()
+				if runErr == nil {
+					text, password = out.Bytes(), pw
+					return nil
+				}
+				if !strings.Contains(strings.ToLower(stderr.String()), "password") {
+					return fmt.Errorf("%w: pdftotext: %v: %s", ErrNotAStatement, runErr, strings.TrimSpace(stderr.String()))
+				}
 			}
 		}
 		return ErrLocked
@@ -101,11 +111,18 @@ func (t PDFTools) Unlock(ctx context.Context, data []byte, password string) ([]b
 	var res []byte
 	err := withTemp(data, func(dir, path string) error {
 		dst := filepath.Join(dir, "out.pdf")
+		var runErr error
 		var stderr bytes.Buffer
-		cmd := exec.CommandContext(ctx, t.cairo(), "-pdf", "-upw", password, path, dst)
-		cmd.Stderr = &stderr
-		if err := cmd.Run(); err != nil {
-			return fmt.Errorf("pdftocairo: %v: %s", err, strings.TrimSpace(stderr.String()))
+		for _, flag := range pwFlags(password) {
+			stderr.Reset()
+			cmd := exec.CommandContext(ctx, t.cairo(), append(append([]string{"-pdf"}, flag...), path, dst)...)
+			cmd.Stderr = &stderr
+			if runErr = cmd.Run(); runErr == nil {
+				break
+			}
+		}
+		if runErr != nil {
+			return fmt.Errorf("pdftocairo: %v: %s", runErr, strings.TrimSpace(stderr.String()))
 		}
 		var err error
 		res, err = os.ReadFile(dst)
