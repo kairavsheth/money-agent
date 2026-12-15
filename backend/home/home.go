@@ -103,6 +103,11 @@ type Reply struct {
 	Method      string `json:"method"`
 	Path        string `json:"path"`
 	Placeholder string `json:"placeholder,omitempty"`
+	// Secret: the answer is a password; the phone hides what is typed and offers no voice input.
+	Secret bool `json:"secret,omitempty"`
+	// Remember: the label of an unticked box under the reply ("Remember it for…"); the phone sends
+	// {"text", "remember": true} when the member ticks it.
+	Remember string `json:"remember,omitempty"`
 }
 
 type Glance struct {
@@ -961,11 +966,12 @@ func statementCard(c Card, it InboxItem, p map[string]any) Card {
 		if hint != "" {
 			body += "\n\nThe email says: " + hint
 		}
-		body += "\n\nNone of the passwords built from your saved details opened it. Type the password below, or check your details."
+		body += "\n\nNone of the passwords built from your saved details opened it. Type the password below, or check your details (bank customer IDs go there too)."
 		c.Body = strings.TrimSpace(body)
 		c.Actions = []Action{{Label: "Check my details", Type: Open, Page: "details"}, dismiss(it.ID, "Skip this file", false)}
 		if id > 0 {
-			c.Reply = &Reply{Method: "POST", Path: fmt.Sprintf("/email/attachments/%d/reply", id), Placeholder: "Type the PDF's password"}
+			c.Reply = &Reply{Method: "POST", Path: fmt.Sprintf("/email/attachments/%d/reply", id), Placeholder: "Type the PDF's password",
+				Secret: true, Remember: "Remember it for statements from this sender"}
 		}
 	case "statement_unmatched":
 		c.Body = strings.TrimSpace(head + "\n\n" + plainReason(reason))

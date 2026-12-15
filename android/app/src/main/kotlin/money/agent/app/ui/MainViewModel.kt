@@ -356,6 +356,26 @@ class MainViewModel @Inject constructor(
         "Saved. Locked statements are tried again within 15 minutes."
     }
 
+    fun forgetPassword(id: Long) = work {
+        val api = engine.api() ?: return@work "Register this phone first"
+        _details.value = api.forgetPassword(id)
+        "Forgotten"
+    }
+
+    /** Admin: add or change an account holder who doesn't use the app (an HUF). */
+    fun saveHolder(id: Long?, u: money.agent.core.api.HolderUpdate, done: (Boolean) -> Unit) = work {
+        val api = engine.api() ?: return@work "Register this phone first"
+        _details.value = api.saveHolder(id, u)
+        withContext(Dispatchers.Main) { done(true) }
+        "Saved. Locked statements are tried again within 15 minutes."
+    }
+
+    fun deleteHolder(id: Long) = work {
+        val api = engine.api() ?: return@work "Register this phone first"
+        _details.value = api.deleteHolder(id)
+        "Removed"
+    }
+
     // ---- The family's categories (one list for every member; backend/categories) ----
 
     private val _managed = MutableStateFlow<money.agent.core.api.CategoriesManage?>(null)
@@ -1265,14 +1285,14 @@ class MainViewModel @Inject constructor(
     }
 
     /** The member answered a card that takes words ([HomeCard.reply]): an account, an agent question. */
-    fun replyTo(card: HomeCard, text: String) {
+    fun replyTo(card: HomeCard, text: String, remember: Boolean = false) {
         val target = card.reply ?: return
         logCard(card, "reply")
         _home.value = _home.value.copy(running = "${card.id}/reply")
         viewModelScope.launch {
             val res = withContext(Dispatchers.IO) {
                 val api = engine.api() ?: return@withContext Result.failure(IOException("Register this phone first"))
-                runCatching { api.replyTo(target, text) }
+                runCatching { api.replyTo(target, text, remember) }
             }
             _home.value = _home.value.copy(running = null)
             res.fold(

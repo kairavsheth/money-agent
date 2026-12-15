@@ -74,6 +74,15 @@ func patterns(id Identity) []candidate {
 	if m := id.Mobile; len(m) == 10 {
 		add(m, "mobile", "only")
 	}
+	// A bank's customer ID on its own (HDFC's account statements), tagged with the bank's first word
+	// so a hint or sender naming the bank puts its ID first.
+	for _, c := range id.CustomerIDs {
+		bank := ""
+		if f := strings.Fields(strings.ToLower(c.Bank)); len(f) > 0 {
+			bank = "bank:" + f[0]
+		}
+		add(c.ID, "customer", "only", bank)
+	}
 	return out
 }
 
@@ -87,6 +96,7 @@ func hintTags(hint string) map[string]bool {
 		"pan":        {"pan"},
 		"name":       {"name", "letters"},
 		"mobile":     {"mobile", "phone", "contact number"},
+		"customer":   {"customer id", "cust id", "customer number", "customer no", "customer identification", "crn", "cif"},
 		"capital":    {"capital", "upper"},
 		"small":      {"small", "lower"},
 		"five":       {"five", "5 digits", "last 5"},
@@ -115,8 +125,10 @@ func hintTags(hint string) map[string]bool {
 
 // Passwords lists the passwords to try on a statement, most likely first: patterns the hint
 // describes before the rest, each identity's in turn (the importing member first). No duplicates.
+// The hint may carry the sender's address too, so a bank's customer ID comes first on its mail.
 func Passwords(hint string, ids ...Identity) []string {
 	has := hintTags(hint)
+	low := strings.ToLower(hint)
 	type scored struct {
 		pw    string
 		score int
@@ -126,9 +138,19 @@ func Passwords(hint string, ids ...Identity) []string {
 		for _, c := range patterns(id) {
 			s := 0
 			for _, t := range c.tags {
+				if t == "" {
+					continue
+				}
+				if bank, ok := strings.CutPrefix(t, "bank:"); ok {
+					// The hint (with the sender's address) names the bank: "hdfc" in "hdfcbank.net".
+					if len(bank) >= 3 && strings.Contains(low, bank) {
+						s++
+					}
+					continue
+				}
 				if has[t] {
 					s++
-				} else if t == "name" || t == "pan" || t == "mobile" || t == "dob" {
+				} else if t == "name" || t == "pan" || t == "mobile" || t == "dob" || t == "customer" {
 					s -= 2 // the hint would have named it
 				}
 			}

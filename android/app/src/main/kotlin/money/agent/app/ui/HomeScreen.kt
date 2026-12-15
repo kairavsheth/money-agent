@@ -323,8 +323,8 @@ fun HomeScreen(vm: MainViewModel, openPage: (Page, Int?) -> Unit, openTxn: (entr
                                     menu = { CardMenu(c, vm) },
                                 )
                             } else {
-                                HomeCardView(c, ui.running, questions[c.id], menu = { CardMenu(c, vm) }, onUpdate = vm::updateNow, onReply = { text ->
-                                    if (c.reply != null) vm.replyTo(c, text) else { askSeed = "About “${c.title}”: $text"; overlay = Overlay.ASK }
+                                HomeCardView(c, ui.running, questions[c.id], menu = { CardMenu(c, vm) }, onUpdate = vm::updateNow, onReply = { text, remember ->
+                                    if (c.reply != null) vm.replyTo(c, text, remember) else { askSeed = "About “${c.title}”: $text"; overlay = Overlay.ASK }
                                 }) { a -> act(c, a) }
                             }
                         }
@@ -475,7 +475,7 @@ private fun GlanceRow(list: List<Glance>, onOpen: (Glance) -> Unit) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun HomeCardView(c: HomeCard, running: String?, question: String?, menu: @Composable () -> Unit, onUpdate: () -> Unit, onReply: (String) -> Unit, onAction: (CardAction) -> Unit) {
+private fun HomeCardView(c: HomeCard, running: String?, question: String?, menu: @Composable () -> Unit, onUpdate: () -> Unit, onReply: (String, Boolean) -> Unit, onAction: (CardAction) -> Unit) {
     Card(shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = Color.White), modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -508,7 +508,10 @@ private fun HomeCardView(c: HomeCard, running: String?, question: String?, menu:
             }
             question?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = HomeColors.Accent) }
             // Every card takes words: to its own reply target, else to Ask about this card.
-            ReplyBox(hint = c.reply?.placeholder ?: "Ask about this", enabled = running == null, onSend = onReply)
+            ReplyBox(
+                hint = c.reply?.placeholder ?: "Ask about this", enabled = running == null, onSend = { onReply(it, false) },
+                secret = c.reply?.secret == true, rememberLabel = c.reply?.remember, onSendRemember = onReply,
+            )
         }
     }
 }

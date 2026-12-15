@@ -406,8 +406,12 @@ class ApiClient(
         call("POST", "/accounts/$id/reply", ReplyText(text), ReplyText.serializer(), CardReply.serializer())
 
     /** A reply in words to any card that takes one ([HomeCard.reply]). */
-    fun replyTo(target: CardReplyTarget, text: String): CardReply =
-        ApiJson.decodeFromString(CardReply.serializer(), send(target.method, target.path, ApiJson.encodeToJsonElement(ReplyText.serializer(), ReplyText(text))))
+    fun replyTo(target: CardReplyTarget, text: String, remember: Boolean = false): CardReply {
+        // Only a reply that offers the box sends "remember": other targets refuse unknown fields.
+        val body = if (target.remember != null) ApiJson.encodeToJsonElement(ReplyRemember.serializer(), ReplyRemember(text, remember))
+        else ApiJson.encodeToJsonElement(ReplyText.serializer(), ReplyText(text))
+        return ApiJson.decodeFromString(CardReply.serializer(), send(target.method, target.path, body))
+    }
 
     fun accounts(): RegistryAccounts = call("GET", "/accounts", null, null, RegistryAccounts.serializer())
 
@@ -430,6 +434,15 @@ class ApiClient(
 
     fun saveDetails(u: DetailsUpdate): DetailsView =
         call("PUT", "/me/details", u, DetailsUpdate.serializer(), DetailsView.serializer())
+
+    /** Forget one remembered statement password. */
+    fun forgetPassword(id: Long): DetailsView = call("DELETE", "/me/passwords/$id", null, null, DetailsView.serializer())
+
+    /** Admin: add (id null) or change an account holder who doesn't use the app. */
+    fun saveHolder(id: Long?, u: HolderUpdate): DetailsView =
+        call(if (id == null) "POST" else "PUT", if (id == null) "/household/holders" else "/household/holders/$id", u, HolderUpdate.serializer(), DetailsView.serializer())
+
+    fun deleteHolder(id: Long): DetailsView = call("DELETE", "/household/holders/$id", null, null, DetailsView.serializer())
 
     fun telemetry(): TelemetryConfig = call("GET", "/telemetry", null, null, TelemetryConfig.serializer())
 
