@@ -341,6 +341,7 @@ fun HomeScreen(vm: MainViewModel, openPage: (Page, Int?) -> Unit, openTxn: (entr
                     onAsk = { q -> askSeed = q; overlay = Overlay.ASK },
                     onDecisions = { overlay = null },
                     onClose = { overlay = null },
+                    openBills = { overlay = null; openPage(Page.COMING_UP, 1) },
                 )
                 Overlay.HISTORY, Overlay.SEARCH -> HistoryScreen(vm, focusSearch = overlay == Overlay.SEARCH, contextId = historyContext, contexts = plans.contexts,
                     openTxn = openTxn, onAsk = { q -> askSeed = q; overlay = Overlay.ASK }) { overlay = null }

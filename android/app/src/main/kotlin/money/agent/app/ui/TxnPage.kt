@@ -454,7 +454,7 @@ private fun LedgerLine(p: money.agent.core.api.TxnPosting) {
 }
 
 @Composable
-private fun SourceRow(s: TxnSource) {
+internal fun SourceRow(s: TxnSource) {
     var open by remember { mutableStateOf(false) }
     Row(
         Modifier.fillMaxWidth().clickable(enabled = s.text.isNotBlank()) { open = !open }.padding(vertical = 6.dp).animateContentSize(),
