@@ -304,6 +304,7 @@ type attachment struct {
 	id, household, member, rawEvent int64
 	fileName, objectKey, status     string
 	attempts                        int
+	sentAt                          time.Time
 	headerFrom, subject             string
 	text                            string // the email's redacted text (subject and body)
 	doc                             string // "contract note", "CAS"; "" for a statement
@@ -311,7 +312,7 @@ type attachment struct {
 
 func (in *Intake) loadAttachments(ctx context.Context, where string, args ...any) ([]attachment, error) {
 	rows, err := in.Sys.Query(ctx, `SELECT a.id, a.household_id, a.member_id, a.raw_event_id, a.file_name, a.object_key,
-		a.status, a.attempts, m.header_from, m.subject, e.body_redacted
+		a.status, a.attempts, COALESCE(m.sent_at, e.received_at), m.header_from, m.subject, e.body_redacted
 		FROM email_attachment a JOIN email_message m ON m.raw_event_id = a.raw_event_id JOIN raw_event e ON e.id = a.raw_event_id
 		WHERE `+where+` ORDER BY a.last_attempt_at NULLS FIRST, a.id`, args...)
 	if err != nil {
@@ -319,7 +320,7 @@ func (in *Intake) loadAttachments(ctx context.Context, where string, args ...any
 	}
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (attachment, error) {
 		var a attachment
-		err := r.Scan(&a.id, &a.household, &a.member, &a.rawEvent, &a.fileName, &a.objectKey, &a.status, &a.attempts,
+		err := r.Scan(&a.id, &a.household, &a.member, &a.rawEvent, &a.fileName, &a.objectKey, &a.status, &a.attempts, &a.sentAt,
 			&a.headerFrom, &a.subject, &a.text)
 		return a, err
 	})
@@ -461,7 +462,14 @@ func (in *Intake) process(ctx context.Context, a attachment, hint string, opt Op
 	worthy := doclingWorthy(a) || opt.RegistryID != nil || opt.Password != ""
 	useDocling := in.Docling != nil && worthy && (opt.Final || opt.RegistryID != nil || opt.Password != "")
 	if useDocling {
-		ropt.Docling = in.Docling
+		d, waiting, err := in.converter(ctx, a, data, ropt.Passwords)
+		if err != nil {
+			return err
+		}
+		if waiting {
+			return in.setStatus(ctx, a, "pending", map[string]any{"reason": "waiting for the backfill processor"}, nil, nil)
+		}
+		ropt.Docling = d
 	}
 	st, err := ingest.ReadStatement(ctx, data, ropt)
 	if err == nil && !useDocling && worthy && in.Docling != nil && len(statement.Check(st)) > 0 {

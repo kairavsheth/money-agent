@@ -23,6 +23,9 @@ type Docling struct {
 	// so the call carries an ID token for the service's audience.
 	Token func(ctx context.Context, audience string) (string, error)
 	HTTP  *http.Client
+	// Convert, when set, stands in for the service: the Markdown comes from elsewhere (the backfill
+	// processor's reading of the file) and is checked by the same parsers.
+	Convert func(ctx context.Context, pdf []byte) ([]byte, error)
 }
 
 // DoclingFromEnv configures docling from DOCLING_URL, or returns nil when it is unset. Requests carry
@@ -53,6 +56,9 @@ var ErrDoclingBusy = errors.New("docling is busy or timed out")
 
 // Markdown converts one unlocked PDF.
 func (d *Docling) Markdown(ctx context.Context, pdf []byte) ([]byte, error) {
+	if d.Convert != nil {
+		return d.Convert(ctx, pdf)
+	}
 	var body bytes.Buffer
 	mw := multipart.NewWriter(&body)
 	for k, v := range map[string]string{"to_formats": "md", "image_export_mode": "placeholder"} {

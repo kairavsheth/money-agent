@@ -263,7 +263,14 @@ func (in *Intake) processInvest(ctx context.Context, a attachment, data []byte, 
 			}
 			var d *statement.Docling
 			if useDocling {
-				d = in.Docling
+				var waiting bool
+				if d, waiting, err = in.converter(ctx, a, data, passwords); err != nil {
+					return err
+				}
+				if waiting {
+					return in.setStatus(ctx, a, "pending", map[string]any{"reason": "waiting for the backfill processor",
+						"document": kind}, nil, nil)
+				}
 			}
 			f, err = contractnote.ParsePDF(ctx, data, passwords, in.Tools, d)
 		} else {
