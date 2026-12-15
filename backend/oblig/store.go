@@ -91,6 +91,39 @@ func closeOblig(ctx context.Context, q db.Q, id int64, now time.Time) error {
 	return err
 }
 
+// settledKinds are the inbox kinds that remind about an obligation (payload.obligation_id): due soon,
+// overdue, follow up. They mean nothing once it is settled.
+var settledKinds = []string{KindCardBillDue, KindRefundOverdue, KindReimbursement}
+
+// ClearSettled resolves the reminder and overdue cards of obligations no longer open: a refund that
+// came back, a card bill paid in full or superseded by a newer statement, a reimbursement received, or
+// one closed or cancelled by hand. Most often the settling credit arrives late, in an imported
+// statement, after the card went up. A card bill's earlier nudges (5 days, 1 day) go too once a later
+// stage of the same bill is up, so one bill shows one card. It returns how many it resolved.
+func ClearSettled(ctx context.Context, q db.Q, hh int64, now time.Time) (int, error) {
+	tag, err := q.Exec(ctx, `UPDATE inbox_item i SET status = 'resolved', resolved_at = $3
+		FROM obligation o
+		WHERE i.household_id = $1 AND i.status = 'open' AND i.kind = ANY($2)
+		  AND i.payload ? 'obligation_id' AND jsonb_typeof(i.payload->'obligation_id') = 'number'
+		  AND o.household_id = $1 AND o.id = (i.payload->>'obligation_id')::bigint
+		  AND o.status NOT IN ('open', 'escalated')`, hh, settledKinds, now)
+	if err != nil {
+		return 0, err
+	}
+	n := int(tag.RowsAffected())
+	tag, err = q.Exec(ctx, `UPDATE inbox_item i SET status = 'resolved', resolved_at = $3
+		WHERE i.household_id = $1 AND i.status = 'open' AND i.kind = $2
+		  AND i.payload->>'stage' IN ('5d', '1d')
+		  AND EXISTS (SELECT 1 FROM inbox_item l WHERE l.household_id = $1 AND l.kind = $2 AND l.id <> i.id
+		    AND l.payload->'obligation_id' = i.payload->'obligation_id'
+		    AND CASE i.payload->>'stage' WHEN '5d' THEN l.payload->>'stage' IN ('1d', 'overdue')
+		                                 ELSE l.payload->>'stage' = 'overdue' END)`, hh, KindCardBillDue, now)
+	if err != nil {
+		return n, err
+	}
+	return n + int(tag.RowsAffected()), nil
+}
+
 // note adds a dated event to the obligation's escalation log.
 func note(ctx context.Context, q db.Q, id int64, key string, v any) error {
 	b, err := json.Marshal(map[string]any{key: v})

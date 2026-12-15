@@ -181,17 +181,18 @@ func (e *env) obligations(kind string) []obl {
 
 func (e *env) inbox(kind string) []map[string]any {
 	e.t.Helper()
-	rows, err := e.d.Sys.Query(e.ctx, `SELECT member_id, title, payload FROM inbox_item WHERE household_id = $1 AND kind = $2 ORDER BY id`, e.hh, kind)
+	rows, err := e.d.Sys.Query(e.ctx, `SELECT member_id, title, payload, status FROM inbox_item WHERE household_id = $1 AND kind = $2 ORDER BY id`, e.hh, kind)
 	e.must(err)
 	var out []map[string]any
 	for rows.Next() {
 		var member *int64
-		var title string
+		var title, status string
 		var p []byte
-		e.must(rows.Scan(&member, &title, &p))
+		e.must(rows.Scan(&member, &title, &p, &status))
 		m := map[string]any{}
 		json.Unmarshal(p, &m)
 		m["_title"] = title
+		m["_status"] = status
 		if member != nil {
 			m["_member"] = *member
 		}
@@ -280,11 +281,40 @@ func TestRefundEscalatesWithDraft(t *testing.T) {
 		!strings.Contains(body, "ACME STORES") || len(f["steps"].([]any)) != 3 {
 		t.Fatalf("draft %+v", f)
 	}
-	// A late refund still closes it.
+	// A late refund still closes it, and takes the overdue card down.
 	e.post(e.bankAcc, day(2026, 11, 25), 50000, "ACME STORES REFUND")
 	e.run(at(2026, 11, 26))
 	if os := e.obligations(oblig.Refund); os[0].status != "closed" {
 		t.Fatalf("late refund %+v", os)
+	}
+	if items := e.inbox(oblig.KindRefundOverdue); len(items) != 1 || items[0]["_status"] != "resolved" {
+		t.Fatalf("overdue card left up %+v", items)
+	}
+}
+
+// The refund's credit arrives in an imported bank statement, after the overdue card went up: the
+// import itself closes the refund and takes the card down, without waiting for the next tick.
+func TestStatementImportClearsOverdueRefund(t *testing.T) {
+	e := setup(t)
+	e.sms(failedSMS, at(2026, 11, 2))
+	e.run(at(2026, 11, 20))
+	if items := e.inbox(oblig.KindRefundOverdue); len(items) != 1 || items[0]["_status"] != "open" {
+		t.Fatalf("overdue %+v", items)
+	}
+	e.must(db.AsMember(e.ctx, e.d.App, e.hh, e.kairav, func(tx pgx.Tx) error {
+		_, err := ingest.ImportStatement(e.ctx, tx, ingest.ImportRequest{HouseholdID: e.hh, MemberID: e.kairav,
+			RegistryID: e.bankReg, FileName: "bank.csv", Data: []byte(bankRefundCSV)})
+		return err
+	}))
+	e.must(db.InTx(e.ctx, e.d.Sys, func(tx pgx.Tx) error {
+		_, err := oblig.AfterStatement(e.ctx, tx, e.hh, at(2026, 12, 1))
+		return err
+	}))
+	if os := e.obligations(oblig.Refund); os[0].status != "closed" {
+		t.Fatalf("refund not closed by the statement %+v", os)
+	}
+	if items := e.inbox(oblig.KindRefundOverdue); items[0]["_status"] != "resolved" {
+		t.Fatalf("overdue card left up %+v", items)
 	}
 }
 
@@ -352,6 +382,16 @@ func TestCardBillNudgesMinimumAndOverdue(t *testing.T) {
 	if os := e.obligations(oblig.CardBill); os[0].status != "escalated" {
 		t.Fatalf("not escalated %+v", os)
 	}
+	// One bill, one card: the overdue card takes the 5-day and 1-day nudges down.
+	for _, it := range e.inbox(oblig.KindCardBillDue) {
+		want := "open"
+		if it["stage"] == "5d" || it["stage"] == "1d" {
+			want = "resolved"
+		}
+		if it["_status"] != want {
+			t.Fatalf("stage %v is %v", it["stage"], it["_status"])
+		}
+	}
 	// The rest paid: closed.
 	e.post(e.cardAcc, day(2026, 12, 22), 800000, "PAYMENT RECEIVED THANK YOU")
 	e.run(at(2026, 12, 22))
@@ -360,6 +400,12 @@ func TestCardBillNudgesMinimumAndOverdue(t *testing.T) {
 	}
 	if n := e.count(`SELECT count(*) FROM obligation_match WHERE obligation_id = $1`, os[0].id); n != 2 {
 		t.Fatalf("%d payments matched", n)
+	}
+	// Paid: none of its cards stay up.
+	for _, it := range e.inbox(oblig.KindCardBillDue) {
+		if it["_status"] != "resolved" {
+			t.Fatalf("card left up after paying %+v", it)
+		}
 	}
 }
 
@@ -489,3 +535,12 @@ func TestFailureNoticeMatchedToEarlierDebit(t *testing.T) {
 		t.Fatalf("%d refunds after a wrong PIN", n)
 	}
 }
+
+const bankRefundCSV = `Synthetic Bank Ltd
+Statement of account for XXXXXXXX2210
+Period: 01/11/2026 to 30/11/2026
+
+Date,Narration,Chq./Ref.No.,Value Dt,Withdrawal Amt.,Deposit Amt.,Closing Balance
+05/11/2026,NEFT-ACME PAYROLL-NOV,N305260001,05/11/2026,,"85,000.00","1,35,000.00"
+24/11/2026,UPI REVERSAL ACME STORES 412345678901,412345678901,24/11/2026,,500.00,"1,35,500.00"
+`

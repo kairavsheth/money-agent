@@ -18,12 +18,14 @@ type RunResult struct {
 	MandateCharges      int            `json:"mandate_charges"`
 	Match               MatchResult    `json:"match"`
 	Escalate            EscalateResult `json:"escalate"`
+	Cleared             int            `json:"cleared"` // reminders and overdue cards taken down: their obligation settled
 }
 
 // Run is the household's obligations pass: detect subscriptions from the ledger, match (so a payment
 // in a new card statement closes the old bill before the new one supersedes it), open card bills from
 // imported statements and card notices (kept by package classify, which the tick runs first), match
-// their payments, then escalate whatever is still open. Idempotent.
+// their payments, escalate whatever is still open, then take down the cards of whatever is not.
+// Idempotent.
 func Run(ctx context.Context, q db.Q, hh int64, now time.Time) (RunResult, error) {
 	var res RunResult
 	var err error
@@ -36,21 +38,38 @@ func Run(ctx context.Context, q db.Q, hh int64, now time.Time) (RunResult, error
 	if res.MandateCharges, err = MandatesFromLedger(ctx, q, hh, now); err != nil {
 		return res, fmt.Errorf("mandates: %w", err)
 	}
-	if res.CardBillsOpened, err = AfterStatement(ctx, q, hh, now); err != nil {
+	if res.CardBillsOpened, err = openCardBills(ctx, q, hh, now); err != nil {
 		return res, err
 	}
 	if res.Escalate, err = Escalate(ctx, q, hh, now); err != nil {
 		return res, fmt.Errorf("escalate: %w", err)
 	}
+	if res.Cleared, err = ClearSettled(ctx, q, hh, now); err != nil {
+		return res, fmt.Errorf("clear: %w", err)
+	}
 	return res, nil
 }
 
-// AfterStatement settles card bills with the payments an import just posted, then opens the bills the
-// import states. Call it on the system pool once a statement import has committed.
+// AfterStatement settles what an import just posted: refunds and reimbursements by their credits, card
+// bills by the payments into the card (before a newer bill supersedes them), then opens the bills the
+// import states and takes down the reminders and overdue cards of whatever it settled. Call it on the
+// system pool once a statement import has committed.
 func AfterStatement(ctx context.Context, q db.Q, hh int64, now time.Time) (int, error) {
-	if _, err := matchCardBills(ctx, q, hh, now); err != nil {
-		return 0, fmt.Errorf("card bills: %w", err)
+	if _, err := Match(ctx, q, hh, now); err != nil {
+		return 0, fmt.Errorf("match: %w", err)
 	}
+	n, err := openCardBills(ctx, q, hh, now)
+	if err != nil {
+		return n, err
+	}
+	if _, err := ClearSettled(ctx, q, hh, now); err != nil {
+		return n, fmt.Errorf("clear: %w", err)
+	}
+	return n, nil
+}
+
+// openCardBills opens the bills that imports and card notices state, then matches their payments.
+func openCardBills(ctx context.Context, q db.Q, hh int64, now time.Time) (int, error) {
 	n, err := CardBills(ctx, q, hh, now)
 	if err != nil {
 		return n, fmt.Errorf("card bills: %w", err)
