@@ -672,6 +672,10 @@ func (in *Intake) fail(ctx context.Context, a attachment, status, reason, hint s
 	if a.doc != "" {
 		title = strings.Replace(title, "statement", a.doc, 1)
 	}
+	// Name the file and its sender, so a list of these cards says which is which.
+	if about := fileAbout(a); about != "" {
+		title += " (" + about + ")"
+	}
 	payload := map[string]any{"attachment_id": a.id, "raw_event_id": a.rawEvent, "file_name": a.fileName,
 		"from": a.headerFrom, "subject": a.subject, "reason": reason, "doc": a.doc}
 	if hint != "" {
@@ -794,6 +798,19 @@ func (in *Intake) ProcessPending(ctx context.Context, deadline time.Time) (int, 
 		n++
 	}
 	return n, errors.Join(errs...)
+}
+
+// fileAbout is a card's short note on which file it is: "RL_1301454.PDF from NJ Wealth".
+func fileAbout(a attachment) string {
+	about := a.fileName
+	if n := senderName(a.headerFrom); n != "" {
+		if about != "" {
+			about += " from " + n
+		} else {
+			about = "from " + n
+		}
+	}
+	return about
 }
 
 // senderName is who a From header names: its display name ("Netflix <info@mailer.netflix.com>"),

@@ -216,7 +216,7 @@ class MainViewModel @Inject constructor(
         // The status check also finishes a link the member just allowed in the browser.
         val sw = runCatching { api.splitwiseLink() }.getOrNull()
         val ledger = runCatching { api.peopleLedger().people }.getOrDefault(emptyList())
-        _people.value = People(members, api.balances(), api.inbox().items.filter { it.kind !in PLANS_KINDS }, api.contacts().contacts, sw, ledger)
+        _people.value = People(members, api.balances(), api.inbox().items.filter { it.kind in PEOPLE_KINDS }, api.contacts().contacts, sw, ledger)
         null
     }
 
@@ -1753,6 +1753,13 @@ const val UNDO_MS = 4_000L
 val OPEN_OBLIGATION = setOf("open", "escalated")
 
 /** Inbox kinds shown on the Plans tab; the People tab shows the rest. */
+/**
+ * The cards People's "To answer" list shows: settling up and Splitwise, the ones it has buttons for.
+ * Every other card (statements, broker checks, bills) is on Home with its actions; People used to
+ * show the whole inbox but Plans, which put bare statement titles there (Kairav 2026-12-15).
+ */
+val PEOPLE_KINDS = setOf("settle_up", "splitwise_relink")
+
 val PLANS_KINDS = setOf(
     "context_proposed", "context_question", "context_budget",
     "refund_overdue", "reimbursement_followup", "card_bill_due", "subscription_alert",
