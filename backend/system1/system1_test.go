@@ -270,18 +270,49 @@ func TestIntegrationRefreshOrder(t *testing.T) {
 	if ok, _ := eng.RefreshOrder(e.ctx, e.hh, e.me, cardsNow); ok || len(f.calls) != 1 {
 		t.Fatal("re-ran with the same cards")
 	}
-	// A new card arrives; a's score barely moves (0 -> 0.25 is a real move, so use a small step).
-	score = map[string]float64{"c0": 0, "c1": 1, "c2": 0.5}
+	// A new card arrives: only it is asked; a and b keep their stored scores.
+	score = map[string]float64{"c0": 0.5}
 	cardsNow = append(cardsNow, home.Card{ID: "c", Kind: "new_spend", Title: "C"})
 	if ok, err := eng.RefreshOrder(e.ctx, e.hh, e.me, cardsNow); !ok || err != nil {
 		t.Fatal(ok, err)
 	}
+	if len(f.calls) != 2 || len(f.calls[1].Questions) != 1 {
+		t.Fatalf("second call should ask only the new card: %+v", f.calls[1].Questions)
+	}
 	o, _, _ = LoadOrder(e.ctx, e.d.Sys, e.me)
-	if o.Scores["c"] != 0.5 || o.Scores["b"] != 1 {
+	if o.Scores["c"] != 0.5 || o.Scores["b"] != 1 || o.Scores["a"] != 0 {
 		t.Fatalf("%+v", o)
 	}
-	prev := map[string]float64{"x": 0.5}
-	if err := eng.saveOrder(e.ctx, e.hh, e.me, "fp", cardsOrder(prev), map[string]scored{"x": {S: 0.55}}, "clef"); err != nil {
+	// A card goes away: no call, its score is dropped, the rest stay.
+	cardsNow = []home.Card{cardsNow[0], cardsNow[2], cardsNow[3]}
+	if ok, err := eng.RefreshOrder(e.ctx, e.hh, e.me, cardsNow); ok || err != nil || len(f.calls) != 2 {
+		t.Fatal(ok, err, len(f.calls))
+	}
+	o, _, _ = LoadOrder(e.ctx, e.d.Sys, e.me)
+	if _, ok := o.Scores["a"]; ok || o.Scores["b"] != 1 || o.Scores["c"] != 0.5 {
+		t.Fatalf("after removal %+v", o)
+	}
+	// Many new cards: one run asks at most MaxOrderCards; the next run asks the rest.
+	for i := 0; i < MaxOrderCards+3; i++ {
+		cardsNow = append(cardsNow, home.Card{ID: fmt.Sprintf("n%d", i), Kind: "new_spend", Title: "N"})
+	}
+	score = map[string]float64{}
+	if ok, _ := eng.RefreshOrder(e.ctx, e.hh, e.me, cardsNow); !ok || len(f.calls[2].Questions) != MaxOrderCards {
+		t.Fatalf("capped run: %v %d", ok, len(f.calls[2].Questions))
+	}
+	if ok, _ := eng.RefreshOrder(e.ctx, e.hh, e.me, cardsNow); !ok || len(f.calls[3].Questions) != 3 {
+		t.Fatalf("leftover run: %v", ok)
+	}
+	if ok, _ := eng.RefreshOrder(e.ctx, e.hh, e.me, cardsNow); ok || len(f.calls) != 4 {
+		t.Fatal("re-ran with everything scored")
+	}
+	// A stale score is asked again.
+	e.now = e.now.Add(RescoreAfter + time.Hour)
+	if ok, _ := eng.RefreshOrder(e.ctx, e.hh, e.me, cardsNow); !ok || len(f.calls[4].Questions) != MaxOrderCards {
+		t.Fatal("stale scores not re-asked")
+	}
+	prev := map[string]scored{"x": {S: 0.5}}
+	if err := eng.saveOrder(e.ctx, e.hh, e.me, "fp", []home.Card{{ID: "x"}}, prev, map[string]scored{"x": {S: 0.55}}, "clef"); err != nil {
 		t.Fatal(err)
 	}
 	o, _, _ = LoadOrder(e.ctx, e.d.Sys, e.me)
