@@ -50,7 +50,7 @@ type Parsed struct {
 	// used when OccurredAt isn't given: an alert can arrive a day after the payment, and an old
 	// mail read in a backfill must not land on the day it was read.
 	PrintedDate *time.Time `json:"-"`
-	Template     string     `json:"template,omitempty"` // the device template that matched
+	Template    string     `json:"template,omitempty"` // the device template that matched
 }
 
 type Event struct {
