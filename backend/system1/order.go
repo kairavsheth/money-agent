@@ -28,8 +28,16 @@ import (
 // re-run with the same cards can't shuffle them.
 const Hysteresis = 0.08
 
-// MaxOrderCards is the most cards one run scores (Workers AI takes 64 questions a call).
-const MaxOrderCards = router.MaxQuestions
+// MaxOrderCards is the most cards one run scores. A run scores only cards it hasn't scored yet (or
+// whose score is older than RescoreAfter) and keeps the stored scores for the rest: scoring the
+// whole list on every change cost ~16k tokens a run with dozens of cards and used up the day's
+// free Workers AI neurons by mid-afternoon (2026-12-15). Cards past the cap keep their rule score
+// until the next run.
+const MaxOrderCards = 12
+
+// RescoreAfter: a stored score is asked again once it is this old, so a card's need can grow as it
+// ages.
+const RescoreAfter = 3 * 24 * time.Hour
 
 var levels = []router.Option{
 	{ID: "later", Desc: "Can wait days; nice to know"},
@@ -71,10 +79,7 @@ func LoadOrder(ctx context.Context, q db.Q, member int64) (cards.S1Order, string
 	if err != nil {
 		return cards.S1Order{}, "", err
 	}
-	var stored map[string]struct {
-		S   float64 `json:"s"`
-		Why string  `json:"why"`
-	}
+	var stored map[string]scored
 	o := cards.S1Order{Scores: map[string]float64{}, Why: map[string]string{}}
 	if json.Unmarshal(raw, &stored) == nil {
 		for id, x := range stored {
@@ -84,29 +89,61 @@ func LoadOrder(ctx context.Context, q db.Q, member int64) (cards.S1Order, string
 	return o, fp, nil
 }
 
+// loadScored reads the stored scores with when each was asked.
+func loadScored(ctx context.Context, q db.Q, member int64) (map[string]scored, string, error) {
+	var fp string
+	var raw []byte
+	err := q.QueryRow(ctx, `SELECT fingerprint, scores FROM s1_order WHERE member_id = $1`, member).Scan(&fp, &raw)
+	if err == pgx.ErrNoRows {
+		return map[string]scored{}, "", nil
+	}
+	if err != nil {
+		return nil, "", err
+	}
+	out := map[string]scored{}
+	_ = json.Unmarshal(raw, &out)
+	return out, fp, nil
+}
+
 // RefreshOrder scores the member's cards (ranked by the rules, as Home has them) when they changed
-// since the last run. It answers whether it stored a new order. A failed model leaves the old order
-// (and the rule ranker for cards it hasn't seen).
+// since the last run: only cards without a score (or with a stale one), up to MaxOrderCards, in the
+// rules' order. It answers whether it stored a new order. A failed model leaves the old order (and
+// the rule ranker for cards it hasn't seen).
 func (e *Engine) RefreshOrder(ctx context.Context, hh, member int64, list []home.Card) (bool, error) {
 	if e.Models == nil {
 		return false, ErrNoModel
 	}
-	prev, fp, err := LoadOrder(ctx, e.Sys, member)
+	prev, fp, err := loadScored(ctx, e.Sys, member)
 	if err != nil {
 		return false, err
 	}
+	t := e.now()
 	now := Fingerprint(list)
-	if fp == now {
+	var todo []home.Card
+	more := false
+	for _, c := range list {
+		if c.Fixed {
+			continue
+		}
+		if p, ok := prev[c.ID]; ok && (p.At.IsZero() || t.Sub(p.At) < RescoreAfter) {
+			continue
+		}
+		if len(todo) == MaxOrderCards {
+			more = true
+			break
+		}
+		todo = append(todo, c)
+	}
+	if fp == now && len(todo) == 0 {
 		return false, nil
 	}
-	var todo []home.Card
-	for _, c := range list {
-		if !c.Fixed && len(todo) < MaxOrderCards {
-			todo = append(todo, c)
-		}
+	// Cards left over for the next run: store no fingerprint so it runs again.
+	storeFP := now
+	if more {
+		storeFP = ""
 	}
-	if len(todo) < 2 {
-		return false, e.saveOrder(ctx, hh, member, now, prev, nil, "")
+	if len(todo) == 0 {
+		return false, e.saveOrder(ctx, hh, member, storeFP, list, prev, nil, "")
 	}
 	type cardState struct {
 		Q       string `json:"q"`
@@ -122,7 +159,6 @@ func (e *Engine) RefreshOrder(ctx context.Context, hh, member int64, list []home
 	var states []cardState
 	var qs []router.Question
 	ids := map[string]string{}
-	t := e.now()
 	for i, c := range todo {
 		q := fmt.Sprintf("c%d", i)
 		ids[q] = c.ID
@@ -145,7 +181,7 @@ func (e *Engine) RefreshOrder(ctx context.Context, hh, member int64, list []home
 		}
 		states = append(states, cs)
 		qs = append(qs, router.Question{Name: q, Type: router.QuestionScore, Options: levels,
-			Instructions: "How much does card " + q + " need the member now, compared with the other cards on the screen?"})
+			Instructions: "How much does card " + q + " need the member now?"})
 	}
 	state, _ := json.Marshal(map[string]any{"today": t.In(time.FixedZone("IST", 5*3600+1800)).Format("Mon 2 Jan 2006"), "cards": states})
 	res, err := e.Models.Run(ctx, router.Call{HouseholdID: hh, Task: Task, Subject: fmt.Sprintf("s1:m%d:home", member),
@@ -171,23 +207,30 @@ func (e *Engine) RefreshOrder(ctx context.Context, hh, member int64, list []home
 				best, bestP = l.ID, p
 			}
 		}
-		scores[id] = scored{S: math.Round(exp*1000) / 1000, Why: levelWhy[best]}
+		scores[id] = scored{S: math.Round(exp*1000) / 1000, Why: levelWhy[best], At: t}
 	}
-	return true, e.saveOrder(ctx, hh, member, now, prev, scores, res.Model)
+	return true, e.saveOrder(ctx, hh, member, storeFP, list, prev, scores, res.Model)
 }
 
 type scored struct {
-	S   float64 `json:"s"`
-	Why string  `json:"why"`
+	S   float64   `json:"s"`
+	Why string    `json:"why"`
+	At  time.Time `json:"at,omitempty"`
 }
 
-// saveOrder keeps a card's old score unless the new one moved by Hysteresis or more, and drops
-// cards that are gone.
-func (e *Engine) saveOrder(ctx context.Context, hh, member int64, fp string, prev cards.S1Order, next map[string]scored, model string) error {
+// saveOrder keeps the stored score of every card still on the list, takes the new scores (a card's
+// old score stays unless the new one moved by Hysteresis or more; its time is renewed either way),
+// and drops cards that are gone.
+func (e *Engine) saveOrder(ctx context.Context, hh, member int64, fp string, list []home.Card, prev, next map[string]scored, model string) error {
 	out := map[string]scored{}
+	for _, c := range list {
+		if p, ok := prev[c.ID]; ok && !c.Fixed {
+			out[c.ID] = p
+		}
+	}
 	for id, s := range next {
-		if old, ok := prev.Scores[id]; ok && math.Abs(old-s.S) < Hysteresis {
-			s = scored{S: old, Why: prev.Why[id]}
+		if old, ok := prev[id]; ok && math.Abs(old.S-s.S) < Hysteresis {
+			s = scored{S: old.S, Why: old.Why, At: s.At}
 		}
 		out[id] = s
 	}
