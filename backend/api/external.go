@@ -14,6 +14,7 @@ import (
 	"github.com/kairavsheth/money-agent/backend/backfill"
 	"github.com/kairavsheth/money-agent/backend/capture"
 	"github.com/kairavsheth/money-agent/backend/external"
+	"github.com/kairavsheth/money-agent/backend/ingest/email"
 	"github.com/kairavsheth/money-agent/backend/ingest/gmail"
 	"github.com/kairavsheth/money-agent/backend/parsers"
 	"github.com/kairavsheth/money-agent/backend/router"
@@ -95,15 +96,17 @@ func externalSpecs() map[string]externalTaskSpec {
 			Answer: `{"keep": true|false, "kind": "alert"|"other"} for the one email in the item.`},
 		external.KindS1: {Instructions: system1.S1Instructions,
 			Answer: `{"decision": {"<question name>": {"<option id>": probability, ...}, ...}}`},
+		external.KindPDF: {Instructions: email.PDFInstructions,
+			Answer: `{"markdown": "<the whole document as Markdown>"}, or {"give_up": true} to hand the file to docling.`},
 	}
 }
 
 func (s *Server) externalItems(ctx context.Context, tx pgx.Tx, c capture.Caller, r *http.Request) (int, any, error) {
 	kind := r.URL.Query().Get("kind")
 	switch kind {
-	case "", external.KindSMS, external.KindTriage, external.KindS1:
+	case "", external.KindSMS, external.KindTriage, external.KindS1, external.KindPDF:
 	default:
-		return 0, nil, bad("kind must be sms_parse, email_triage or s1_decide")
+		return 0, nil, bad("kind must be sms_parse, email_triage, s1_decide or pdf_tables")
 	}
 	limit := 50
 	if v := r.URL.Query().Get("limit"); v != "" {
@@ -240,6 +243,9 @@ func (s *Server) applyExternal(ctx context.Context, q pgx.Tx, hh int64, a Extern
 		}
 		// System 1's next run (after a sync, or the next /tick) logs it as the payment's decision.
 		return "answered", external.SetState(ctx, q, it.ID, external.StateAnswered, clean, "", now)
+	case external.KindPDF:
+		// The next /tick reads the attachment with this answer through the usual parsers.
+		return email.ApplyPDF(ctx, q, it, a.Answer, now)
 	}
 	return "", fmt.Errorf("%w: unknown kind %q", external.ErrInvalid, it.Kind)
 }

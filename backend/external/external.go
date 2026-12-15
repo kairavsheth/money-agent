@@ -23,6 +23,9 @@ const (
 	KindSMS    = "sms_parse"
 	KindTriage = "email_triage"
 	KindS1     = "s1_decide"
+	// KindPDF: a statement or contract note PDF whose text layer did not read; the answer is its
+	// tables as Markdown, read by the same parsers as docling's output.
+	KindPDF = "pdf_tables"
 )
 
 // States.

@@ -35,3 +35,19 @@ func Redact(s string) string {
 	s = maskedNumber.ReplaceAllString(s, "XX$1")
 	return s
 }
+
+// RedactNumbers masks account and card numbers down to their last 4 digits and removes OTPs, but
+// keeps balances. It is for a statement read for import, where the opening, running and closing
+// balances are what checks the reading (Kairav allowed this for statement tables only).
+func RedactNumbers(s string) string {
+	s = otpIs.ReplaceAllString(s, "$1$2[OTP]")
+	s = otp.ReplaceAllString(s, "$1$2[OTP]")
+	s = longNumber.ReplaceAllStringFunc(s, func(m string) string {
+		if dashedDate.MatchString(m) {
+			return m
+		}
+		d := strings.NewReplacer(" ", "", "-", "").Replace(m)
+		return "XX" + d[len(d)-4:]
+	})
+	return maskedNumber.ReplaceAllString(s, "XX$1")
+}

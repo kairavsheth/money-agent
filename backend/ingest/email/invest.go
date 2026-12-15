@@ -263,7 +263,14 @@ func (in *Intake) processInvest(ctx context.Context, a attachment, data []byte, 
 			}
 			var d *statement.Docling
 			if useDocling {
-				d = in.Docling
+				var waiting bool
+				if d, waiting, err = in.converter(ctx, a, data, passwords); err != nil {
+					return err
+				}
+				if waiting {
+					return in.setStatus(ctx, a, "pending", map[string]any{"reason": "waiting for the backfill processor",
+						"document": kind}, nil, nil)
+				}
 			}
 			f, err = contractnote.ParsePDF(ctx, data, passwords, in.Tools, d)
 		} else {
@@ -276,6 +283,9 @@ func (in *Intake) processInvest(ctx context.Context, a attachment, data []byte, 
 		switch {
 		case errors.Is(err, statement.ErrLocked):
 			return in.fail(ctx, a, "locked", in.lockedReason(), hint)
+		case errors.Is(err, statement.ErrDoclingBusy) && a.attempts+1 < maxDoclingTries:
+			return in.setStatus(ctx, a, "pending", map[string]any{"reason": "waiting for docling", "document": kind,
+				"docling_busy": err.Error()}, nil, nil)
 		case err != nil:
 			return in.fail(ctx, a, "unreadable", "couldn't read the contract note: "+err.Error(), "")
 		}

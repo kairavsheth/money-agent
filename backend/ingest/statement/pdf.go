@@ -181,6 +181,10 @@ func Read(ctx context.Context, data []byte, opt ReadOptions) (*Statement, error)
 			}
 		}
 	}
+	if errors.Is(err, ErrDoclingBusy) {
+		// Try again later rather than settle for a reading that doesn't add up (or none).
+		return nil, err
+	}
 	if st == nil {
 		return nil, fmt.Errorf("%w; docling: %v", parseErr, err)
 	}

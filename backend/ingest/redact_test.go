@@ -1,6 +1,9 @@
 package ingest
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestRedact(t *testing.T) {
 	cases := map[string]string{
@@ -18,6 +21,21 @@ func TestRedact(t *testing.T) {
 	for in, want := range cases {
 		if got := Redact(in); got != want {
 			t.Errorf("Redact(%q)\n got %q\nwant %q", in, got, want)
+		}
+	}
+}
+
+func TestRedactNumbersKeepsBalances(t *testing.T) {
+	in := "A/c 50100123456789 Card 4111 1111 1111 4417 OTP is 482910\nOpening Balance 50,000.00 Closing Bal: 1,28,300.50 on 20-12-2026"
+	got := RedactNumbers(in)
+	for _, want := range []string{"XX6789", "XX4417", "[OTP]", "Opening Balance 50,000.00", "Closing Bal: 1,28,300.50", "20-12-2026"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in %q", want, got)
+		}
+	}
+	for _, gone := range []string{"50100123456789", "4111 1111", "482910"} {
+		if strings.Contains(got, gone) {
+			t.Errorf("%q left in %q", gone, got)
 		}
 	}
 }

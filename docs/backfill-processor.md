@@ -9,7 +9,7 @@ work is done by a Claude session instead, and the app skips its own model queue 
 A backfill run has `processing`: `external` (the default for new runs) or `model` (as before).
 `POST /backfill` takes an optional `"processing"`; the app sends none, so its runs are external.
 
-While the household's newest run is external and not released, three kinds of old work are set
+While the household's newest run is external and not released, four kinds of old work are set
 aside as `external_item` rows (migration 220) instead of going to a model:
 
 | Kind | What | Old means | The processor sees | Its answer |
@@ -17,6 +17,7 @@ aside as `external_item` rows (migration 220) instead of going to a model:
 | `sms_parse` | An SMS, notification or bank alert email that neither the phone's txnTracker engine, the seed templates nor the active templates could read (notices like "SIP processed" are still set aside in code first) | received before the run started | sender and the redacted text (what the model would see) | the `sms_parse` schema object; or `{"give_up": true}` |
 | `email_triage` | A mail the triage rules (sender rules, registry senders, labels, subject words) can't decide | Gmail received it before the run started | redacted sender and subject, date, mailbox | `{"keep": bool, "kind": "alert"\|"other"}` |
 | `s1_decide` | System 1's decision for a pending payment | the payment happened before the run started | the same state and typed questions a System One model gets | `{"decision": {question: {option id: p}}}` |
+| `pdf_tables` | An emailed statement or contract note PDF that docling would read (text layer didn't parse or add up) | the mail was sent before the run started | document type, sender, subject, file name, and the PDF's `pdftotext -layout` text with account and card numbers masked to the last 4 (balances kept: Kairav 2026-12-15) | `{"markdown": "..."}` (the document as Markdown pipe tables, numbers as printed); or `{"give_up": true}` to hand it to docling |
 
 Live messages (received after the run started) keep using the models, so System 1 and dictation keep
 their allowance.
@@ -36,6 +37,11 @@ Every answer goes through the same checks and filing path a model answer takes:
   `backfill-processor`, and Home's chips and look-alike groups use it as usual. If the payment's
   questions change before it is used (a new filing at the same payee), it is asked again. A payment
   filed meanwhile drops its item.
+
+- `pdf_tables`: the Markdown must hold a table. The next /tick reads the attachment with it through
+  the same parsers and checks as docling's output (statement balance checks, contract-note parser,
+  account matching); a reading that doesn't parse or add up ends unreadable with a card, as docling's
+  would. A released or given-up item goes to docling.
 
 A rejected answer leaves the item pending with the reason in `error`; answer it again.
 

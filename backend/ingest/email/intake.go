@@ -305,6 +305,8 @@ func (in *Intake) attachmentResults(ctx context.Context, rawEvent int64) ([]Atta
 type attachment struct {
 	id, household, member, rawEvent int64
 	fileName, objectKey, status     string
+	attempts                        int
+	sentAt                          time.Time
 	headerFrom, subject             string
 	text                            string // the email's redacted text (subject and body)
 	doc                             string // "contract note", "CAS"; "" for a statement
@@ -312,15 +314,15 @@ type attachment struct {
 
 func (in *Intake) loadAttachments(ctx context.Context, where string, args ...any) ([]attachment, error) {
 	rows, err := in.Sys.Query(ctx, `SELECT a.id, a.household_id, a.member_id, a.raw_event_id, a.file_name, a.object_key,
-		a.status, m.header_from, m.subject, e.body_redacted
+		a.status, a.attempts, COALESCE(m.sent_at, e.received_at), m.header_from, m.subject, e.body_redacted
 		FROM email_attachment a JOIN email_message m ON m.raw_event_id = a.raw_event_id JOIN raw_event e ON e.id = a.raw_event_id
-		WHERE `+where+` ORDER BY a.id`, args...)
+		WHERE `+where+` ORDER BY a.last_attempt_at NULLS FIRST, a.id`, args...)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (attachment, error) {
 		var a attachment
-		err := r.Scan(&a.id, &a.household, &a.member, &a.rawEvent, &a.fileName, &a.objectKey, &a.status,
+		err := r.Scan(&a.id, &a.household, &a.member, &a.rawEvent, &a.fileName, &a.objectKey, &a.status, &a.attempts, &a.sentAt,
 			&a.headerFrom, &a.subject, &a.text)
 		return a, err
 	})
@@ -405,6 +407,40 @@ type Options struct {
 // statement; otherwise (an invoice, a policy document) it is quietly ignored.
 var statementWords = regexp.MustCompile(`(?i)statement|e-?stmt|account summary|passbook`)
 
+// marketSenders are exchanges, brokers, depositories and registrars. What they send that isn't a
+// contract note, CAS or funds statement (trade confirmations, securities balances, margin and
+// holding reports, settlement letters) is never a bank or card statement, and docling can't make it
+// one: those files are set aside at once instead of waiting minutes each for docling.
+var marketSenders = []string{"nse.co.in", "nseindia.com", "bseindia.in", "bseindia.com", "zerodha.net", "zerodha.com",
+	"groww.in", "upstox.com", "angelone.in", "icicidirect.com", "hdfcsec.com", "kotaksecurities.com", "njindiaonline.in",
+	"njindiaonline.com", "njwealth.in", "njcare.co.in", "njmutualfund.com", "camsonline.com", "kfintech.com", "karvy.com",
+	"mufg.com", "linkintime.co.in", "bigshareonline.com", "cdslindia.com", "cdslstatement.com", "nsdl.co.in", "nsdl.com",
+	"mfcentral.com"}
+
+func fromAny(from string, domains []string) bool {
+	from = strings.ToLower(from)
+	if a, err := mail.ParseAddress(from); err == nil {
+		from = a.Address
+	}
+	from = strings.TrimSuffix(strings.TrimSpace(from), ">")
+	for _, d := range domains {
+		if strings.HasSuffix(from, "@"+d) || strings.HasSuffix(from, "."+d) {
+			return true
+		}
+	}
+	return false
+}
+
+// maxDoclingTries bounds how often an attachment waits again after docling was busy or too slow.
+const maxDoclingTries = 6
+
+// doclingWorthy says whether a PDF whose text layer doesn't read as a statement is worth docling's
+// time: it must call itself a statement and not come from the securities market's senders. Invoices,
+// receipts, policies and broker reports would only use up docling's minutes and end up ignored.
+func doclingWorthy(a attachment) bool {
+	return statementWords.MatchString(a.fileName+" "+a.subject) && !fromAny(a.headerFrom, marketSenders)
+}
+
 // process reads one attachment and imports it, updating its status. It returns an error only for
 // failures worth retrying (database, storage); problems with the file become a status.
 func (in *Intake) process(ctx context.Context, a attachment, hint string, opt Options) error {
@@ -435,12 +471,21 @@ func (in *Intake) process(ctx context.Context, a attachment, hint string, opt Op
 		a.doc = map[string]string{"contract_note": "contract note", "cas": "CAS", "funds": "funds statement", "ais": "AIS"}[kind]
 		return in.processInvest(ctx, a, data, ropt.Passwords, hint, kind, opt)
 	}
-	useDocling := in.Docling != nil && (opt.Final || opt.RegistryID != nil || opt.Password != "")
+	// A member's choice (account or password) always gets docling; otherwise only a likely statement.
+	worthy := doclingWorthy(a) || opt.RegistryID != nil || opt.Password != ""
+	useDocling := in.Docling != nil && worthy && (opt.Final || opt.RegistryID != nil || opt.Password != "")
 	if useDocling {
-		ropt.Docling = in.Docling
+		d, waiting, err := in.converter(ctx, a, data, ropt.Passwords)
+		if err != nil {
+			return err
+		}
+		if waiting {
+			return in.setStatus(ctx, a, "pending", map[string]any{"reason": "waiting for the backfill processor"}, nil, nil)
+		}
+		ropt.Docling = d
 	}
 	st, err := ingest.ReadStatement(ctx, data, ropt)
-	if err == nil && !useDocling && in.Docling != nil && len(statement.Check(st)) > 0 {
+	if err == nil && !useDocling && worthy && in.Docling != nil && len(statement.Check(st)) > 0 {
 		// The text layer's figures don't add up; docling may read it properly. Leave it for /tick.
 		return in.setStatus(ctx, a, "pending", map[string]any{"reason": "waiting for docling"}, nil, nil)
 	}
@@ -452,9 +497,11 @@ func (in *Intake) process(ctx context.Context, a attachment, hint string, opt Op
 				reason = "the PDF is password-protected and no member details are configured (SECRETS_KEY)"
 			}
 			return in.fail(ctx, a, "locked", reason, hint)
-		case in.Docling != nil && !useDocling:
+		case errors.Is(err, statement.ErrDoclingBusy) && a.attempts+1 < maxDoclingTries:
+			return in.setStatus(ctx, a, "pending", map[string]any{"reason": "waiting for docling", "docling_busy": err.Error()}, nil, nil)
+		case in.Docling != nil && !useDocling && worthy:
 			return in.setStatus(ctx, a, "pending", map[string]any{"reason": "waiting for docling"}, nil, nil)
-		case statementWords.MatchString(a.fileName + " " + a.subject):
+		case doclingWorthy(a):
 			return in.fail(ctx, a, "unreadable", err.Error(), "")
 		default:
 			return in.setStatus(ctx, a, "ignored", map[string]any{"reason": err.Error()}, nil, nil)
@@ -726,7 +773,8 @@ func (in *Intake) remember(ctx context.Context, a attachment, password string) (
 
 // ProcessPending finishes attachments left for /tick: ones waiting for docling, and locked ones
 // whose household has saved member details, an account holder's details or a remembered password
-// since the last attempt. It stops at the deadline.
+// since the last attempt. The least recently tried go first, so a file that keeps failing can't
+// starve the others. It stops at the deadline.
 func (in *Intake) ProcessPending(ctx context.Context, deadline time.Time) (int, error) {
 	atts, err := in.loadAttachments(ctx, `a.status = 'pending' OR (a.status = 'locked' AND (EXISTS (
 		SELECT 1 FROM member_secret s WHERE s.household_id = a.household_id AND s.updated_at > a.last_attempt_at)
@@ -740,6 +788,13 @@ func (in *Intake) ProcessPending(ctx context.Context, deadline time.Time) (int, 
 	for _, a := range atts {
 		if time.Now().After(deadline) {
 			break
+		}
+		// Mark the try first: if this run is cut off mid-file (a slow docling call), the file goes to
+		// the back of the queue instead of being first again, and blocking the rest, on every run.
+		if a.status == "pending" {
+			if _, err := in.Sys.Exec(ctx, `UPDATE email_attachment SET last_attempt_at = $2 WHERE id = $1`, a.id, in.now()); err != nil {
+				return n, err
+			}
 		}
 		// One failing attachment (storage, database) must not hold up the others.
 		hint, err := in.hint(ctx, a.rawEvent)

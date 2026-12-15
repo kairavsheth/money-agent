@@ -31,11 +31,13 @@ RUN docling-tools models download -o /opt/docling/models \
 RUN useradd --system --uid 10001 --home-dir /home/docling --create-home docling
 USER docling
 
+# MAX_SYNC_WAIT: a long statement on 2 CPUs can take over the default 120 s; the backend waits up to 300 s.
 ENV DOCLING_SERVE_ARTIFACTS_PATH=/opt/docling/models \
     DOCLING_SERVE_LOAD_MODELS_AT_BOOT=true \
     DOCLING_SERVE_ENABLE_UI=false \
     DOCLING_SERVE_ENABLE_REMOTE_SERVICES=false \
     DOCLING_SERVE_SCRATCH_PATH=/tmp/docling \
+    DOCLING_SERVE_MAX_SYNC_WAIT=280 \
     HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_DATASETS_OFFLINE=1
 
 EXPOSE 8080
