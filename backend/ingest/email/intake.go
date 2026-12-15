@@ -106,6 +106,8 @@ type AttachmentResult struct {
 	// AlreadyImported: the same file came before (in another email or by upload); Import is that import.
 	AlreadyImported bool   `json:"already_imported,omitempty"`
 	Reason          string `json:"reason,omitempty"`
+	// Remembered: the typed password opened it and was kept for the sender's next statements.
+	Remembered bool `json:"remembered,omitempty"`
 }
 
 type Result struct {
@@ -396,6 +398,9 @@ type Options struct {
 	Final      bool   // last automatic attempt: use docling, and mark what still fails
 	RegistryID *int64 // the member chose the account
 	Password   string // the member typed the password
+	// Remember: the member ticked "Remember" when typing Password; it is kept (sealed) only if it
+	// opens the file.
+	Remember bool
 }
 
 // statementWords: an attachment that fails to read is reported only when the email looks like a
@@ -448,11 +453,19 @@ func (in *Intake) process(ctx context.Context, a attachment, hint string, opt Op
 		ropt.Passwords = append(ropt.Passwords, opt.Password)
 	}
 	if statement.IsPDF(data) && in.SecretsKey != nil {
+		// Passwords members chose to remember for this sender first, then ones built from the
+		// household's details (members, then account holders such as an HUF).
+		sender := secrets.SenderKey(a.headerFrom)
+		kept, err := secrets.RememberedFor(ctx, in.Sys, in.SecretsKey, a.household, a.member, sender)
+		if err != nil {
+			return err
+		}
+		ropt.Passwords = append(ropt.Passwords, kept...)
 		ids, err := secrets.Household(ctx, in.Sys, in.SecretsKey, a.household, a.member)
 		if err != nil {
 			return err
 		}
-		ropt.Passwords = append(ropt.Passwords, secrets.Passwords(hint, ids...)...)
+		ropt.Passwords = append(ropt.Passwords, secrets.Passwords(hint+"\n"+sender, ids...)...)
 	}
 	if kind := investKind(a, data); kind != "" {
 		a.doc = map[string]string{"contract_note": "contract note", "cas": "CAS", "funds": "funds statement", "ais": "AIS"}[kind]
@@ -479,7 +492,7 @@ func (in *Intake) process(ctx context.Context, a attachment, hint string, opt Op
 	if err != nil {
 		switch {
 		case errors.Is(err, statement.ErrLocked):
-			reason := "none of the passwords built from the email's hint and the household's details opened it"
+			reason := "none of the saved passwords or the ones built from the household's details opened it"
 			if in.SecretsKey == nil {
 				reason = "the PDF is password-protected and no member details are configured (SECRETS_KEY)"
 			}
@@ -718,18 +731,55 @@ func (in *Intake) Import(ctx context.Context, household, member, attachmentID in
 	}
 	for _, r := range res {
 		if r.ID == attachmentID {
+			if opt.Remember && opt.Password != "" && r.Status != "locked" {
+				if r.Remembered, err = in.remember(ctx, a, opt.Password); err != nil {
+					return r, err
+				}
+			}
 			return r, nil
 		}
 	}
 	return AttachmentResult{}, ErrNotFound
 }
 
+// remember keeps the password the member typed for their next statements from the same sender, once
+// it is sure that password (not one built from saved details) opens the file. false: it didn't, or
+// the mail names no sender.
+func (in *Intake) remember(ctx context.Context, a attachment, password string) (bool, error) {
+	sender := secrets.SenderKey(a.headerFrom)
+	if in.SecretsKey == nil || sender == "" {
+		return false, nil
+	}
+	data, _, err := in.Store.Get(ctx, a.objectKey)
+	if err != nil {
+		return false, err
+	}
+	if !statement.IsPDF(data) {
+		return false, nil
+	}
+	if _, pw, err := in.Tools.PDFText(ctx, data, []string{password}); err != nil || pw != password {
+		return false, nil
+	}
+	var reg *int64
+	if err := in.Sys.QueryRow(ctx, `SELECT COALESCE(a.registry_id, i.registry_id) FROM email_attachment a
+		LEFT JOIN statement_import i ON i.id = a.statement_import_id WHERE a.id = $1`, a.id).Scan(&reg); err != nil {
+		return false, err
+	}
+	if err := secrets.Remember(ctx, in.Sys, in.SecretsKey, a.household, a.member, sender, reg, password); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 // ProcessPending finishes attachments left for /tick: ones waiting for docling, and locked ones
-// whose household has saved member details since the last attempt. The least recently tried go
-// first, so a file that keeps failing can't starve the others. It stops at the deadline.
+// whose household has saved member details, an account holder's details or a remembered password
+// since the last attempt. The least recently tried go first, so a file that keeps failing can't
+// starve the others. It stops at the deadline.
 func (in *Intake) ProcessPending(ctx context.Context, deadline time.Time) (int, error) {
-	atts, err := in.loadAttachments(ctx, `a.status = 'pending' OR (a.status = 'locked' AND EXISTS (
-		SELECT 1 FROM member_secret s WHERE s.household_id = a.household_id AND s.updated_at > a.last_attempt_at))`)
+	atts, err := in.loadAttachments(ctx, `a.status = 'pending' OR (a.status = 'locked' AND (EXISTS (
+		SELECT 1 FROM member_secret s WHERE s.household_id = a.household_id AND s.updated_at > a.last_attempt_at)
+		OR EXISTS (SELECT 1 FROM account_holder h WHERE h.household_id = a.household_id AND h.updated_at > a.last_attempt_at)
+		OR EXISTS (SELECT 1 FROM statement_password p WHERE p.household_id = a.household_id AND p.created_at > a.last_attempt_at)))`)
 	if err != nil {
 		return 0, err
 	}

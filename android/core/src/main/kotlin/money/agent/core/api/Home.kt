@@ -226,7 +226,15 @@ data class CardAsk(
 data class ReplyWithFills(val text: String, val fills: Map<String, String>)
 
 @Serializable
-data class CardReplyTarget(val method: String = "POST", val path: String, val placeholder: String? = null)
+data class CardReplyTarget(
+    val method: String = "POST",
+    val path: String,
+    val placeholder: String? = null,
+    /** The answer is a password: hide what is typed, no voice input. */
+    val secret: Boolean = false,
+    /** Label of an unticked "remember" box under the reply; ticked, the reply carries remember = true. */
+    val remember: String? = null,
+)
 
 /** What the server made of a reply in words: done or answer is shown; question is asked on the card. */
 @Serializable
@@ -245,6 +253,9 @@ data class CardReply(
 
 @Serializable
 data class ReplyText(val text: String)
+
+@Serializable
+data class ReplyRemember(val text: String, val remember: Boolean)
 
 @Serializable
 data class CardAction(
