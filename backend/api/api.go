@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/kairavsheth/money-agent/backend/kin"
+	"github.com/kairavsheth/money-agent/backend/telemetry"
 	"io"
 	"log/slog"
 	"net/http"
@@ -140,8 +141,9 @@ func (s *Server) Handler() http.Handler {
 	s.externalRoutes(mux)
 	s.appRoutes(mux)
 	s.detailsRoutes(mux)
+	s.telemetryRoutes(mux)
 	publicRoutes(mux)
-	return mux
+	return telemetry.Middleware(mux)
 }
 
 type apiErr struct {
@@ -181,8 +183,10 @@ func (s *Server) fail(w http.ResponseWriter, err error) {
 		errors.Is(err, gmail.ErrNotFound), errors.Is(err, household.ErrNotFound):
 		writeJSON(w, 404, map[string]string{"error": "not found"})
 	default:
+		// The telemetry middleware reports it with the route and the member.
+		telemetry.Note(w, 0, err)
 		if s.Log != nil {
-			s.Log.Error("request failed", "err", err)
+			s.Log.Error("request failed", "err", err, telemetry.NoCapture)
 		}
 		writeJSON(w, 500, map[string]string{"error": "internal error"})
 	}
@@ -199,6 +203,7 @@ func (s *Server) member(h memberHandler) http.HandlerFunc {
 			s.fail(w, err)
 			return
 		}
+		telemetry.Note(w, c.MemberID, nil)
 		var status int
 		var out any
 		ctx, after := withAfter(ctx)

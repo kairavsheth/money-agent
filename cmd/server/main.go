@@ -17,6 +17,7 @@ import (
 	"github.com/kairavsheth/money-agent/backend/dictation"
 	"github.com/kairavsheth/money-agent/backend/migrate"
 	"github.com/kairavsheth/money-agent/backend/system1"
+	"github.com/kairavsheth/money-agent/backend/telemetry"
 )
 
 func main() {
@@ -29,6 +30,13 @@ func main() {
 	} else if len(keys) > 0 {
 		log.Info("bundled env loaded", "keys", keys)
 	}
+	// PostHog: usage, errors and AI call metrics; off unless POSTHOG_API_KEY is set.
+	if tc := telemetry.FromEnv(); tc != nil {
+		telemetry.Init(tc)
+		log = slog.New(telemetry.Handler(log.Handler()))
+		log.Info("telemetry on", "host", tc.Host)
+	}
+	slog.SetDefault(log)
 	env := config.FromEnv()
 	sys, app, err := env.Pools(ctx)
 	if err != nil {
@@ -85,6 +93,7 @@ func main() {
 		shut, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		srv.Shutdown(shut)
+		telemetry.Flush(shut)
 	}()
 	log.Info("listening", "port", env.Port)
 	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {

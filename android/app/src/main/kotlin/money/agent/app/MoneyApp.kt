@@ -17,6 +17,8 @@ class MoneyApp : Application(), Configuration.Provider {
 
     override fun onCreate() {
         super.onCreate()
+        // Crashes and usage to PostHog, from the config the backend gave last time (off if none).
+        money.agent.app.telemetry.Telemetry.start(this)
         Channels.create(this)
     }
 }

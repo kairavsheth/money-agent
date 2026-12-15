@@ -16,8 +16,10 @@ hilt = "2.53.1"
 hilt-androidx = "1.2.0"
 junit = "4.13.2"
 gson = "2.11.0"
+posthog = "4.3.8"
 
 [libraries]
+posthog-android = { module = "com.posthog:posthog-android", version.ref = "posthog" }
 kotlinx-coroutines-core = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core", version.ref = "coroutines" }
 kotlinx-coroutines-android = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-android", version.ref = "coroutines" }
 kotlinx-serialization-json = { module = "org.jetbrains.kotlinx:kotlinx-serialization-json", version.ref = "serialization" }

@@ -151,6 +151,7 @@ Keys in the bundle:
 | `BEDROCK_ACCESS_KEY_ID`, `BEDROCK_SECRET_ACCESS_KEY` | IAM user keys for Bedrock (or one `BEDROCK_API_KEY` instead) | see *Amazon Bedrock* |
 | `WORKERS_AI_TOKEN` | Cloudflare API token with Workers AI read | for Qwen, embeddings, Whisper |
 | `AI_GATEWAY_API_KEY` | Vercel AI Gateway key (optional `AI_GATEWAY_ZDR=1` line too) | see *Vercel AI Gateway* |
+| `POSTHOG_API_KEY`, `POSTHOG_HOST` | PostHog project key `phc_...` and host (default `https://us.i.posthog.com`; EU: `https://eu.i.posthog.com`) | no; see *PostHog* |
 
 ```sh
 # Write the KEY=value lines to a file outside the repo (drop the ones you don't use, e.g. the
@@ -398,6 +399,27 @@ Whisper stay Workers AI only.
    secret, then disable the old version to stay inside the free six) and redeploy.
 3. Check `model_call` for rows with provider `vercel` after the next Workers AI outage, and the
    gateway's own usage page for credit left.
+
+## PostHog (usage, errors, AI calls)
+
+Optional; nothing is sent until `POSTHOG_API_KEY` is in `BACKEND_ENV`. The backend sends
+`$exception` for 5xx responses (with route and member), panics, Error logs and failed /tick jobs;
+`job_run` per job; and `$ai_generation` per model call (model, provider, task, tokens, cost,
+latency, outcome; never the prompt or the answer). Phones fetch the key from `GET /telemetry` after a
+sync, then send screens (`$screen`), card events (`card_shown`, `card_tap`, `card_chip`, ...: kind
+and time to act only), `ask_sent`, `dictation_sent` and crashes. No amounts, payees, SMS, mail or
+typed words leave either side; error text passes through a scrubber (`telemetry.Scrub`,
+`core/telemetry/Scrub.kt`). Session replay, surveys, tap autocapture and deep links are off.
+
+1. posthog.com, sign up (US or EU cloud), create a project. **Project settings → Project API key**
+   (`phc_...`). It is a write-only key, so the backend hands it to phones.
+2. Project settings: turn **Session replay** off, **Exception autocapture** on (phones need it), and
+   **Discard client IP data** on.
+3. Add `POSTHOG_API_KEY=<phc key>` (and `POSTHOG_HOST=https://eu.i.posthog.com` for the EU cloud) to
+   the `BACKEND_ENV` bundle as a new version, disable the old version, redeploy. Phones pick it up
+   at their next sync (within 6 hours, or on the next app start after one).
+4. Check: Activity shows `job_run` within 15 minutes; LLM analytics shows `$ai_generation`.
+   `model_call` stays the source of truth for spend.
 
 ## Email intake
 

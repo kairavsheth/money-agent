@@ -90,6 +90,9 @@ dependencies {
 
     implementation(libs.work.runtime)
 
+    // PostHog: screen and card usage, crashes. Events and ids only (see telemetry/Telemetry.kt).
+    implementation(libs.posthog.android)
+
     implementation(libs.hilt.android)
     ksp(libs.hilt.compiler)
     implementation(libs.hilt.work)

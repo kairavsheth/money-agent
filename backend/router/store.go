@@ -3,6 +3,7 @@ package router
 import (
 	"context"
 	"fmt"
+	"github.com/kairavsheth/money-agent/backend/telemetry"
 	"strings"
 	"time"
 
@@ -136,6 +137,10 @@ func (r *Router) logCall(ctx context.Context, rec callRecord) (int64, error) {
 	if err != nil {
 		return 0, fmt.Errorf("router: log call: %w", err)
 	}
+	telemetry.AI(telemetry.AICall{HouseholdID: rec.HouseholdID, Task: rec.Task, Model: rec.Model.ID,
+		Provider: rec.Model.Provider, Attempt: rec.Attempt, Shadow: rec.Shadow, TokensIn: rec.Resp.TokensIn,
+		TokensOut: rec.Resp.TokensOut, AudioMS: rec.Resp.AudioMS, CostNanoUSD: rec.Model.Cost(rec.Resp),
+		LatencyMS: rec.LatencyMS, Outcome: rec.Outcome, Error: rec.Error})
 	return id, nil
 }
 

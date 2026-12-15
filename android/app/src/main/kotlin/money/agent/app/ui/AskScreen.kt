@@ -63,6 +63,7 @@ private val STARTERS = listOf(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AskScreen(vm: MainViewModel, seed: String?, openTxn: (Long?, Long?) -> Unit, onClose: () -> Unit) {
+    androidx.compose.runtime.LaunchedEffect(Unit) { money.agent.app.telemetry.Telemetry.screen("ask") }
     val ui by vm.ask.collectAsStateWithLifecycle()
     val list = rememberLazyListState()
     BackHandler(onBack = onClose)

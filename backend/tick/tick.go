@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/kairavsheth/money-agent/backend/telemetry"
 	"net/http"
 	"os"
 	"time"
@@ -316,7 +317,18 @@ func (r *Runner) Run(ctx context.Context) ([]JobResult, error) {
 			break
 		}
 		res := JobResult{Kind: c.kind, HouseholdID: c.hh, Scope: c.scope}
+		started := time.Now()
 		detail, err := r.runOne(ctx, c)
+		var hh int64
+		if c.hh != nil {
+			hh = *c.hh
+		}
+		telemetry.Capture(telemetry.Household(hh), "job_run", map[string]any{
+			"job": c.kind, "ok": err == nil, "ms": time.Since(started).Milliseconds(), "household_id": hh})
+		if err != nil {
+			telemetry.Exception(telemetry.Household(hh), "job failed: "+c.kind, err,
+				map[string]any{"job": c.kind, "household_id": hh}, 0)
+		}
 		res.Detail = detail
 		res.OK = err == nil
 		var errText *string
