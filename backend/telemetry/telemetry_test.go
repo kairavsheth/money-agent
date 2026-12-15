@@ -15,12 +15,12 @@ import (
 
 func TestScrub(t *testing.T) {
 	cases := map[string]string{
-		"paid Rs. 1,234.50 to ravi@okhdfc":                     "paid <amount> to <email>",
-		"a/c XX1234 debited ₹500":                              "a/c XX# debited <amount>",
+		"paid Rs. 1,234.50 to ravi@okhdfc":                    "paid <amount> to <email>",
+		"a/c XX1234 debited ₹500":                             "a/c XX# debited <amount>",
 		`invalid input syntax for type bigint: "SWIGGY 9876"`: `invalid input syntax for type bigint: "…"`,
-		"Key (utr)=(412345678901) already exists":              "Key (utr)=(…) already exists",
-		"call 9876543210 on 2026-12-15":                        "call # on #",
-		"timeout after 30s":                                    "timeout after 30s",
+		"Key (utr)=(412345678901) already exists":             "Key (utr)=(…) already exists",
+		"call 9876543210 on 2026-12-15":                       "call # on #",
+		"timeout after 30s":                                   "timeout after 30s",
 	}
 	for in, want := range cases {
 		if got := Scrub(in); got != want {
