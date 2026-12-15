@@ -3,7 +3,8 @@
 -- payments read from it, on the day it ran. Intake now uses Gmail's received time (else the Date
 -- header); this corrects what is stored.
 --
--- 1. Mail: received_at becomes the Date header's time where the stored time is later.
+-- 1. Mail: received_at becomes the Date header's time where the stored time is later (raw_event is
+--    otherwise never edited; only this column of misdated mail changes).
 -- 2. Payments read from such mail move to that time, and so do their own ledger entries (the entry
 --    and any category moves that carry the mail, dated the wrong day). journal_entry is otherwise
 --    never edited; only the date of entries the bug misdated changes, nothing else.
@@ -11,10 +12,12 @@
 --    notification of the same payment (missed before because the dates were apart) and leaves the
 --    repeat out (capture.DropEmailRepeats), then empties the list.
 
+ALTER TABLE raw_event DISABLE TRIGGER raw_event_immutable;
 UPDATE raw_event r SET received_at = m.sent_at
 FROM email_message m
 WHERE m.raw_event_id = r.id AND r.source = 'email' AND m.sent_at IS NOT NULL
   AND m.sent_at < r.received_at - interval '1 hour';
+ALTER TABLE raw_event ENABLE TRIGGER raw_event_immutable;
 
 CREATE TABLE email_redate (
   proposal_id  BIGINT PRIMARY KEY REFERENCES txn_proposal(id),
