@@ -469,6 +469,54 @@ func stripKeys(raw json.RawMessage, keys ...string) (json.RawMessage, error) {
 	return json.Marshal(v)
 }
 
+// structuredWire is stripKeys for providers with Claude-style structured output (Anthropic, Bedrock).
+// They reject an enum next to a type list ("Enum value 'cash' does not match declared type
+// ['string','null']"), so a node with an enum loses its type: the enum alone says the same thing.
+// The router still checks the answer against the full schema.
+func structuredWire(raw json.RawMessage, keys ...string) (json.RawMessage, error) {
+	stripped, err := stripKeys(raw, keys...)
+	if err != nil {
+		return nil, err
+	}
+	var v any
+	dec := json.NewDecoder(strings.NewReader(string(stripped)))
+	dec.UseNumber()
+	if err := dec.Decode(&v); err != nil {
+		return nil, err
+	}
+	var walk func(any)
+	walk = func(x any) {
+		switch t := x.(type) {
+		case map[string]any:
+			if _, ok := t["enum"]; ok {
+				if _, list := t["type"].([]any); list {
+					delete(t, "type")
+				}
+			}
+			for k, c := range t {
+				if k == "enum" || k == "const" {
+					continue
+				}
+				if k == "properties" {
+					if pm, ok := c.(map[string]any); ok {
+						for _, sub := range pm {
+							walk(sub)
+						}
+						continue
+					}
+				}
+				walk(c)
+			}
+		case []any:
+			for _, c := range t {
+				walk(c)
+			}
+		}
+	}
+	walk(v)
+	return json.Marshal(v)
+}
+
 // decodeJSON decodes with numbers kept exact.
 func decodeJSON(b []byte) (any, error) {
 	dec := json.NewDecoder(strings.NewReader(string(b)))
