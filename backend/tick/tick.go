@@ -534,9 +534,13 @@ func (r *Runner) runOne(ctx context.Context, c *claimed) (any, error) {
 	case KindPeople:
 		// Transfers first (with brokers and fund houses too), so a transfer is never attributed as
 		// spending.
-		var paired, attributed, suggested, cardPaid int
+		var paired, attributed, suggested, cardPaid, mailRepeats int
 		var funds *invest.FundsResult
 		err := db.InTx(ctx, r.Sys, func(tx pgx.Tx) (err error) {
+			// Mail payments a backfill misdated (migration 360): the SMS of the same payment wins.
+			if mailRepeats, err = capture.DropEmailRepeats(ctx, tx, *c.hh, r.now()); err != nil {
+				return
+			}
 			if funds, err = invest.BookFunds(ctx, tx, *c.hh, r.now()); err != nil {
 				return
 			}
@@ -554,7 +558,7 @@ func (r *Runner) runOne(ctx context.Context, c *claimed) (any, error) {
 			return
 		})
 		return map[string]any{"transfers_paired": paired, "card_payments_filed": cardPaid, "investment_settlements": funds, "entries_attributed": attributed,
-			"settle_ups": suggested}, err
+			"settle_ups": suggested, "mail_repeats_left_out": mailRepeats}, err
 
 	case KindOblig:
 		// Subscriptions detected, entries matched, card bills opened, then escalations.

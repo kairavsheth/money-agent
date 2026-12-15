@@ -309,3 +309,25 @@ func TestDoclingDeferredToTick(t *testing.T) {
 		t.Fatal("member should be told")
 	}
 }
+
+// A mail is dated when the mailbox received it, not when it was read (a backfill reads months at once).
+func TestReceivedWhenMailboxGotIt(t *testing.T) {
+	w := setup(t, false)
+	at := func(id int64) time.Time {
+		var got time.Time
+		w.must(w.d.Sys.QueryRow(context.Background(), `SELECT received_at FROM raw_event WHERE id = $1`, id).Scan(&got))
+		return got
+	}
+	gmail := time.Date(2025, 12, 1, 9, 16, 30, 0, time.UTC)
+	res, err := w.in.Receive(context.Background(), Envelope{HouseholdID: w.hh, MemberID: w.me, To: "kairav@gmail.example",
+		ReceivedAt: gmail}, buildMail("alerts@synthbank.example", "Debit alert one", "Content-Type: text/plain\r\n\r\nRs.10.00 debited"))
+	w.must(err)
+	if got := at(res.RawEventID); !got.Equal(gmail) {
+		t.Fatalf("gmail time: %s", got)
+	}
+	// No mailbox time: the Date header (Mon, 01 Dec 2025 09:15:00 +0530).
+	res = w.receive("kairav@gmail.example", buildMail("alerts@synthbank.example", "Debit alert two", "Content-Type: text/plain\r\n\r\nRs.20.00 debited"))
+	if got := at(res.RawEventID); !got.Equal(time.Date(2025, 12, 1, 9, 15, 0, 0, time.FixedZone("", 19800))) {
+		t.Fatalf("date header: %s", got)
+	}
+}

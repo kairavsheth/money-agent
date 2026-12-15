@@ -99,6 +99,12 @@ func FileCardPayment(ctx context.Context, q db.Q, hh, pid int64, now time.Time) 
 // dropRepeat leaves out pr, a repeat message of the card payment filed as proposal first: its text
 // becomes a source of the first, and money it had posted is taken back.
 func dropRepeat(ctx context.Context, q db.Q, pr proposalRow, first int64, now time.Time) error {
+	return leaveOut(ctx, q, pr, first, now, "Same card payment told twice: left out", "Same card payment as an earlier message")
+}
+
+// leaveOut keeps pr's message as a source of proposal first and takes back anything pr posted
+// (narration on the taking-back entry, note on pr unless it has one).
+func leaveOut(ctx context.Context, q db.Q, pr proposalRow, first int64, now time.Time, narration, note string) error {
 	if err := noteSource(ctx, q, pr.hh, pr.rawEvent, first); err != nil {
 		return err
 	}
@@ -121,14 +127,14 @@ func dropRepeat(ctx context.Context, q db.Q, pr proposalRow, first int64, now ti
 		}
 		if len(ps) > 0 {
 			if _, err := ledger.Post(ctx, q, ledger.Entry{HouseholdID: pr.hh, Date: pr.occurredOn,
-				Narration: "Same card payment told twice: left out", RawEventID: &pr.rawEvent, CreatedBy: "system",
+				Narration: narration, RawEventID: &pr.rawEvent, CreatedBy: "system",
 				Postings: ps}); err != nil {
 				return err
 			}
 		}
 	}
 	if _, err := q.Exec(ctx, `UPDATE txn_proposal SET status = 'rejected', decided_by = 'duplicate', decided_at = $2,
-		note = COALESCE(note, 'Same card payment as an earlier message') WHERE id = $1`, pr.id, now); err != nil {
+		note = COALESCE(note, $3) WHERE id = $1`, pr.id, now, note); err != nil {
 		return err
 	}
 	ans, _ := json.Marshal(map[string]any{"duplicate_of": first})

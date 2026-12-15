@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kairavsheth/money-agent/backend/capture"
 )
@@ -41,9 +42,14 @@ func TestIntegrationSMSParser(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	day := time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC)
 	want := capture.Parsed{AmountPaise: 125000, Direction: "debit", AccountLast4: "1234", AccountKind: "upi",
 		Reference: "334455667788", Counterparty: "SWIGGY"}
-	if got == nil || *got != want || conf != 0.93 {
+	if got == nil || got.PrintedDate == nil || !got.PrintedDate.Equal(day) {
+		t.Fatalf("printed date: %+v", got)
+	}
+	got.PrintedDate = nil
+	if *got != want || conf != 0.93 {
 		t.Fatalf("got %+v %v", got, conf)
 	}
 	if !strings.HasPrefix(sawInput, "From: AX-HDFCBK\n") {
@@ -81,5 +87,21 @@ func TestAskTitle(t *testing.T) {
 	}
 	if got := AskTitle("x", ""); got != "Couldn't read this. Please check it." {
 		t.Fatalf("got %q", got)
+	}
+}
+
+func TestSMSOutputDate(t *testing.T) {
+	out := `{"is_transaction":true,"amount":"1,250.00","direction":"debit","account_last4":"2210","account_kind":"bank",
+		"reference":null,"counterparty":null,"vpa":null,"date":"01-12-25","confidence":0.9}`
+	p, _, err := smsFromOutput(json.RawMessage(out))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.PrintedDate == nil || p.PrintedDate.Format("2006-01-02") != "2025-12-01" {
+		t.Fatalf("printed date: %v", p.PrintedDate)
+	}
+	p, _, err = smsFromOutput(json.RawMessage(strings.Replace(out, `"01-12-25"`, `null`, 1)))
+	if err != nil || p.PrintedDate != nil {
+		t.Fatalf("no date: %v %v", p.PrintedDate, err)
 	}
 }

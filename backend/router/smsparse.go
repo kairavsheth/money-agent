@@ -125,6 +125,11 @@ func smsFromOutput(out json.RawMessage) (*capture.Parsed, float64, error) {
 		Counterparty: str(o.Counterparty),
 		VPA:          str(o.VPA),
 	}
+	if o.Date != nil {
+		if d, ok := parseOneDate(strings.TrimSpace(*o.Date)); ok {
+			parsed.PrintedDate = &d
+		}
+	}
 	return parsed, o.Confidence, nil
 }
 
