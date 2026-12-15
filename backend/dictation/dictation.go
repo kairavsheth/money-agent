@@ -167,7 +167,9 @@ func (s *Service) Submit(ctx context.Context, c capture.Caller, req Request) (Re
 	in := Parse(transcript, at)
 	by := "parser"
 	if in.Confidence < Sure && s.Models != nil {
-		m, err := s.Models.Intent(ctx, c.HouseholdID, id, transcript, at)
+		mctx, cancel := context.WithTimeout(ctx, IntentBudget)
+		m, err := s.Models.Intent(mctx, c.HouseholdID, id, transcript, at)
+		cancel()
 		if err != nil {
 			s.warn("dictation: no model reading", id, err)
 		} else if m != nil && m.Intent != Unknown {
@@ -181,6 +183,10 @@ func (s *Service) Submit(ctx context.Context, c capture.Caller, req Request) (Re
 	})
 	return res, err
 }
+
+// IntentBudget caps the model reading of one dictation. The phone shows "Reading it…" until the
+// server answers, so past this the parser's reading stands (the member can still edit or retype).
+var IntentBudget = 20 * time.Second
 
 func (s *Service) warn(msg string, id int64, err error) {
 	if s.Log != nil {

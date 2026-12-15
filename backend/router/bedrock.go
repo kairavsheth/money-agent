@@ -79,7 +79,7 @@ func (b *Bedrock) Call(ctx context.Context, req Request) (Response, error) {
 	if len(req.Schema) == 0 || !json.Valid(req.Schema) {
 		return Response{}, &ProviderError{Provider: "bedrock", Msg: "missing or invalid JSON schema"}
 	}
-	wire, err := stripKeys(req.Schema, "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum",
+	wire, err := b.wireSchema(req.Model, req.Schema, "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum",
 		"multipleOf", "minLength", "maxLength", "minItems", "maxItems")
 	if err != nil {
 		return Response{}, &ProviderError{Provider: "bedrock", Msg: "invalid JSON schema"}
@@ -231,7 +231,7 @@ func (b *Bedrock) post(ctx context.Context, endpoint string, body map[string]any
 // outputConfig.textFormat as Call; assistant content goes back verbatim on the next step.
 func (b *Bedrock) Step(ctx context.Context, req StepRequest) (StepResponse, error) {
 	strip := []string{"minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf", "minLength", "maxLength", "minItems", "maxItems"}
-	wire, err := stripKeys(req.Schema, strip...)
+	wire, err := b.wireSchema(req.Model, req.Schema, strip...)
 	if err != nil {
 		return StepResponse{}, &ProviderError{Provider: "bedrock", Msg: "invalid JSON schema"}
 	}
@@ -337,4 +337,13 @@ func (b *Bedrock) Step(ctx context.Context, req StepRequest) (StepResponse, erro
 	}
 	res.Output = obj
 	return res, nil
+}
+
+// wireSchema strips keywords Bedrock refuses; Claude models also get enum nodes without a type list
+// (structuredWire). Other models keep the type: they accept the original shape.
+func (b *Bedrock) wireSchema(m Model, raw json.RawMessage, keys ...string) (json.RawMessage, error) {
+	if strings.Contains(m.Endpoint, "anthropic.") {
+		return structuredWire(raw, keys...)
+	}
+	return stripKeys(raw, keys...)
 }

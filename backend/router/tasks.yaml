@@ -61,6 +61,7 @@ tasks:
     needs: [json_schema]
     risk: money
     latency_ms: 5000
+    timeout_ms: 8000              # the phone waits on this: a slow model (Workers AI gemma took 20-30s) steps up
     max_tokens: 600
     quality_floor: 0.95
     min_confidence: 0.75

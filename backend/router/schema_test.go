@@ -378,3 +378,30 @@ func TestExclusiveBounds(t *testing.T) {
 		}
 	}
 }
+
+func TestStructuredWireDropsTypeBesideEnum(t *testing.T) {
+	in := json.RawMessage(`{"type":"object","properties":{"paid_with":{"type":["string","null"],"enum":["cash","account",null]},
+"intent":{"type":"string","enum":["a","b"]},"n":{"type":"number","minimum":0},"type":{"type":["string","null"]}}}`)
+	out, err := structuredWire(in, "minimum")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var v struct {
+		Properties map[string]map[string]any `json:"properties"`
+	}
+	if err := json.Unmarshal(out, &v); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := v.Properties["paid_with"]["type"]; ok {
+		t.Errorf("paid_with keeps its type list next to the enum: %s", out)
+	}
+	if v.Properties["intent"]["type"] != "string" {
+		t.Errorf("a single type next to an enum is fine and stays: %s", out)
+	}
+	if _, ok := v.Properties["n"]["minimum"]; ok {
+		t.Errorf("minimum not stripped: %s", out)
+	}
+	if _, ok := v.Properties["type"]["type"]; !ok {
+		t.Errorf("a property named type without an enum keeps its type: %s", out)
+	}
+}
