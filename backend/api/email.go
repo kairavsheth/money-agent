@@ -5,6 +5,7 @@ import (
 	"errors"
 	"html"
 	"net/http"
+	"strings"
 
 	"github.com/kairavsheth/money-agent/backend/auth"
 	"github.com/kairavsheth/money-agent/backend/ingest/email"
@@ -43,6 +44,57 @@ func (s *Server) importAttachment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, res)
+}
+
+// replyAttachment: POST /email/attachments/{id}/reply {"text"}: the password typed into a locked
+// statement's card. It is used once to open the file and never stored or logged.
+func (s *Server) replyAttachment(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	c, err := auth.Device(ctx, s.Sys, r, s.now())
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	if s.Email == nil {
+		writeJSON(w, 503, map[string]string{"error": "email intake is not configured"})
+		return
+	}
+	id, err := pathID(r)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	var body struct {
+		Text string `json:"text"`
+	}
+	if err := decode(r, &body); err != nil {
+		s.fail(w, err)
+		return
+	}
+	pw := strings.TrimSpace(body.Text)
+	if pw == "" {
+		writeJSON(w, 200, Reply{Question: "What's the PDF's password?"})
+		return
+	}
+	res, err := s.Email.Import(ctx, c.HouseholdID, c.MemberID, id, email.Options{Password: pw})
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, 200, attachmentReply(res))
+}
+
+// attachmentReply says what happened to a statement retried from its card.
+func attachmentReply(res email.AttachmentResult) Reply {
+	switch res.Status {
+	case "imported":
+		return Reply{Filed: true, Done: "Opened and imported " + res.FileName}
+	case "locked":
+		return Reply{Question: "That password didn't open it. Try again?"}
+	case "unmatched":
+		return Reply{Filed: true, Done: "Opened it. Now pick which account it's for"}
+	}
+	return Reply{Filed: true, Done: "Opened it, but couldn't read it: " + res.Reason}
 }
 
 // Gmail: anyone in the household links, relabels or removes the household's mailboxes, edits their

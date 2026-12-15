@@ -13,6 +13,7 @@ import (
 
 	"github.com/kairavsheth/money-agent/backend/ais"
 	"github.com/kairavsheth/money-agent/backend/db"
+	householdpkg "github.com/kairavsheth/money-agent/backend/household"
 	"github.com/kairavsheth/money-agent/backend/ingest/statement"
 	"github.com/kairavsheth/money-agent/backend/invest"
 	"github.com/kairavsheth/money-agent/backend/invest/brokermail"
@@ -66,6 +67,31 @@ func investKind(a attachment, data []byte) string {
 		}
 	}
 	return ""
+}
+
+// addDemat registers a demat account found on a depository statement for the member whose PAN it
+// carries: the participant's name as the institution, the client id's last four digits. A clash
+// with an account already on file (same name and digits) leaves it to the member: nil, no error.
+func (in *Intake) addDemat(ctx context.Context, household, owner int64, acc dcas.Account) (*dematAccount, error) {
+	inst := strings.TrimSpace(acc.DPName)
+	if inst == "" {
+		inst = acc.Depository + " demat"
+	}
+	last4 := acc.Last4()
+	var created householdpkg.Account
+	err := db.AsMember(ctx, in.App, household, owner, func(tx pgx.Tx) (err error) {
+		created, err = householdpkg.CreateAccount(ctx, tx, household, owner, householdpkg.Account{Kind: "demat", Institution: inst,
+			Last4: &last4, LegalOwnerMemberID: owner, Purpose: "investment",
+			Access: []householdpkg.Access{{MemberID: owner, Role: "manager"}}})
+		return
+	})
+	if errors.Is(err, householdpkg.ErrConflict) || errors.Is(err, householdpkg.ErrInvalid) || errors.Is(err, householdpkg.ErrForbidden) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &dematAccount{candidate: candidate{RegistryID: created.ID, Kind: "demat", Institution: inst, Last4: last4}, owner: owner}, nil
 }
 
 // dematAccount is a demat account of the registry the recipient member can see.
@@ -420,6 +446,18 @@ func (in *Intake) importDepository(ctx context.Context, a attachment, data []byt
 				if (holder < 0 || d.owner == holder) && slug != "" && strings.Contains(dp, slug) {
 					pool = append(pool, d)
 				}
+			}
+		}
+		// A demat account the registry has never heard of, on a statement whose PAN is a member's:
+		// register it for that member, so nobody has to type in what the statement already says.
+		if len(pool) == 0 && holder >= 0 && len(acc.Holdings) > 0 && opt.RegistryID == nil {
+			d, err := in.addDemat(ctx, a.household, holder, acc)
+			if err != nil {
+				return err
+			}
+			if d != nil {
+				accts = append(accts, *d)
+				pool = append(pool, *d)
 			}
 		}
 		if len(pool) != 1 {
