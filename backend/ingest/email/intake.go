@@ -617,6 +617,29 @@ func (in *Intake) matchAccount(ctx context.Context, a attachment, st *statement.
 	} else {
 		pool = slices.Clone(all)
 	}
+	if len(pool) > 1 {
+		// A card and a bank account can share the last four digits (a UPI RuPay credit card's
+		// number often ends like the linked savings account). A statement with dues is a card's;
+		// one with a running balance and no dues is a bank account's.
+		want := ""
+		switch {
+		case st.Dues.TotalDue != nil || st.Dues.DueDate != nil || st.Dues.MinimumDue != nil:
+			want = "card"
+		case st.Balances.Closing != nil:
+			want = "bank"
+		}
+		if want != "" {
+			var byKind []candidate
+			for _, c := range pool {
+				if c.Kind == want {
+					byKind = append(byKind, c)
+				}
+			}
+			if len(byKind) > 0 {
+				pool = byKind
+			}
+		}
+	}
 	if len(pool) > 1 || last4 == "" {
 		var bySender []candidate
 		for _, c := range pool {

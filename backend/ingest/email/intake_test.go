@@ -267,6 +267,19 @@ func TestUnmatchedThenChosen(t *testing.T) {
 	}
 }
 
+func TestCardStatementPicksCardOverBankWithSameDigits(t *testing.T) {
+	w := setup(t, true)
+	w.accounts(false, true)
+	ctx := context.Background()
+	w.must(db.AsMember(ctx, w.d.App, w.hh, w.me, func(tx pgx.Tx) error {
+		_, err := household.CreateAccount(ctx, tx, w.hh, w.me, household.Account{Kind: "bank", Institution: "Synthetic Bank", Last4: str("4417")})
+		return err
+	}))
+	if a := w.receive("kairav@mail.example.in", cardMail(t)).Attachments[0]; a.Status != "imported" {
+		t.Fatalf("a card statement goes to the card, not the bank account ending alike: %+v", a)
+	}
+}
+
 func TestNonStatementAttachmentIgnored(t *testing.T) {
 	w := setup(t, true)
 	raw := buildMail("orders@shop.example", "Your invoice", textPart("Thanks for shopping"),
