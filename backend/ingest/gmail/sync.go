@@ -558,7 +558,7 @@ func (s *Syncer) process(ctx context.Context, mb *Session, c conn, rules Rules, 
 		}
 		member, shared := Recipient(aliases, h.To, c.member, c.shared, c.linkedBy)
 		_, err = s.Intake.Receive(ctx, email.Envelope{HouseholdID: c.household, MemberID: member, From: Address(h.From),
-			To: c.address, Kind: v.Kind, GmailConnectionID: c.id, GmailID: h.ID, Shared: shared}, raw)
+			To: c.address, Kind: v.Kind, GmailConnectionID: c.id, GmailID: h.ID, Shared: shared, ReceivedAt: h.Date}, raw)
 		if errors.Is(err, email.ErrNotEmail) {
 			s.log().Warn("gmail message is not readable mail", "connection", c.id, "gmail_id", h.ID)
 			continue

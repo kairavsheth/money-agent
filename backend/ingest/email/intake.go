@@ -93,6 +93,9 @@ type Envelope struct {
 	// Shared: the mail is the household's (a shared mailbox, no member's alias); every member sees
 	// it. MemberID is still who is asked about its statements.
 	Shared bool
+	// ReceivedAt is when the mailbox received the mail (Gmail's internalDate). Zero: the mail's Date
+	// header, else now.
+	ReceivedAt time.Time
 }
 
 type AttachmentResult struct {
@@ -180,7 +183,14 @@ func (in *Intake) Receive(ctx context.Context, env Envelope, raw []byte) (Result
 	}
 	subject := ingest.Redact(msg.Subject)
 	body := ingest.Redact(strings.TrimSpace(msg.Subject + "\n\n" + msg.Text))
-	received := in.now()
+	// When the mail arrived, not when it was read: a backfill reads months of mail in one go.
+	received := env.ReceivedAt
+	if received.IsZero() && msg.Date != nil {
+		received = *msg.Date
+	}
+	if received.IsZero() || received.After(in.now()) {
+		received = in.now()
+	}
 
 	err = db.InTx(ctx, in.Sys, func(tx pgx.Tx) error {
 		id, err := db.NextID(ctx, tx, "raw_event")
