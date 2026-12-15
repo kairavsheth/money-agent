@@ -617,7 +617,7 @@ func (in *Intake) fail(ctx context.Context, a attachment, status, reason, hint s
 		title = strings.Replace(title, "statement", a.doc, 1)
 	}
 	payload := map[string]any{"attachment_id": a.id, "raw_event_id": a.rawEvent, "file_name": a.fileName,
-		"from": a.headerFrom, "subject": a.subject, "reason": reason}
+		"from": a.headerFrom, "subject": a.subject, "reason": reason, "doc": a.doc}
 	if hint != "" {
 		h := ingest.Redact(hint)
 		if len(h) > 400 {

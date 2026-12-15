@@ -516,10 +516,8 @@ func inboxCards(it InboxItem, env Env) []Card {
 			c.Actions = []Action{dismiss(it.ID, "Got it", true), calendarAction(it.Title, due)}
 			return []Card{c}
 		}
-	case "statement_locked":
-		// The PDF opens with a password built from the member's details; saving them retries it.
-		c.Actions = []Action{{Label: "Add my details", Primary: true, Type: Open, Page: "details"}, dismiss(it.ID, "Not now", false)}
-		return []Card{c}
+	case "statement_locked", "statement_unmatched", "statement_unreadable":
+		return []Card{statementCard(c, it, p)}
 	case "gmail_relink":
 		c.Actions = []Action{{Label: "Sign in again", Primary: true, Type: LinkGmail, Body: map[string]any{"connection_id": p["connection_id"]}},
 			dismiss(it.ID, "Not now", false)}
@@ -932,4 +930,99 @@ func incomeCard(c Card, it InboxItem, p map[string]any) (Card, bool) {
 // splitCaps puts a space where a lower-case letter meets a capital: "PocketMoney" → "Pocket Money".
 func splitCaps(c string) string {
 	return strings.ReplaceAll(categorize.Words(strings.ReplaceAll(c, "-", "\x00")), "\x00", "-")
+}
+
+// statementCard: an emailed statement, CAS, contract note or funds statement the intake couldn't
+// import on its own. The body says which mail it was (sender, subject, file) and why. A locked one
+// takes the password in the reply box (or "Add my details" builds it); an unmatched one offers one
+// chip per account it could be for, or "Add the account" when there is none to pick.
+func statementCard(c Card, it InboxItem, p map[string]any) Card {
+	id := int64(num(p["attachment_id"]))
+	from, _ := p["from"].(string)
+	subject, _ := p["subject"].(string)
+	file, _ := p["file_name"].(string)
+	reason, _ := p["reason"].(string)
+	hint, _ := p["password_hint"].(string)
+	var lines []string
+	if who := senderLabel(from); who != "" {
+		lines = append(lines, "From "+who)
+	}
+	if subject != "" {
+		lines = append(lines, "“"+subject+"”")
+	}
+	if file != "" {
+		lines = append(lines, "File: "+file)
+	}
+	head := strings.Join(lines, " · ")
+	path := fmt.Sprintf("/email/attachments/%d/import", id)
+	switch it.Kind {
+	case "statement_locked":
+		body := head
+		if hint != "" {
+			body += "\n\nThe email says: " + hint
+		}
+		body += "\n\nNone of the passwords built from your saved details opened it. Type the password below, or check your details."
+		c.Body = strings.TrimSpace(body)
+		c.Actions = []Action{{Label: "Check my details", Type: Open, Page: "details"}, dismiss(it.ID, "Skip this file", false)}
+		if id > 0 {
+			c.Reply = &Reply{Method: "POST", Path: fmt.Sprintf("/email/attachments/%d/reply", id), Placeholder: "Type the PDF's password"}
+		}
+	case "statement_unmatched":
+		c.Body = strings.TrimSpace(head + "\n\n" + plainReason(reason))
+		cands, _ := p["candidates"].([]any)
+		for _, x := range cands {
+			m, _ := x.(map[string]any)
+			reg := int64(num(m["registry_id"]))
+			if reg == 0 || id == 0 {
+				continue
+			}
+			inst, _ := m["institution"].(string)
+			kind, _ := m["kind"].(string)
+			last4, _ := m["last4"].(string)
+			label := strings.TrimSpace(inst + " " + kind)
+			if last4 != "" {
+				label += " ··" + last4
+			}
+			c.Actions = append(c.Actions, Action{Label: label, Type: Call, Method: "POST", Path: path,
+				Body: map[string]any{"account_id": reg}, Done: "Importing it", Clears: true})
+		}
+		if len(c.Actions) == 0 {
+			c.Body += "\n\nNo account on file fits it. Add the account, then tap Try again."
+			c.Actions = append(c.Actions, Action{Label: "Add the account", Primary: true, Type: Open, Page: "accounts"})
+			if id > 0 {
+				c.Actions = append(c.Actions, Action{Label: "Try again", Type: Call, Method: "POST", Path: path, Body: map[string]any{},
+					Done: "Tried again", Clears: true})
+			}
+		} else if len(c.Actions) == 1 {
+			c.Actions[0].Primary = true
+		}
+		c.Actions = append(c.Actions, dismiss(it.ID, "Not ours", false))
+	default: // statement_unreadable
+		c.Body = strings.TrimSpace(head + "\n\n" + plainReason(reason))
+		c.Actions = []Action{dismiss(it.ID, "Got it", true)}
+	}
+	return c
+}
+
+// senderLabel: "HDFC Bank <alerts@hdfcbank.net>" → "HDFC Bank", a bare address stays as it is.
+func senderLabel(from string) string {
+	from = strings.TrimSpace(from)
+	if i := strings.Index(from, "<"); i > 0 {
+		if name := strings.Trim(strings.TrimSpace(from[:i]), "\""); name != "" {
+			return name
+		}
+	}
+	return strings.Trim(from, "<>")
+}
+
+// plainReason turns the intake's reason into a sentence for people.
+func plainReason(r string) string {
+	if r == "" {
+		return ""
+	}
+	r = strings.ToUpper(r[:1]) + r[1:]
+	if !strings.HasSuffix(r, ".") {
+		r += "."
+	}
+	return r
 }

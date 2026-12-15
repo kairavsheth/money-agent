@@ -11,6 +11,7 @@ import (
 	"github.com/kairavsheth/money-agent/backend/db"
 	"github.com/kairavsheth/money-agent/backend/household"
 	"github.com/kairavsheth/money-agent/backend/invest"
+	"github.com/kairavsheth/money-agent/backend/secrets"
 )
 
 // A synthetic contract note in a broker's XML export: two sales for client code ZZ1234.
@@ -162,5 +163,38 @@ func TestAISFromEmail(t *testing.T) {
 	}
 	if n := w.count(`SELECT count(*) FROM inbox_item WHERE kind = 'ais_mismatch' AND status = 'open'`); n != 1 {
 		t.Fatalf("cards %d", n)
+	}
+}
+
+// A depository CAS whose demat account isn't on file, carrying a member's PAN, registers the account
+// for that member and imports it; without a known PAN it asks, with "Add the account" on the card.
+func TestCASAddsUnknownDematAccount(t *testing.T) {
+	w := setup(t, true)
+	ctx := context.Background()
+	mail := buildMail("ecas@cdslstatement.example", "CDSL CAS for November 2026",
+		textPart("Your Consolidated Account Statement is attached.\r\n"), filePart("CAS_NOV.txt", "text/plain", []byte(cdslText)))
+
+	// The statement's PAN isn't anyone's yet: it can't be placed.
+	res := w.receive("kairav@mail.example.in", mail)
+	if res.Attachments[0].Status != "unmatched" {
+		t.Fatalf("unknown PAN: %+v", res.Attachments)
+	}
+	if n := w.count(`SELECT count(*) FROM account_registry WHERE kind = 'demat'`); n != 0 {
+		t.Fatalf("demat accounts %d", n)
+	}
+
+	// Kairav's details carry the PAN: "Try again" registers the Zerodha account and imports it.
+	w.must(secrets.Save(ctx, w.d.Sys, w.in.SecretsKey, w.me, secrets.Identity{LegalName: "Kairav Test", DOB: "1999-01-01", PAN: "ABCDE1234F"}))
+	r, err := w.in.Import(ctx, w.hh, w.me, res.Attachments[0].ID, Options{})
+	w.must(err)
+	if r.Status != "imported" {
+		t.Fatalf("retry: %+v", r)
+	}
+	if n := w.count(`SELECT count(*) FROM account_registry WHERE kind = 'demat' AND last4 = '5678'
+		AND institution = 'ZERODHA BROKING LIMITED' AND legal_owner_member_id = $1`, w.me); n != 1 {
+		t.Fatalf("registered demat %d", n)
+	}
+	if n := w.count(`SELECT count(*) FROM inbox_item WHERE kind = 'statement_unmatched' AND status = 'open'`); n != 0 {
+		t.Fatalf("card still open %d", n)
 	}
 }
