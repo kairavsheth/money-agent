@@ -127,6 +127,17 @@ private fun App(vm: MainViewModel) {
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 val p = page
                 var sourcesOf by remember { mutableStateOf<Pair<Long?, Long?>?>(null) }
+                // Which screen and tab is open, by fixed names only (PostHog $screen).
+                val screenTab = p?.let { (tabs[it.name] ?: 0).coerceIn(0, maxOf(0, it.tabs.size - 1)) }
+                LaunchedEffect(p, screenTab, sourcesOf != null) {
+                    val base = p?.name?.lowercase() ?: "home"
+                    val name = when {
+                        sourcesOf != null -> "$base/payment"
+                        p != null && p.tabs.size > 1 -> "$base/${p.tabs[screenTab ?: 0].lowercase()}"
+                        else -> base
+                    }
+                    money.agent.app.telemetry.Telemetry.screen(name)
+                }
                 val open: (Page, Int?) -> Unit = { to, tab ->
                     if (tab != null) tabs = tabs + (to.name to tab)
                     page = to

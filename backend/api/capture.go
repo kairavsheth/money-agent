@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"github.com/kairavsheth/money-agent/backend/telemetry"
 	"net/http"
 	"strconv"
 
@@ -27,6 +28,7 @@ func (s *Server) system(h func(ctx context.Context, tx pgx.Tx, c capture.Caller,
 			return
 		}
 		c := capture.Caller{HouseholdID: ac.HouseholdID, MemberID: ac.MemberID, DeviceID: ac.DeviceID}
+		telemetry.Note(w, ac.MemberID, nil)
 		var status int
 		var out any
 		ctx, after := withAfter(ctx)

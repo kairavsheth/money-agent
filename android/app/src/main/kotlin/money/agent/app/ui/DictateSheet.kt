@@ -62,6 +62,7 @@ import money.agent.core.api.DictationCard
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DictateSheet(vm: MainViewModel, onClose: () -> Unit) {
+    androidx.compose.runtime.LaunchedEffect(Unit) { money.agent.app.telemetry.Telemetry.screen("dictate") }
     val state by vm.dictation.collectAsStateWithLifecycle()
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(onDismissRequest = { vm.clearDictation(); onClose() }, sheetState = sheet) {

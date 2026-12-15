@@ -973,6 +973,7 @@ class MainViewModel @Inject constructor(
     }
 
     private fun sendDictation(p: PendingDictation) {
+        money.agent.app.telemetry.Telemetry.event("dictation_sent", mapOf("audio" to (p.audioPath != null)))
         _dictation.value = DictationUi(sending = true)
         viewModelScope.launch {
             val next = withContext(Dispatchers.IO) {
@@ -1548,6 +1549,11 @@ class MainViewModel @Inject constructor(
             detail = detail?.take(200), untilMillis = untilMillis, msToAct = if (event == "shown") null else shown?.let { now - it }, atMillis = now,
         )
         viewModelScope.launch(Dispatchers.IO) { runCatching { cardLog.insert(row) } }
+        // Kind, event and time to act only: the detail (chip labels, words) stays on the phone.
+        money.agent.app.telemetry.Telemetry.event("card_$event", buildMap {
+            put("card_kind", kind)
+            row.msToAct?.let { put("ms_to_act", it) }
+        })
     }
 
     private fun logCard(card: HomeCard, event: String, detail: String? = null, untilMillis: Long? = null) =
@@ -1602,6 +1608,7 @@ class MainViewModel @Inject constructor(
     }
 
     private fun runAsk(q: String, deep: Boolean) {
+        money.agent.app.telemetry.Telemetry.event("ask_sent", mapOf("deep" to deep, "follow_up" to (_ask.value.conversationId != null)))
         val conv = _ask.value.conversationId
         viewModelScope.launch {
             val (ans, err) = withContext<Pair<AskAnswer?, String?>>(Dispatchers.IO) {
@@ -1708,6 +1715,7 @@ class MainViewModel @Inject constructor(
             } catch (e: ApiException) {
                 friendly(e)
             } catch (e: Exception) {
+                money.agent.app.telemetry.Telemetry.error(e, "work")
                 e.message ?: e.javaClass.simpleName
             } finally {
                 busy.value = false

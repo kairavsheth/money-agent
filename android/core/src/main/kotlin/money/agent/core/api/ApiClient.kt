@@ -431,6 +431,8 @@ class ApiClient(
     fun saveDetails(u: DetailsUpdate): DetailsView =
         call("PUT", "/me/details", u, DetailsUpdate.serializer(), DetailsView.serializer())
 
+    fun telemetry(): TelemetryConfig = call("GET", "/telemetry", null, null, TelemetryConfig.serializer())
+
     fun sourcesHealth(): SourcesHealth = call("GET", "/sources/health", null, null, SourcesHealth.serializer())
 
     fun backfill(): BackfillStatus = call("GET", "/backfill", null, null, BackfillStatus.serializer())

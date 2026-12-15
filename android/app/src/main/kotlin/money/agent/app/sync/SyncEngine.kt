@@ -32,6 +32,7 @@ import javax.inject.Singleton
  */
 @Singleton
 class SyncEngine @Inject constructor(
+    @dagger.hilt.android.qualifiers.ApplicationContext private val context: android.content.Context,
     private val settings: Settings,
     private val captures: CaptureDao,
     private val answers: AnswerDao,
@@ -43,6 +44,7 @@ class SyncEngine @Inject constructor(
     enum class Outcome { DONE, RETRY, AUTH_FAILED, NOT_REGISTERED }
 
     private val mutex = Mutex()
+    private var telemetryAt = 0L
 
     fun api(): ApiClient? {
         val reg = settings.registration.value ?: return null
@@ -60,6 +62,11 @@ class SyncEngine @Inject constructor(
             nudgeServerProposals(api)
             // Location is extra: a failed upload is retried next time and never fails the sync.
             runCatching { locations.upload(api) }.onFailure { Log.w(TAG, "location upload", it) }
+            // Telemetry config (PostHog key) at most every 6 hours; never fails the sync.
+            if (System.currentTimeMillis() - telemetryAt > 6 * 3600_000L) {
+                telemetryAt = System.currentTimeMillis()
+                money.agent.app.telemetry.Telemetry.refresh(context, api)
+            }
             settings.lastSyncError = null
             Outcome.DONE
         } catch (e: ApiException) {

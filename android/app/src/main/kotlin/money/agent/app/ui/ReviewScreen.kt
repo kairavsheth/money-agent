@@ -59,6 +59,7 @@ private val Down = Color(0xFF1B6B3A)
  */
 @Composable
 fun ReviewScreen(vm: MainViewModel, openTxn: (Long?, Long?) -> Unit, onAsk: (String) -> Unit, onDecisions: () -> Unit, onClose: () -> Unit) {
+    androidx.compose.runtime.LaunchedEffect(Unit) { money.agent.app.telemetry.Telemetry.screen("review") }
     val ui by vm.review.collectAsStateWithLifecycle()
     val home by vm.home.collectAsStateWithLifecycle()
     BackHandler(onBack = onClose)
