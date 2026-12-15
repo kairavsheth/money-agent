@@ -216,7 +216,7 @@ data class Contacts(val contacts: List<Contact> = emptyList())
 
 /** An address a mailbox receives for one member (an alias of a family account). */
 @Serializable
-data class MailAlias(val address: String, @SerialName("member_id") val memberId: Long)
+data class MailAlias(val address: String, @SerialName("member_id") val memberId: Long = 0, val skip: Boolean = false)
 
 /** One of the household's linked mailboxes (GET /gmail/mailboxes). */
 @Serializable
