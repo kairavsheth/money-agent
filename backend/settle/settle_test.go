@@ -219,7 +219,8 @@ func wantBalances(t *testing.T, r settle.Report, want ...settle.Balance) {
 		t.Fatalf("balances = %+v, want %+v", r.Balances, want)
 	}
 	for i, w := range want {
-		if r.Balances[i] != w {
+		g := r.Balances[i]
+		if g.Debtor != w.Debtor || g.Creditor != w.Creditor || g.AmountPaise != w.AmountPaise {
 			t.Fatalf("balances = %+v, want %+v", r.Balances, want)
 		}
 	}
@@ -255,9 +256,8 @@ func TestPairTransfersProposals(t *testing.T) {
 			t.Fatalf("%s = %d", name, v)
 		}
 	}
-	// Neither side is spending now.
-	if r := e.compute(); len(r.Balances) != 1 || r.Unattributed != 0 {
-		// The only balance is the transfer itself: kairav paid priya.
+	// Neither side is spending now, and nobody has said what the transfer was: it counts nowhere yet.
+	if r := e.compute(); len(r.Balances) != 0 || r.Unattributed != 0 || len(r.Unanswered) != 1 {
 		t.Fatalf("report: %+v", r)
 	}
 	if n := e.pair(now); n != 0 {
@@ -460,6 +460,9 @@ func TestComputeTransferSettlesDebt(t *testing.T) {
 		if n := e.pair(day.AddDate(0, 0, 1)); n != 1 {
 			t.Fatalf("paired %d", n)
 		}
+		// Unanswered, the transfer doesn't count yet.
+		wantBalances(t, e.compute(), settle.Balance{Debtor: e.priya, Creditor: e.kairav, AmountPaise: 50000})
+		e.answer(e.priya, e.compute().Unanswered[0].TransferID, settle.CountsOwed)
 		r := e.compute()
 		wantBalances(t, r)
 		if r.Unattributed != 0 {

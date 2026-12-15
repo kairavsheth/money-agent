@@ -220,6 +220,19 @@ class MainViewModel @Inject constructor(
         null
     }
 
+    /** Answers what a transfer between members was, then reloads the balances. */
+    fun answerTransfer(transferId: Long, counts: String) = work {
+        val api = engine.api() ?: return@work "Register this phone first"
+        api.answerTransfer(transferId, counts)
+        _people.value = _people.value.copy(balances = api.balances())
+        refreshHome()
+        when (counts) {
+            "owed" -> "Counted in who owes whom"
+            "support" -> "Noted as support: nobody owes it"
+            else -> "Undone: both payments will be asked about"
+        }
+    }
+
     private fun reloadLedger(api: money.agent.core.api.ApiClient) {
         _people.value = _people.value.copy(ledger = api.peopleLedger().people)
     }

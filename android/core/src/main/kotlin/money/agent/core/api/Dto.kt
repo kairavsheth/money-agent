@@ -138,6 +138,27 @@ data class Balance(
     @SerialName("debtor_member_id") val debtorMemberId: Long,
     @SerialName("creditor_member_id") val creditorMemberId: Long,
     @SerialName("amount_paise") val amountPaise: Long,
+    /** What adds up to it, oldest first: positive adds to what the debtor owes, negative takes from it. */
+    val lines: List<BalanceLine> = emptyList(),
+)
+
+/** One payment behind a balance, or a transfer between members still to be answered. */
+@Serializable
+data class BalanceLine(
+    /** spend, transfer, or moved (an entry straight between two accounts). */
+    val kind: String,
+    @SerialName("entry_id") val entryId: Long,
+    val date: String,
+    val narration: String = "",
+    @SerialName("amount_paise") val amountPaise: Long,
+    val from: String = "",
+    val to: String = "",
+    @SerialName("from_member_id") val fromMemberId: Long = 0,
+    @SerialName("to_member_id") val toMemberId: Long = 0,
+    @SerialName("transfer_id") val transferId: Long = 0,
+    /** owed, support, or empty while unanswered. */
+    val counts: String = "",
+    @SerialName("spent_for") val spentFor: String = "",
 )
 
 @Serializable
@@ -152,6 +173,8 @@ data class Balances(
     val balances: List<Balance> = emptyList(),
     val allowances: List<Allowance> = emptyList(),
     val unattributed: Int = 0,
+    /** Transfers between members nobody has said are owed or support yet; they count nowhere. */
+    val unanswered: List<BalanceLine> = emptyList(),
 )
 
 @Serializable

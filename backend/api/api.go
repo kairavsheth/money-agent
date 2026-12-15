@@ -102,6 +102,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /categories", s.system(s.categories))
 	mux.HandleFunc("GET /templates", s.system(s.templates))
 	mux.HandleFunc("GET /settle/balances", s.system(s.settleBalances))
+	mux.HandleFunc("POST /settle/transfers/{id}", s.system(s.answerTransfer))
 	mux.HandleFunc("POST /heartbeat", s.system(s.heartbeat))
 	mux.HandleFunc("POST /devices/fcm", s.system(s.fcmToken))
 	mux.HandleFunc("GET /contacts", s.system(s.listContacts))

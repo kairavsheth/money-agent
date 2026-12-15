@@ -47,6 +47,10 @@ func MarkTransfer(ctx context.Context, q db.Q, hh, pid int64, by, note string, n
 	if _, err := q.Exec(ctx, `UPDATE txn_proposal SET decided_by = $2, note = NULLIF($3, '') WHERE id = $1`, pid, by, note); err != nil {
 		return false, err
 	}
+	// The member says it is a transfer after all.
+	if _, err := q.Exec(ctx, `DELETE FROM not_transfer WHERE entry_id = (SELECT entry_id FROM txn_proposal WHERE id = $1)`, pid); err != nil {
+		return false, err
+	}
 	if _, err := PairTransfers(ctx, q, hh, now); err != nil {
 		return false, err
 	}
@@ -64,6 +68,9 @@ func PairTransfers(ctx context.Context, q db.Q, hh int64, now time.Time) (int, e
 	if err != nil {
 		return 0, err
 	}
+	if err := unpairCardPurchases(ctx, q, hh); err != nil {
+		return 0, err
+	}
 	sides, err := candidates(ctx, q, hh, clearing, now)
 	if err != nil {
 		return 0, err
@@ -73,6 +80,11 @@ func PairTransfers(ctx context.Context, q db.Q, hh int64, now time.Time) (int, e
 		w := pairWindow
 		if a.card || b.card {
 			w = cardpay.Window
+		}
+		// Money leaving a card is a purchase: a card is never the paying side of a transfer
+		// unless a member filed it as one.
+		if (a.out && a.card && !a.filed) || (b.out && b.card && !b.filed) {
+			return false
 		}
 		return a.out != b.out && a.reg != b.reg && a.amount == b.amount && d <= w && d >= -w
 	}
@@ -122,7 +134,8 @@ func candidates(ctx context.Context, q db.Q, hh, clearing int64, now time.Time) 
 		FROM txn_proposal p JOIN account_registry ar ON ar.id = p.registry_id
 		WHERE p.household_id = $1 AND p.registry_id IS NOT NULL AND p.occurred_on >= $2
 		  AND (p.status = 'pending' OR (p.status IN ('confirmed','edited','auto_posted') AND p.category_account_id = $3 AND p.entry_id IS NOT NULL))
-		  AND NOT EXISTS (SELECT 1 FROM household_transfer t WHERE p.entry_id IN (t.out_entry_id, t.in_entry_id))`, hh, since, clearing)
+		  AND NOT EXISTS (SELECT 1 FROM household_transfer t WHERE p.entry_id IN (t.out_entry_id, t.in_entry_id))
+		  AND (p.status <> 'pending' OR NOT EXISTS (SELECT 1 FROM not_transfer nt WHERE nt.entry_id = p.entry_id))`, hh, since, clearing)
 	if err != nil {
 		return nil, err
 	}
@@ -157,6 +170,7 @@ func candidates(ctx context.Context, q db.Q, hh, clearing int64, now time.Time) 
 		  AND NOT EXISTS (SELECT 1 FROM journal_entry rev WHERE rev.reverses_id = e.id)
 		  AND NOT EXISTS (SELECT 1 FROM txn_proposal tp WHERE tp.entry_id = e.id)
 		  AND NOT EXISTS (SELECT 1 FROM household_transfer t WHERE e.id IN (t.out_entry_id, t.in_entry_id))
+		  AND NOT EXISTS (SELECT 1 FROM not_transfer nt WHERE nt.entry_id = e.id)
 		  AND NOT EXISTS (SELECT 1 FROM investment_settlement inv WHERE inv.entry_id = e.id)
 		  AND NOT EXISTS (SELECT 1 FROM splitwise_match m WHERE m.bank_entry_id = e.id)
 		  AND NOT EXISTS (SELECT 1 FROM raw_event re WHERE re.id = e.raw_event_id AND re.source = 'splitwise')`, hh, since, clearing)
