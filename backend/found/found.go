@@ -189,7 +189,10 @@ func handle(ctx context.Context, q db.Q, hh, member int64, n Notice, ref string,
 	}
 	// The newest notice for the same bill or deadline asks; earlier unanswered ones step aside.
 	rows, err := q.Query(ctx, `UPDATE found_notice SET status = 'stale', decided_at = now() WHERE household_id = $1 AND what = $2
-		AND key = $3 AND account_ref = $4 AND status = 'asked' AND id <> $5 RETURNING id`, hh, n.What, n.Key, n.AccountRef, id)
+		AND key = $3 AND status = 'asked' AND id <> $5
+		AND (account_ref = $4 OR account_ref = '' OR $4 = ''
+		     OR (due_on = $6::date AND amount_paise IS NOT DISTINCT FROM $7::bigint))
+		RETURNING id`, hh, n.What, n.Key, n.AccountRef, id, n.DueOn, amountOrNil(n.AmountPaise))
 	if err != nil {
 		return err
 	}
@@ -647,4 +650,12 @@ func Reply(ctx context.Context, q db.Q, hh, me, id int64, text string, now time.
 	}
 	done, err := Accept(ctx, q, hh, me, id, hit[0], now)
 	return Answer{Done: done}, err
+}
+
+// amountOrNil is a notice's amount for SQL: nil when it names none.
+func amountOrNil(p int64) *int64 {
+	if p == 0 {
+		return nil
+	}
+	return &p
 }

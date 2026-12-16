@@ -414,6 +414,13 @@ func parseHolding(l string, loc []int) (Holding, bool) {
 			h.Qty, _ = normQty(best)
 		}
 	}
+	// Shares and bonds (ISIN INE…) are held in whole units; a fraction there is a price or an
+	// amount read as the quantity.
+	if strings.HasPrefix(h.ISIN, "INE") {
+		if q := ratOf(h.Qty); q == nil || !q.IsInt() {
+			return h, false
+		}
+	}
 	return h, true
 }
 
