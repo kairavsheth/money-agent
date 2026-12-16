@@ -203,7 +203,8 @@ func candidates(ctx context.Context, q db.Q, hh int64, l pending) ([]candidate, 
 		  EXISTS (SELECT 1 FROM txn_proposal tp WHERE tp.entry_id = e.id AND (tp.spent_for = 'shared' OR cardinality(tp.split_with) > 0
 		          OR tp.split_group_id IS NOT NULL)),
 		  EXISTS (SELECT 1 FROM txn_proposal tp WHERE tp.entry_id = e.id AND (tp.split_group_id = $8
-		          OR (tp.split_shares->>'me')::bigint = $9))
+		          OR (tp.split_shares->>'me')::bigint = $9)),
+		  r.legal_owner_member_id = $2 OR EXISTS (SELECT 1 FROM txn_proposal tp WHERE tp.entry_id = e.id AND tp.member_id = $2)
 		FROM posting p
 		JOIN account_registry r ON r.account_id = p.account_id
 		JOIN journal_entry e ON e.id = p.entry_id
@@ -230,8 +231,8 @@ func candidates(ctx context.Context, q db.Q, hh int64, l pending) ([]candidate, 
 	var out []candidate
 	var c candidate
 	var cp string
-	var saidSplit, sameGroup bool
-	_, err = pgx.ForEachRow(rows, []any{&c.EntryID, &c.date, &c.Narration, &c.account, &c.Paise, &cp, &saidSplit, &sameGroup}, func() error {
+	var saidSplit, sameGroup, own bool
+	_, err = pgx.ForEachRow(rows, []any{&c.EntryID, &c.date, &c.Narration, &c.account, &c.Paise, &cp, &saidSplit, &sameGroup, &own}, func() error {
 		c.text = strings.TrimSpace(c.Narration + " " + cp)
 		c.Date = c.date.Format("2006-01-02")
 		c.Score = match.Score(match.Candidate{WantPaise: l.scoreWant(c.Paise), GotPaise: c.Paise, WantDate: l.date, GotDate: c.date,
@@ -240,6 +241,9 @@ func candidates(ctx context.Context, q db.Q, hh int64, l pending) ([]candidate, 
 		// in the weeks before is shown as a choice, never linked on its own.
 		if c.Score == 0 && c.date.Before(from) {
 			c.Score = lateScore
+			if own {
+				c.Score += 0.05 // the member's own account before one they only use
+			}
 		}
 		// The member said on its card that this payment was split: it is the likelier one.
 		if saidSplit && c.Score > 0 {
@@ -433,9 +437,11 @@ func unmatchedKey(linkID int64) string { return fmt.Sprintf("sw-unmatched:%d", l
 func openUnmatched(ctx context.Context, q db.Q, hh int64, l pending, cands []candidate) error {
 	var title string
 	switch {
-	case !l.payment && len(cands) > 0:
+	case !l.payment && len(cands) > 0 && (cands[0].Score > lateScore+0.05 || match.TextScore(l.desc, cands[0].text) > 0):
 		title = fmt.Sprintf("%s %s on Splitwise: is it the payment to %s on %s?", Rupees(l.amount()), strings.TrimSpace(l.desc),
 			shortText(cands[0].Narration), cands[0].date.Format("2 Jan"))
+	case !l.payment && len(cands) > 0:
+		title = fmt.Sprintf("%s %s on Splitwise: which payment was it?", Rupees(l.amount()), strings.TrimSpace(l.desc))
 	case !l.payment:
 		title = fmt.Sprintf("%s %s on Splitwise has no matching payment", Rupees(l.amount()), l.desc)
 	case l.paid > 0:
