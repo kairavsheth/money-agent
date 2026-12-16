@@ -414,6 +414,8 @@ func build(ctx context.Context, q db.Q, hh int64, group []int64, props []proposa
 				add(x.id, Enriched, "order")
 			case "invoice":
 				add(x.id, Enriched, "invoice", "items")
+			case "broker_mail":
+				add(x.id, Enriched, "investment")
 			default:
 				add(x.id, Enriched, "details")
 			}
@@ -774,6 +776,33 @@ func addFacts(ctx context.Context, q db.Q, hh int64, d *Detail, main *proposal, 
 				}
 				d.Facts = append(d.Facts, Fact{Label: "Items", Value: strings.Join(items, ", "), From: Email})
 			}
+		}
+	}
+	if main != nil {
+		// A broker's or fund house's own mail about this money (an SIP debit, an IPO bid, a withdrawal).
+		rows, err := q.Query(ctx, `SELECT broker, kind, COALESCE(about, '') FROM money_notice WHERE household_id = $1 AND proposal_id = $2
+			AND status = 'linked' ORDER BY raw_event_id`, hh, main.id)
+		if err != nil {
+			return err
+		}
+		type notice struct{ broker, kind, about string }
+		ns, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (notice, error) {
+			var n notice
+			return n, r.Scan(&n.broker, &n.kind, &n.about)
+		})
+		if err != nil {
+			return err
+		}
+		for _, n := range ns {
+			v := map[string]string{"sip": "SIP instalment", "ipo": "IPO application", "withdrawal": "Withdrawal from the broker",
+				"pay_in": "Money added to the broker"}[n.kind]
+			if v == "" {
+				v = "Mailed about this payment"
+			}
+			if n.about != "" {
+				v += ": " + n.about
+			}
+			d.Facts = append(d.Facts, Fact{Label: n.broker + " says", Value: v, From: Email})
 		}
 	}
 	if main != nil && main.placeID != nil {
