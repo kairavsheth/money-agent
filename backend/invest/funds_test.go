@@ -268,3 +268,38 @@ func TestDematHoldings(t *testing.T) {
 		t.Fatalf("title %q", title)
 	}
 }
+
+// NJ's broking account goes by several names in bank lines (Kairav 2026-12-16: the NJ funds account
+// showed -₹5.8 lakh because none of these were booked to it). Pay-ins to its broking VPA or "PVT LTD B",
+// payouts that carry the client code, and lines older than four months are the broker's; ACH debits
+// (SIPs on a mandate) and plain "NJ INDIA INVES" credits are not.
+func TestNJBankLinesBookToFundsAccount(t *testing.T) {
+	f := setup(t)
+	bank := f.bank("9270")
+	f.importNotes("a.xml", note("CN-1", "2026-04-23", "buy", 10, 100000, 2000, 1000))
+	if _, err := f.d.Sys.Exec(f.ctx, `UPDATE broker_funds SET broker = 'nj'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.d.Sys.Exec(f.ctx, `UPDATE account_registry SET institution = 'NJ INDIAINVEST PRIVATE LIMITED'
+		WHERE id = (SELECT registry_id FROM broker_funds)`); err != nil {
+		t.Fatal(err)
+	}
+	f.bankEntry(bank, "2026-04-23", "Payment to NJ INDIAINVEST PVT L via NetBanking", -4500000)           // seven months back
+	f.bankEntry(bank, "2026-09-02", "Sent Rs.65000.00 To NJ INDIA INVEST PVT LTD B Ref XX7181", -6500000) // UPI to the broking account
+	f.bankEntry(bank, "2026-09-11", "UPI VPA njwealth.cm.brk@validhdfc (NJ INDIA INVEST PVT LTD BRK)", -6000000)
+	f.bankEntry(bank, "2026-09-04", "NJ INDIA INVES-1301454-BSE-CAPS deposited", 6562950) // payout
+	f.bankEntry(bank, "2026-08-25", "ACH D- FIN NJ INDIA INVEST-XX6092", -500000)         // a SIP
+	f.bankEntry(bank, "2026-08-03", "NJ INDIA INVES deposited for NJ INDIA INVES-XX9253", 5377035)
+	f.bankEntry(bank, "2026-09-10", "PAYMENT ALERT towards NJ INDTA INVEST PVT LTD UMRN: HDFCXX5088", -300000)
+
+	r := f.funds("2026-12-16")
+	if r.BrokerTransfers != 4 {
+		t.Fatalf("broker transfers %+v", r)
+	}
+	if n := f.scalar(`SELECT count(*) FROM broker_transfer`); n != 4 {
+		t.Fatalf("transfers %d", n)
+	}
+	if b := f.balances(); b["Expenses:Uncategorised"] != 500000-5377035+300000 {
+		t.Fatalf("left for others: %d", b["Expenses:Uncategorised"])
+	}
+}

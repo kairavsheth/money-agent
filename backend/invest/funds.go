@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -41,7 +42,9 @@ const (
 	// FundsGraceDays is how long a payout, a broker credit or a CAS line waits for its other half
 	// before an inbox item opens.
 	FundsGraceDays = 3
-	fundsLookback  = 120 * 24 * time.Hour
+	// fundsLookback bounds how far back bank lines are booked to brokers: as far as reports look, so
+	// a backfill's older pay-ins and payouts are booked too (120 days left NJ's April–August ones out).
+	fundsLookback = reportLookback
 	// reportLookback bounds how far back unmatched items are reported.
 	reportLookback = 400 * 24 * time.Hour
 )
@@ -117,7 +120,16 @@ var brokerAliases = map[string][]string{
 	"angel":   {"angelone", "angel one", "angel broking"},
 	"dhan":    {"dhan", "raise securities"},
 	"5paisa":  {"5paisa"},
+	// NJ's broking arm: UPI/IMPS to its broking account ("NJ INDIA INVEST PVT LTD B", "... N", the
+	// njwealth.cm.brk VPA) and payouts that carry the client code ("NJ INDIA INVES-1301454-BSE-CAPS").
+	// Plain "NJ INDIA INVES" credits and ACH debits are NJ's fund business, not the broker (Kairav's
+	// books, 2026-12-16).
+	"nj": {"nj india invest pvt ltd b", "nj india invest pvt ltd n", "njwealth.cm.brk", "-bse-caps", "-nse-caps"},
 }
+
+// mandateWords mark a debit taken on a mandate (ACH, NACH, e-mandate): a SIP or a fund house, never
+// a pay-in to a broker's funds account.
+var mandateWords = regexp.MustCompile(`(?i)\b(?:n?ach\s*d|nach|umrn|ecs)\b`)
 
 // genericBrokerWords don't identify a broker on their own.
 var genericBrokerWords = map[string]bool{"broking": true, "brokers": true, "broker": true, "securities": true, "capital": true,
@@ -346,6 +358,9 @@ func reconcileFunds(ctx context.Context, q db.Q, hh int64, now time.Time, report
 	ambiguous := map[string][]wallet{}
 	for _, b := range lines {
 		if used[b.key()] {
+			continue
+		}
+		if b.paise < 0 && mandateWords.MatchString(b.text) {
 			continue
 		}
 		var hits []wallet
