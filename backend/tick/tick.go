@@ -31,6 +31,7 @@ import (
 	"github.com/kairavsheth/money-agent/backend/floats"
 	"github.com/kairavsheth/money-agent/backend/found"
 	"github.com/kairavsheth/money-agent/backend/gate"
+	"github.com/kairavsheth/money-agent/backend/ingest"
 	"github.com/kairavsheth/money-agent/backend/ingest/email"
 	"github.com/kairavsheth/money-agent/backend/ingest/gmail"
 	"github.com/kairavsheth/money-agent/backend/invest"
@@ -470,7 +471,10 @@ func (r *Runner) runOne(ctx context.Context, c *claimed) (any, error) {
 		for k, v := range docs {
 			out[k] = v
 		}
-		return out, errors.Join(err, derr)
+		// An add-on holder's own captures wait on the add-on lines of the primary card's statement.
+		linked, lerr := ingest.LinkAddOnCaptures(ctx, r.Email.Sys)
+		out["addon_captures_linked"] = linked
+		return out, errors.Join(err, derr, lerr)
 
 	case KindGmail:
 		if r.Gmail == nil {

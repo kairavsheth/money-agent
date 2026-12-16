@@ -355,21 +355,13 @@ func (in *Intake) docModels(ctx context.Context, a attachment, kind, raw string)
 			return r, nil
 		case external.StatePending:
 			if lane != nil {
-				return docReading{}, external.ErrPending
+				// Rebuilt each pass, so a waiting item picks up reader fixes (e.g. what redaction keeps).
+				return docReading{}, in.enqueueDoc(ctx, a, lane, kind, raw)
 			}
 		}
 		// released or dropped: the models read it
 	} else if lane.Takes(a.sentAt) {
-		group := docread.GroupOf(kind)
-		if kind == "" && docread.FromAny(a.headerFrom, docread.MarketSenders) {
-			group = docread.GroupFunds // a market sender's unnamed report may be a ledger: keep its balances
-		}
-		item := DocItem{Kind: kind, From: a.headerFrom, Subject: a.subject, FileName: a.fileName, Date: a.sentAt,
-			Text: docread.ReaderText(group, readerText(group, raw))}
-		if err := external.Enqueue(ctx, in.Sys, a.household, lane, external.KindDoc, DocSubject(a.id), item, external.Hash(item)); err != nil {
-			return docReading{}, err
-		}
-		return docReading{}, external.ErrPending
+		return docReading{}, in.enqueueDoc(ctx, a, lane, kind, raw)
 	}
 	if in.Docs == nil {
 		return docReading{}, errNoModels
@@ -497,4 +489,18 @@ func clipStr(s string, n int) string {
 		return s
 	}
 	return s[:n]
+}
+
+// enqueueDoc sets a document aside for the backfill processor, with its redacted text.
+func (in *Intake) enqueueDoc(ctx context.Context, a attachment, lane *external.Lane, kind, raw string) error {
+	group := docread.GroupOf(kind)
+	if kind == "" && docread.FromAny(a.headerFrom, docread.MarketSenders) {
+		group = docread.GroupFunds // a market sender's unnamed report may be a ledger: keep its balances
+	}
+	item := DocItem{Kind: kind, From: a.headerFrom, Subject: a.subject, FileName: a.fileName, Date: a.sentAt,
+		Text: docread.ReaderText(group, readerText(group, raw))}
+	if err := external.Enqueue(ctx, in.Sys, a.household, lane, external.KindDoc, DocSubject(a.id), item, external.Hash(item)); err != nil {
+		return err
+	}
+	return external.ErrPending
 }
