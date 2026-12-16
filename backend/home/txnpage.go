@@ -25,6 +25,11 @@ type PageFacts struct {
 	// Usual: from the association graph, how often this payee is split ("split") or put in a plan
 	// ("plan"), 0..1. The editors that are not urgent come in that order, most usual first.
 	Usual map[string]float64
+	// ReadOnly: another member's payment, opened from a link or History's Family view. It shows
+	// what it is and where it came from, with no editors.
+	ReadOnly bool
+	// Owner: whose payment it is (the spender, else the account's owner), for a read-only page.
+	Owner string
 }
 
 // PageHead is the figure and name a page opens with: what the member paid, else their share,
@@ -43,6 +48,17 @@ func PageHead(r Row) (int64, string) {
 // order this payment needs them (an open question or a split still missing on Splitwise first),
 // then the facts and where it came from.
 func TxnPage(f PageFacts) []Block {
+	if f.ReadOnly {
+		who := "someone else's"
+		if f.Owner != "" {
+			who = f.Owner + "'s"
+		}
+		return []Block{
+			{Type: "text", Tone: "muted", Text: "This is " + who + " payment. You can look, but only they can change it."},
+			{Type: "facts", EntryID: f.EntryID, ProposalID: f.ProposalID},
+			{Type: "sources", EntryID: f.EntryID, ProposalID: f.ProposalID},
+		}
+	}
 	out := []Block{}
 	if r := f.Row; r != nil && (r.OthersSharePaise != 0 || r.Payer != nil) {
 		b := Block{Type: "share_bar", TotalPaise: r.MySharePaise + r.OthersSharePaise, Items: []BlockItem{Paise("You", r.MySharePaise)}}

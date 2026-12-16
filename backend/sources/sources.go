@@ -105,6 +105,9 @@ type Detail struct {
 	// append-only, so every move and reversal is kept and shown here, not in the lines).
 	Entries []Entry  `json:"entries"`
 	Changes []Change `json:"changes"`
+	// ReadOnly: another member's payment, opened to look at (the family is open); the member can't
+	// change it.
+	ReadOnly bool `json:"read_only,omitempty"`
 }
 
 // Change is one entry in a transaction's trail, with a plain label of what it did.

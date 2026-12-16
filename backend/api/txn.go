@@ -73,6 +73,21 @@ func canSee(ctx context.Context, tx pgx.Tx, s *Server, hh, id int64, proposal bo
 	return nil
 }
 
+// openIfFamily runs see as the member; when it finds nothing, it opens the transaction to the whole
+// family (db.OpenFamily) and runs it again. readOnly: the member sees it only that way, so it is
+// someone else's payment to look at, not to change.
+func openIfFamily(ctx context.Context, tx pgx.Tx, see func() error) (readOnly bool, err error) {
+	err = see()
+	var ae apiErr
+	if !errors.As(err, &ae) || ae.status != 404 {
+		return false, err
+	}
+	if err := db.OpenFamily(ctx, tx); err != nil {
+		return false, err
+	}
+	return true, see()
+}
+
 func (s *Server) commentTarget(ctx context.Context, tx pgx.Tx, c auth.Caller, r *http.Request, proposal bool) (comments.Target, error) {
 	id, err := pathID(r)
 	if err != nil {

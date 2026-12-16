@@ -364,6 +364,12 @@ func (s *Server) timeline(ctx context.Context, tx pgx.Tx, c auth.Caller, r *http
 	if len(hq.Words) > 100 {
 		return 0, nil, bad("q is too long")
 	}
+	// family=1: everyone's payments, not only the member's (shares and day totals stay theirs).
+	if q.Get("family") == "1" {
+		if err := db.OpenFamily(ctx, tx); err != nil {
+			return 0, nil, err
+		}
+	}
 	page, err := home.History(ctx, tx, hq)
 	if err != nil {
 		return 0, nil, err
