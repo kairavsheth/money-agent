@@ -379,7 +379,7 @@ func (in *Intake) docModels(ctx context.Context, a attachment, kind, raw string)
 	if !docread.Extracts(group) {
 		return r, nil
 	}
-	in1 := docread.Input{From: a.headerFrom, Subject: a.subject, FileName: a.fileName, Text: readerText(group, raw)}
+	in1 := docread.Input{From: a.headerFrom, Subject: a.subject, FileName: a.fileName, Text: readerText(group, raw), Mailed: a.sentAt}
 	r.reading, r.readBy, err = in.Docs.Extract(ctx, a.household, subject, group, in1)
 	return r, err
 }
@@ -416,7 +416,8 @@ func CheckDocAnswer(cfg *router.Config, it external.Item, raw json.RawMessage) (
 	if err := json.Unmarshal(it.Input, &item); err != nil {
 		return ans, false, err
 	}
-	input := docread.ExtractText(group, docread.Input{From: item.From, Subject: item.Subject, FileName: item.FileName, Text: item.Text})
+	input := docread.ExtractText(group, docread.Input{From: item.From, Subject: item.Subject, FileName: item.FileName, Text: item.Text,
+		Mailed: item.Date})
 	if err := router.CheckOutput(cfg, "pdf_extract", docread.Schemas[group], input, ans.Reading); err != nil {
 		return ans, false, fmt.Errorf("%w: %v", external.ErrInvalid, err)
 	}

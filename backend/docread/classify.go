@@ -6,6 +6,7 @@ import (
 	"net/mail"
 	"regexp"
 	"strings"
+	"time"
 )
 
 // Input is what is known of one emailed file.
@@ -13,7 +14,8 @@ type Input struct {
 	From     string // the email's From header
 	Subject  string // redacted
 	FileName string
-	Text     string // the PDF's text layer (pdftotext -layout), redacted for the group's reader
+	Text     string    // the PDF's text layer (pdftotext -layout), redacted for the group's reader
+	Mailed   time.Time // when the email was sent; zero when unknown
 }
 
 // rule names a kind when its pattern matches the subject and file name (and, for some, the sender).
