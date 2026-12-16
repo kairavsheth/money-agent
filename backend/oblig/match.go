@@ -49,6 +49,14 @@ func Match(ctx context.Context, q db.Q, hh int64, now time.Time) (MatchResult, e
 			continue
 		}
 		res.Checked++
+		if o.kind == Refund && o.sourceRaw != nil {
+			var body string
+			if err := q.QueryRow(ctx, `SELECT COALESCE(body_redacted, '') FROM raw_event WHERE id = $1`, *o.sourceRaw).Scan(&body); err != nil && !isNoRows(err) {
+				return res, err
+			}
+			obls[i].matcher.MessageWords = MessageWords(body)
+			o = obls[i]
+		}
 		cands, err := candidates(ctx, q, hh, o, now)
 		if err != nil {
 			return res, fmt.Errorf("obligation %d: %w", o.id, err)

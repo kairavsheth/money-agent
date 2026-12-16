@@ -24,6 +24,9 @@ func TestMatcherJSONShape(t *testing.T) {
 	if got := ParseMatcher(b); got.Direction != "credit" || *got.RegistryID != 7 || got.CounterpartyWords[0] != "acme" {
 		t.Fatalf("%+v", got)
 	}
+	if w := MessageWords("Refund for Minimalist Woo.. of Rs.344 is successfully processed to your Original Payment Source.\nMeesho"); len(w) != 2 || w[0] != "meesho" || w[1] != "minimalist" {
+		t.Fatalf("message words %v", w)
+	}
 	if w := Words("UPI-ACME Stores Pvt 12345"); len(w) != 3 || w[0] != "acme" || w[1] != "pvt" || w[2] != "stores" {
 		t.Fatalf("words %v", w)
 	}
@@ -64,6 +67,16 @@ func TestMatcherScore(t *testing.T) {
 			Entry{Date: day(5), Paise: 50000, RegistryID: 3}, 0.9, 0.9},
 		{"wrong account", Matcher{Direction: "credit", RegistryID: &reg}, window,
 			Entry{Date: day(5), Paise: 50000, RegistryID: 4}, 0, 0},
+		{"card statement glues the merchant to its city", Matcher{Direction: "credit", CounterpartyWords: Words("Swiggy"), OpenEnded: true}, window,
+			Entry{Date: day(5), Paise: 50000, Text: "RAZ*SwiggyBangalore"}, 1, 1},
+		{"name read badly, the message names the merchant", Matcher{Direction: "credit", OpenEnded: true,
+			CounterpartyWords: Words("our end It should reflect"),
+			MessageWords:      MessageWords("A refund for Rs. 500.0 for your Wakefit order was successfully processed from our end. It should reflect within 3-5 working days in your bank account.")},
+			window, Entry{Date: day(5), Paise: 50000, Text: "WAKEFIT COBANGALORE"}, 0.9, 1},
+		{"the message's words never match a stranger", Matcher{Direction: "credit", OpenEnded: true,
+			CounterpartyWords: Words("our end It should reflect"),
+			MessageWords:      MessageWords("A refund for Rs. 500.0 for your Wakefit order was successfully processed from our end. It should reflect within 3-5 working days in your bank account.")},
+			window, Entry{Date: day(5), Paise: 50000, Text: "NEFT CR SALARY EMPLOYER REFUND"}, 0, 0},
 		{"subscription charge on the day", sub, subWindow,
 			Entry{Date: day(20), Paise: -64900, Text: "POS STREAMFLIX.COM"}, 1, 1},
 		{"subscription by merchant key alone", sub, subWindow,
