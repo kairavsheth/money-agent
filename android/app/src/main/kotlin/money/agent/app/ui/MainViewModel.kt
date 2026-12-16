@@ -1706,6 +1706,27 @@ class MainViewModel @Inject constructor(
     private val _review = MutableStateFlow(ReviewUi())
     val review: StateFlow<ReviewUi> = _review
 
+    /** A Coming up row's detail (null with a message when it can't be read). */
+    suspend fun dueDetail(ref: String): Result<money.agent.core.api.DueDetail> = withContext(Dispatchers.IO) {
+        val api = engine.api() ?: return@withContext Result.failure(IllegalStateException("Register this phone first"))
+        try {
+            Result.success(api.dueDetail(ref))
+        } catch (e: ApiException) {
+            Result.failure(IllegalStateException(if (e.status == 404) "This isn't due any more" else friendly(e)))
+        } catch (e: IOException) {
+            Result.failure(IllegalStateException("Couldn't reach the server"))
+        }
+    }
+
+    /** "Not expecting it any more" on a refund or reimbursement opened from Coming up. */
+    fun cancelDue(obligationId: Long) = work {
+        val api = engine.api() ?: return@work "Register this phone first"
+        try { api.cancelObligation(obligationId) } catch (e: ApiException) { if (!e.conflict) throw e }
+        withContext(Dispatchers.Main) { refreshReview() }
+        refreshPlansInner()
+        null
+    }
+
     fun refreshReview() {
         if (_review.value.loading) return
         _review.value = _review.value.copy(loading = true, error = null)

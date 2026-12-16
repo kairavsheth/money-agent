@@ -317,6 +317,9 @@ class ApiClient(
     /** The weekly two-minute review. */
     fun weekReview(): WeekReview = call("GET", "/review/week", null, null, WeekReview.serializer())
 
+    /** A Coming up row's detail, by its [DueItem.ref]. */
+    fun dueDetail(ref: String): DueDetail = call("GET", "/due/$ref", null, null, DueDetail.serializer())
+
     /** Audio dictation (the server transcribes it); [transcript] is the phone's own reading, if any. */
     fun dictateAudio(clientId: String, recordedAt: String, audio: ByteArray, mime: String, transcript: String? = null): DictationCard {
         val m = Multipart().field("client_id", clientId).field("recorded_at", recordedAt)

@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"sort"
 	"time"
@@ -22,6 +23,7 @@ import (
 
 func (s *Server) reviewRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /review/week", s.weekReview)
+	mux.HandleFunc("GET /due/{src}/{id}", s.member(s.dueDetail))
 }
 
 // Week is the weekly two-minute review: what changed in the last 7 days against the 7 before,
@@ -71,6 +73,8 @@ type DueItem struct {
 	Overdue     bool   `json:"overdue"`
 	// Incoming: money owed to the household (a refund), not money to pay.
 	Incoming bool `json:"incoming"`
+	// Ref opens its detail (GET /due/{ref}): "bill/3", "deadline/4", "obligation/12", "purchase/9".
+	Ref string `json:"ref"`
 }
 
 // WeekSummary is the agent's "Your week" card from its Sunday pass.
@@ -244,7 +248,7 @@ func dueSoon(ctx context.Context, tx pgx.Tx, today time.Time, me int64, members 
 		if amt == nil {
 			amt = b.LastPaidPaise
 		}
-		out = append(out, DueItem{Kind: "bill", Title: b.Name, DueOn: b.NextDueOn, AmountPaise: amt, Who: name(b.PayerMemberID), Overdue: b.NextDueOn < day})
+		out = append(out, DueItem{Ref: fmt.Sprintf("bill/%d", b.ID), Kind: "bill", Title: b.Name, DueOn: b.NextDueOn, AmountPaise: amt, Who: name(b.PayerMemberID), Overdue: b.NextDueOn < day})
 	}
 	dl, err := deadlines.List(ctx, tx)
 	if err != nil {
@@ -254,9 +258,9 @@ func dueSoon(ctx context.Context, tx pgx.Tx, today time.Time, me int64, members 
 		if d.Status != "active" || d.DueOn > horizon {
 			continue
 		}
-		out = append(out, DueItem{Kind: "deadline", Title: d.Title, DueOn: d.DueOn, AmountPaise: d.AmountPaise, Who: name(d.ResponsibleMemberID), Overdue: d.DueOn < day})
+		out = append(out, DueItem{Ref: fmt.Sprintf("deadline/%d", d.ID), Kind: "deadline", Title: d.Title, DueOn: d.DueOn, AmountPaise: d.AmountPaise, Who: name(d.ResponsibleMemberID), Overdue: d.DueOn < day})
 	}
-	rows, err := tx.Query(ctx, `SELECT kind, title, expected_paise, due_by::text, COALESCE(member_id, 0)
+	rows, err := tx.Query(ctx, `SELECT id, kind, title, expected_paise, due_by::text, COALESCE(member_id, 0)
 		FROM obligation WHERE status IN ('open', 'escalated') AND due_by IS NOT NULL AND due_by <= $1::date
 		ORDER BY due_by, id LIMIT 50`, horizon)
 	if err != nil {
@@ -264,11 +268,12 @@ func dueSoon(ctx context.Context, tx pgx.Tx, today time.Time, me int64, members 
 	}
 	for rows.Next() {
 		var it DueItem
-		var mid int64
-		if err := rows.Scan(&it.Kind, &it.Title, &it.AmountPaise, &it.DueOn, &mid); err != nil {
+		var id, mid int64
+		if err := rows.Scan(&id, &it.Kind, &it.Title, &it.AmountPaise, &it.DueOn, &mid); err != nil {
 			rows.Close()
 			return nil, err
 		}
+		it.Ref = fmt.Sprintf("obligation/%d", id)
 		it.Who, it.Overdue = name(mid), it.DueOn < day
 		it.Incoming = it.Kind == "refund" || it.Kind == "reimbursement"
 		out = append(out, it)
@@ -278,7 +283,7 @@ func dueSoon(ctx context.Context, tx pgx.Tx, today time.Time, me int64, members 
 		return nil, err
 	}
 	// Return windows closing on things bought (package C3), unless the member said they keep it.
-	rows, err = tx.Query(ctx, `SELECT coalesce(p.item, initcap(p.merchant) || ' order'), p.amount_paise,
+	rows, err = tx.Query(ctx, `SELECT p.id, coalesce(p.item, initcap(p.merchant) || ' order'), p.amount_paise,
 			coalesce(p.return_by, p.delivered_on + p.return_days)::text, coalesce(p.member_id, 0)
 		FROM purchase p WHERE p.cancelled_on IS NULL AND coalesce(p.verdict, '') NOT IN ('kept', 'returning', 'dismissed')
 		  AND coalesce(p.return_by, p.delivered_on + p.return_days) BETWEEN $1::date AND $2::date
@@ -288,12 +293,12 @@ func dueSoon(ctx context.Context, tx pgx.Tx, today time.Time, me int64, members 
 	}
 	for rows.Next() {
 		it := DueItem{Kind: "return_window"}
-		var mid int64
-		if err := rows.Scan(&it.Title, &it.AmountPaise, &it.DueOn, &mid); err != nil {
+		var id, mid int64
+		if err := rows.Scan(&id, &it.Title, &it.AmountPaise, &it.DueOn, &mid); err != nil {
 			rows.Close()
 			return nil, err
 		}
-		it.Title, it.Who = "Last day to return "+it.Title, name(mid)
+		it.Title, it.Who, it.Ref = "Last day to return "+it.Title, name(mid), fmt.Sprintf("purchase/%d", id)
 		out = append(out, it)
 	}
 	rows.Close()

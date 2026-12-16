@@ -252,3 +252,80 @@ func TestImportLockedPDF(t *testing.T) {
 		t.Fatalf("gaps: %v %+v", err, gaps)
 	}
 }
+
+// An add-on card's lines on the primary holder's statement are billed on that card but spent by the
+// add-on holder, and pick up the capture their phone filed against their own card.
+func TestAddOnCardLines(t *testing.T) {
+	d := testdb.New(t)
+	ctx := context.Background()
+	var hh, dad, kairav int64
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(db.InTx(ctx, d.Sys, func(tx pgx.Tx) (err error) {
+		if hh, dad, err = household.Create(ctx, tx, "Sheth", "Nitin"); err != nil {
+			return err
+		}
+		code, err := household.CreateInvite(ctx, tx, hh, &dad, household.InviteRequest{DisplayName: "Kairav"})
+		if err != nil {
+			return err
+		}
+		dev, err := household.RegisterDevice(ctx, tx, code, make32(), "phone", nil)
+		kairav = dev.MemberID
+		return err
+	}))
+	var primary, addOnCard household.Account
+	must(db.AsMember(ctx, d.App, hh, dad, func(tx pgx.Tx) (err error) {
+		primary, err = household.CreateAccount(ctx, tx, hh, dad, household.Account{Kind: "card", Institution: "HDFC", Last4: str("5774")})
+		return
+	}))
+	must(db.AsMember(ctx, d.App, hh, kairav, func(tx pgx.Tx) (err error) {
+		addOnCard, err = household.CreateAccount(ctx, tx, hh, kairav, household.Account{Kind: "card", Institution: "HDFC", Last4: str("1102")})
+		return
+	}))
+	var raw int64
+	must(d.Sys.QueryRow(ctx, `INSERT INTO raw_event (household_id, member_id, source, source_ref, received_at, sender, body_redacted, content_sha256)
+		VALUES ($1, $2, 'sms', 'gp-1', now(), 'HDFCBK', 'x', 'x') RETURNING id`, hh, kairav).Scan(&raw))
+	_, err := d.Sys.Exec(ctx, `INSERT INTO txn_proposal (household_id, member_id, raw_event_id, dedupe_key, occurred_on, amount_paise,
+		direction, confidence, counterparty, merchant_key, registry_id, status) VALUES ($1, $2, $3, 'gp-1', '2026-11-12', 180400, 'debit', 0.9,
+		'GOOGLE PLAY', 'googleplay', $4, 'pending')`, hh, kairav, raw, addOnCard.ID)
+	must(err)
+
+	md := "Credit Card No. : 437546XX5774\nStatement Date : 16/11/2026\nStatement Period : 17/10/2026 to 16/11/2026\n" +
+		"Total Amount Due : 2,304.00\nMinimum Amount Due : 200.00\nPayment Due Date : 06/12/2026\n\n" +
+		"| Date | Transaction Description | Card Holder | Amount | Dr/Cr |\n|---|---|---|---|---|\n" +
+		"| 10/11/2026 | HP SERVICE CENTER SIONMUMBAI | NITIN JAYANTILAL SHETH | 500.00 | Dr |\n" +
+		"| 12/11/2026 | GOOGLE PLAYMUMBAI | Kairav Nitin Sheth | 1,804.00 | Dr |\n"
+	st, err := statement.Parse([]byte(md))
+	must(err)
+	must(db.AsMember(ctx, d.App, hh, dad, func(tx pgx.Tx) error {
+		_, err := ingest.ImportStatement(ctx, tx, ingest.ImportRequest{HouseholdID: hh, MemberID: dad,
+			RegistryID: primary.ID, FileName: "infinia.pdf", Data: []byte(md), Statement: st})
+		return err
+	}))
+	n, err := ingest.LinkAddOnCaptures(ctx, d.Sys)
+	must(err)
+	if n != 1 {
+		t.Fatalf("linked %d captures", n)
+	}
+	var spentBy *int64
+	var narr string
+	must(d.Sys.QueryRow(ctx, `SELECT a.spent_by_member_id, e.narration FROM journal_entry e
+		JOIN txn_attribution a ON a.entry_id = e.id WHERE e.household_id = $1 AND a.inferred->>'spent_by' = 'addon_holder'`, hh).Scan(&spentBy, &narr))
+	if spentBy == nil || *spentBy != kairav || !strings.Contains(narr, "GOOGLE") {
+		t.Fatalf("add-on line spent by %v (%s)", spentBy, narr)
+	}
+	var linked int
+	must(d.Sys.QueryRow(ctx, `SELECT count(*) FROM txn_proposal WHERE dedupe_key = 'gp-1' AND entry_id IS NOT NULL`).Scan(&linked))
+	if linked != 1 {
+		t.Fatal("the add-on holder's capture should wait on the statement's entry")
+	}
+	var dadLines int
+	must(d.Sys.QueryRow(ctx, `SELECT count(*) FROM txn_attribution WHERE household_id = $1 AND inferred->>'spent_by' = 'addon_holder'`, hh).Scan(&dadLines))
+	if dadLines != 1 {
+		t.Fatalf("only the add-on line is the holder's: %d", dadLines)
+	}
+}

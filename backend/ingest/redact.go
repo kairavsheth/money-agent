@@ -10,7 +10,8 @@ var (
 	// 8 or more digits, optionally grouped by spaces or dashes: account and card numbers.
 	longNumber = regexp.MustCompile(`\d(?:[ -]?\d){7,}`)
 	// A day-month-year date written with dashes, which longNumber would otherwise take for a number.
-	dashedDate = regexp.MustCompile(`^(?:0?[1-9]|[12]\d|3[01])-(?:0?[1-9]|1[0-2])-(?:19|20)\d\d$`)
+	// Year first too ("2026-06-27", Zerodha's statements and NSE's trade confirmations).
+	dashedDate = regexp.MustCompile(`^(?:(?:0?[1-9]|[12]\d|3[01])-(?:0?[1-9]|1[0-2])-(?:19|20)\d\d|(?:19|20)\d\d-(?:0?[1-9]|1[0-2])-(?:0?[1-9]|[12]\d|3[01]))$`)
 	// Already-masked numbers such as XXXX1234 or ****1234 keep their last 4 only.
 	isin         = regexp.MustCompile(`\b[A-Z]{2}[A-Z0-9]{9}[0-9]\b`)
 	maskedNumber = regexp.MustCompile(`(?i)[x*]{2,}[ -]?(\d{4})\b`)
