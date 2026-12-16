@@ -78,7 +78,7 @@ UPDATE inbox_item i SET status = 'resolved', resolved_at = now()
 --   agent notes with nothing new, old news, or repeats of open cards; the agent's SIP-as-subscription
 --   and dead-subscription questions; Tivoli; a second electricity / Airtel card (already paid / asked);
 --   duplicate electricity bill cards; Nook and Kettle's reversal read as a loan; the concierge mail;
---   card registry prompts for bank numbers and NJ client codes; the settle-up built from the fake card;
+--   card registry prompts for bank numbers and NJ client codes;
 --   two Paras "sold more than bought" cards the buys on record already cover.
 UPDATE inbox_item SET status = 'resolved', resolved_at = now()
   WHERE household_id = 1 AND status = 'open' AND id IN (
@@ -87,7 +87,6 @@ UPDATE inbox_item SET status = 'resolved', resolved_at = now()
     1323, 1325,
     1477, 1169,
     4125, 2903, 3480, 2816, 3479,
-    1877,
     5683, 5690,
     515, 542, 572, 2981);
 
