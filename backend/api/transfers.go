@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -15,8 +16,10 @@ import (
 	"github.com/kairavsheth/money-agent/backend/settle"
 )
 
-// answerTransfer: POST /settle/transfers/{id} {counts: owed|support|not_transfer}. Money moved
-// between two members' accounts is a loan or paying back, support, or not a transfer at all.
+// answerTransfer: POST /settle/transfers/{id} {counts: <purpose key>|owed|support|not_transfer,
+// note}. Money moved between two members' accounts is a loan, paying back, pocket money, a gift,
+// support, money for family expenses, their own money, something else (with words), or not a
+// transfer at all (settle.Purposes).
 func (s *Server) answerTransfer(ctx context.Context, tx pgx.Tx, c capture.Caller, r *http.Request) (int, any, error) {
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil {
@@ -24,30 +27,76 @@ func (s *Server) answerTransfer(ctx context.Context, tx pgx.Tx, c capture.Caller
 	}
 	var req struct {
 		Counts string `json:"counts"`
+		Note   string `json:"note"`
 	}
 	if err := decode(r, &req); err != nil {
 		return 0, nil, err
 	}
-	var role string
-	if err := tx.QueryRow(ctx, `SELECT role FROM member WHERE id = $1`, c.MemberID).Scan(&role); err != nil {
-		return 0, nil, err
-	}
-	err = settle.Answer(ctx, tx, c.HouseholdID, c.MemberID, role == "admin", id, req.Counts, s.now())
-	switch {
-	case errors.Is(err, settle.ErrNoTransfer):
-		return 0, nil, apiErr{404, err.Error()}
-	case err != nil && req.Counts != settle.CountsOwed && req.Counts != settle.CountsSupport && req.Counts != settle.CountsNotTransfer:
-		return 0, nil, apiErr{400, err.Error()}
-	case err != nil:
+	if err := s.setTransfer(ctx, tx, c, id, req.Counts, req.Note); err != nil {
 		return 0, nil, err
 	}
 	return 200, map[string]bool{"ok": true}, nil
 }
 
+// replyTransfer: POST /settle/transfers/{id}/reply {text}: the transfer card's answer in the
+// member's own words ("birthday gift", "pocket money for December", "he'll return it").
+func (s *Server) replyTransfer(ctx context.Context, tx pgx.Tx, c capture.Caller, r *http.Request) (int, any, error) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		return 0, nil, apiErr{400, "bad transfer id"}
+	}
+	var req struct {
+		Text string `json:"text"`
+	}
+	if err := decode(r, &req); err != nil {
+		return 0, nil, err
+	}
+	if strings.TrimSpace(req.Text) == "" {
+		return 200, map[string]any{"filed": false, "question": "What was it? A loan, paying back, pocket money, a gift, for family expenses…"}, nil
+	}
+	key, note := settle.ParsePurpose(req.Text)
+	if err := s.setTransfer(ctx, tx, c, id, key, note); err != nil {
+		return 0, nil, err
+	}
+	done := "Undone: both payments will be asked about"
+	if p, ok := settle.PurposeOf(key); ok {
+		done = "Noted as " + strings.ToLower(p.Label)
+		switch p.Counts {
+		case settle.CountsOwed:
+			done += ", counted in who owes whom"
+		case settle.CountsFamily:
+			done += ", counted as family money"
+		default:
+			done += ", nobody owes it"
+		}
+		if key == "other" {
+			done = "Noted: " + note + ". Nobody owes it"
+		}
+	}
+	return 200, map[string]any{"filed": true, "done": done}, nil
+}
+
+func (s *Server) setTransfer(ctx context.Context, tx pgx.Tx, c capture.Caller, id int64, answer, note string) error {
+	var role string
+	if err := tx.QueryRow(ctx, `SELECT role FROM member WHERE id = $1`, c.MemberID).Scan(&role); err != nil {
+		return err
+	}
+	err := settle.Answer(ctx, tx, c.HouseholdID, c.MemberID, role == "admin", id, answer, note, s.now())
+	switch {
+	case errors.Is(err, settle.ErrNoTransfer):
+		return apiErr{404, err.Error()}
+	case errors.Is(err, settle.ErrBadAnswer):
+		return apiErr{400, err.Error()}
+	}
+	return err
+}
+
 // transferCards: "Dad sent you ₹1,10,000: what was it?" for transfers between members that nobody
 // has answered, newest first, at most two at a time (Kairav 2026-12-15: ask once per transfer;
-// until answered it counts in no balance).
-func transferCards(lines []settle.Line, members []home.Member, me int64, now time.Time) []home.Card {
+// until answered it counts in no balance). The three likeliest answers are chips (this pair's
+// earlier answers first); "Something else" opens People with every answer, and words go to reply.
+func transferCards(rep settle.Report, members []home.Member, me int64, now time.Time) []home.Card {
+	lines := rep.Unanswered
 	name := func(id int64, subject bool) string {
 		if id == me {
 			if subject {
@@ -81,16 +130,27 @@ func transferCards(lines []settle.Line, members []home.Member, me int64, now tim
 		}
 		receiver := name(ln.ToMember, false)
 		sender := name(ln.FromMember, false)
+		amount := home.Rupees(ln.AmountPaise)
 		c := home.Card{ID: "xfer:" + strconv.FormatInt(ln.TransferID, 10), Kind: "transfer_counts", Tag: "Family", At: now,
-			Title: fmt.Sprintf("%s sent %s %s on %s: what was it?", name(ln.FromMember, true), receiver, home.Rupees(ln.AmountPaise), day),
-			Body:  fmt.Sprintf("%s → %s. A loan or paying back counts in who owes whom; support doesn't.", ln.From, ln.To)}
-		c.Actions = []home.Action{
-			act("Loan", settle.CountsOwed, fmt.Sprintf("Counted: %s owes %s %s", receiver, sender, home.Rupees(ln.AmountPaise))),
-			act("Paying back", settle.CountsOwed, "Counted as paying back"),
-			act("Support", settle.CountsSupport, "Noted as support, nobody owes it"),
-			act("Not a transfer", settle.CountsNotTransfer, "Undone: both payments will be asked about"),
-			{Label: "Later", Type: home.Snooze, Hours: 72},
+			Title: fmt.Sprintf("%s sent %s %s on %s: what was it?", name(ln.FromMember, true), receiver, amount, day),
+			Body:  fmt.Sprintf("%s → %s. A loan or paying back counts in who owes whom; pocket money, a gift or support doesn't.", ln.From, ln.To),
+			Reply: &home.Reply{Method: "POST", Path: path + "/reply", Placeholder: "Birthday gift, pocket money, he'll return it…"}}
+		for _, k := range rep.Suggest(ln) {
+			if len(c.Actions) == 3 {
+				break
+			}
+			p, _ := settle.PurposeOf(k)
+			done := p.Done
+			if strings.Contains(done, "%") {
+				done = fmt.Sprintf(done, receiver, sender, amount)
+			}
+			c.Actions = append(c.Actions, act(p.Label, p.Key, done))
 		}
+		c.Actions = append(c.Actions,
+			home.Action{Label: "Something else", Type: home.Open, Page: "people"},
+			act("Not a transfer", settle.CountsNotTransfer, "Undone: both payments will be asked about"),
+			home.Action{Label: "Later", Type: home.Snooze, Hours: 72},
+		)
 		out = append(out, c)
 	}
 	return out

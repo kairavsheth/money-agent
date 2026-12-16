@@ -156,8 +156,12 @@ data class BalanceLine(
     @SerialName("from_member_id") val fromMemberId: Long = 0,
     @SerialName("to_member_id") val toMemberId: Long = 0,
     @SerialName("transfer_id") val transferId: Long = 0,
-    /** owed, support, or empty while unanswered. */
+    /** owed, support, family, none, or empty while unanswered. */
     val counts: String = "",
+    /** What a member said it was: loan, paying_back, pocket_money, gift, support, family, own_money, other. */
+    val purpose: String = "",
+    /** The member's own words with the answer. */
+    val note: String = "",
     @SerialName("spent_for") val spentFor: String = "",
 )
 

@@ -98,7 +98,7 @@ fun PeopleScreen(vm: MainViewModel, openTxn: (entryId: Long?, proposalId: Long?)
             item {
                 Text("Money moved between you that doesn't count yet. Say what each was:", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
             }
-            items(list, key = { "xfer:" + it.transferId }) { ln -> UnansweredTransfer(ln, people, busy) { counts -> vm.answerTransfer(ln.transferId, counts) } }
+            items(list, key = { "xfer:" + it.transferId }) { ln -> UnansweredTransfer(ln, people, busy) { counts, note -> vm.answerTransfer(ln.transferId, counts, note) } }
         }
         b?.allowances?.let { list ->
             items(list) { x -> Text("${people.name(x.giverMemberId)} supported ${people.name(x.receiverMemberId)} with ${Money.display(x.amountPaise)}", style = MaterialTheme.typography.bodySmall) }
@@ -158,7 +158,7 @@ fun PeopleScreen(vm: MainViewModel, openTxn: (entryId: Long?, proposalId: Long?)
         val cur = people.balances?.balances?.firstOrNull { it.debtorMemberId == x.debtorMemberId && it.creditorMemberId == x.creditorMemberId }
         if (cur == null) breakdown = null else BalanceBreakdown(cur, people, busy,
             onOpen = { entry -> breakdown = null; openTxn(entry, null) },
-            onAnswer = { id, counts -> vm.answerTransfer(id, counts) },
+            onAnswer = { id, counts, note -> vm.answerTransfer(id, counts, note) },
             onDismiss = { breakdown = null })
     }
 
@@ -332,7 +332,7 @@ private fun shortDay(iso: String): String = runCatching { java.time.LocalDate.pa
 
 /** A transfer between members nobody has answered: what was it? */
 @Composable
-private fun UnansweredTransfer(ln: BalanceLine, people: MainViewModel.People, busy: Boolean, onAnswer: (String) -> Unit) {
+private fun UnansweredTransfer(ln: BalanceLine, people: MainViewModel.People, busy: Boolean, onAnswer: (String, String) -> Unit) {
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text("${lineTitle(ln, people)} · ${Money.display(ln.amountPaise)}", style = MaterialTheme.typography.titleSmall)
@@ -342,14 +342,41 @@ private fun UnansweredTransfer(ln: BalanceLine, people: MainViewModel.People, bu
     }
 }
 
+/** What money moved between members can be (backend settle.Purposes), in the order shown. */
+private val transferPurposes = listOf(
+    "loan" to "Loan", "paying_back" to "Paying back", "pocket_money" to "Pocket money", "gift" to "Gift",
+    "support" to "Support", "family" to "For family expenses", "own_money" to "Their own money",
+)
+
+/** What an answered transfer was, for its line: "Gift · for her birthday". */
+private fun purposeText(ln: BalanceLine): String {
+    val label = transferPurposes.firstOrNull { it.first == ln.purpose }?.second
+        ?: when {
+            ln.purpose == "other" -> "Something else"
+            ln.counts == "owed" -> "Loan or paying back"
+            else -> null
+        }
+    return listOfNotNull(label, ln.note.takeIf { it.isNotBlank() }).joinToString(" · ")
+}
+
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
-private fun TransferAnswers(busy: Boolean, onAnswer: (String) -> Unit) {
-    androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedButton(onClick = { onAnswer("owed") }, enabled = !busy) { Text("Loan") }
-        OutlinedButton(onClick = { onAnswer("owed") }, enabled = !busy) { Text("Paying back") }
-        OutlinedButton(onClick = { onAnswer("support") }, enabled = !busy) { Text("Support") }
-        TextButton(onClick = { onAnswer("not_transfer") }, enabled = !busy) { Text("Not a transfer") }
+private fun TransferAnswers(busy: Boolean, onAnswer: (String, String) -> Unit) {
+    var other by remember { mutableStateOf(false) }
+    var words by remember { mutableStateOf("") }
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            transferPurposes.forEach { (key, label) ->
+                OutlinedButton(onClick = { onAnswer(key, "") }, enabled = !busy) { Text(label) }
+            }
+            OutlinedButton(onClick = { other = true }, enabled = !busy) { Text("Something else") }
+            TextButton(onClick = { onAnswer("not_transfer", "") }, enabled = !busy) { Text("Not a transfer") }
+        }
+        if (other) {
+            OutlinedTextField(value = words, onValueChange = { words = it }, modifier = Modifier.fillMaxWidth(),
+                label = { Text("What was it?") }, singleLine = true)
+            TextButton(onClick = { onAnswer("other", words.trim()); other = false }, enabled = !busy && words.isNotBlank()) { Text("Save") }
+        }
     }
 }
 
@@ -360,7 +387,7 @@ private fun BalanceBreakdown(
     people: MainViewModel.People,
     busy: Boolean,
     onOpen: (Long) -> Unit,
-    onAnswer: (Long, String) -> Unit,
+    onAnswer: (Long, String, String) -> Unit,
     onDismiss: () -> Unit,
 ) {
     var changing by remember { mutableStateOf<Long?>(null) }
@@ -381,15 +408,15 @@ private fun BalanceBreakdown(
                             TextButton(onClick = { onOpen(ln.entryId) }, modifier = Modifier.weight(1f)) {
                                 Column(Modifier.fillMaxWidth()) {
                                     Text(lineTitle(ln, people), style = MaterialTheme.typography.bodyMedium)
-                                    Text(ln.narration + (if (ln.counts == "owed") " · counted as a loan or paying back" else ""),
+                                    Text(listOf(ln.narration, purposeText(ln)).filter { it.isNotBlank() }.joinToString(" · "),
                                         style = MaterialTheme.typography.bodySmall, color = HomeColors.Muted)
                                 }
                             }
                             Text((if (ln.amountPaise >= 0) "+" else "−") + Money.display(kotlin.math.abs(ln.amountPaise)), style = MaterialTheme.typography.bodyMedium)
                         }
                         if (ln.transferId > 0) {
-                            if (changing == ln.transferId) TransferAnswers(busy) { counts -> changing = null; onAnswer(ln.transferId, counts) }
-                            else TextButton(onClick = { changing = ln.transferId }) { Text("Not a loan?") }
+                            if (changing == ln.transferId) TransferAnswers(busy) { counts, note -> changing = null; onAnswer(ln.transferId, counts, note) }
+                            else TextButton(onClick = { changing = ln.transferId }) { Text("Change what it was") }
                         }
                     }
                 }

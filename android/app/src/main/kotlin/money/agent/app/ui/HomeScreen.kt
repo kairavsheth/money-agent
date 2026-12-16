@@ -237,6 +237,7 @@ fun HomeScreen(vm: MainViewModel, openPage: (Page, Int?) -> Unit, openTxn: (entr
                 "goals" -> openPage(Page.BUDGETS, 1)
                 "details" -> openPage(Page.DETAILS, null)
                 "family" -> openPage(Page.FAMILY, null)
+                "people" -> openPage(Page.PEOPLE, 0)
                 "sources" -> openPage(Page.SOURCES, null)
                 "accounts" -> openPage(Page.ACCOUNTS, null)
                 "spending" -> overlay = Overlay.REVIEW

@@ -67,7 +67,7 @@ func (s *Server) buildHome(ctx context.Context, c auth.Caller, useS1 bool) (home
 	now := s.now()
 	var props []capture.Proposal
 	var members []home.Member
-	var unanswered []settle.Line
+	var transfers settle.Report
 	var net int64
 	var hist map[int64][]home.Past
 	var prior map[string][]home.ForCount
@@ -123,7 +123,7 @@ func (s *Server) buildHome(ctx context.Context, c auth.Caller, useS1 bool) (home
 		if err != nil {
 			return err
 		}
-		unanswered = rep.For(c.MemberID, false).Unanswered
+		transfers = rep.For(c.MemberID, false)
 		for _, b := range rep.For(c.MemberID, false).Balances {
 			if b.Creditor == c.MemberID {
 				net += b.AmountPaise
@@ -177,7 +177,7 @@ func (s *Server) buildHome(ctx context.Context, c auth.Caller, useS1 bool) (home
 			return err
 		}
 		out.Cards = append(out.Cards, relationCards(fam, now)...)
-		out.Cards = append(out.Cards, transferCards(unanswered, members, c.MemberID, now)...)
+		out.Cards = append(out.Cards, transferCards(transfers, members, c.MemberID, now)...)
 		if out.Cards, err = cards.Visible(ctx, tx, out.Cards, now); err != nil {
 			return err
 		}

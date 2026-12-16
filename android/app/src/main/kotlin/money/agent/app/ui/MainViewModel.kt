@@ -221,15 +221,16 @@ class MainViewModel @Inject constructor(
     }
 
     /** Answers what a transfer between members was, then reloads the balances. */
-    fun answerTransfer(transferId: Long, counts: String) = work {
+    fun answerTransfer(transferId: Long, counts: String, note: String = "") = work {
         val api = engine.api() ?: return@work "Register this phone first"
-        api.answerTransfer(transferId, counts)
+        api.answerTransfer(transferId, counts, note)
         _people.value = _people.value.copy(balances = api.balances())
         refreshHome()
         when (counts) {
-            "owed" -> "Counted in who owes whom"
-            "support" -> "Noted as support: nobody owes it"
-            else -> "Undone: both payments will be asked about"
+            "owed", "loan", "paying_back" -> "Counted in who owes whom"
+            "family" -> "Counted as family money"
+            "not_transfer" -> "Undone: both payments will be asked about"
+            else -> "Noted: nobody owes it"
         }
     }
 
