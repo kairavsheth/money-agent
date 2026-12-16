@@ -53,3 +53,49 @@ func TestCardStatementSMSOpensBillAndWarns(t *testing.T) {
 		t.Fatalf("points warnings %d", n)
 	}
 }
+
+// Kairav's 4250 bill (2026-12-16): read from history, the only notice of a bill was a due reminder that
+// came after the payment, so the bill counted payments only from the reminder on and showed overdue
+// though paid. A bill counts payments from 18 days before its due date at the latest.
+func TestReminderAfterPaymentStillCountsIt(t *testing.T) {
+	e := setup(t)
+	e.post(e.cardAcc, day(2026, 12, 7), 694200, "PAYMENT RECEIVED THANK YOU")
+	e.sms("Reminder: Payment of INR 6,942.00 towards your Credit Card XX4417 is due on 07-12-2026.", at(2026, 12, 8))
+	e.run(at(2026, 12, 16))
+	os := e.obligations(oblig.CardBill)
+	if len(os) != 1 || os[0].status != "closed" {
+		t.Fatalf("bill %+v", os)
+	}
+	for _, it := range e.inbox(oblig.KindCardBillDue) {
+		if it["_status"] != "resolved" {
+			t.Fatalf("card up %+v", it)
+		}
+	}
+}
+
+// Statements read out of order: the older bill took a payment made after the newer statement. Once the
+// newer bill is known, the payment moves to it and the newer bill closes.
+func TestPaymentMovesToNewerBill(t *testing.T) {
+	e := setup(t)
+	e.sms("Statement for Synthetic Card Credit Card ending XX4417 generated. Total Amt Due: Rs.5,000.00, Min Amt Due: Rs.250.00. Pay by 07-Nov-2026.", at(2026, 10, 18))
+	e.post(e.cardAcc, day(2026, 12, 7), 694200, "PAYMENT RECEIVED THANK YOU")
+	e.run(at(2026, 12, 8))
+	if os := e.obligations(oblig.CardBill); len(os) != 1 || os[0].status != "closed" {
+		t.Fatalf("older bill %+v", os)
+	}
+	e.sms("Statement for Synthetic Card Credit Card ending XX4417 generated. Total Amt Due: Rs.6,942.00, Min Amt Due: Rs.350.00. Pay by 07-Dec-2026.", at(2026, 11, 17))
+	e.run(at(2026, 12, 16))
+	var newer *obl
+	for _, o := range e.obligations(oblig.CardBill) {
+		if o.dueBy != nil && o.dueBy.Equal(day(2026, 12, 7)) {
+			o := o
+			newer = &o
+		}
+	}
+	if newer == nil || newer.status != "closed" {
+		t.Fatalf("newer bill %+v", e.obligations(oblig.CardBill))
+	}
+	if n := e.count(`SELECT count(*) FROM obligation_match WHERE obligation_id = $1`, newer.id); n != 1 {
+		t.Fatalf("newer bill has %d payments", n)
+	}
+}
