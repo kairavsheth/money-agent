@@ -1,4 +1,4 @@
--- 395_statement_card_titles.sql: open statement cards name their file and sender in the title, as
+-- 399_statement_card_titles.sql: open statement cards name their file and sender in the title, as
 -- new ones do (Kairav 2026-12-15: a list of "Which account is this emailed statement for?" cards
 -- didn't say which file each was). Sender: the From header's display name, else its domain's label.
 

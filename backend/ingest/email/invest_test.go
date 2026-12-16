@@ -241,4 +241,18 @@ func TestFundsCheckWaitsForContractNotes(t *testing.T) {
 	if n := w.count(`SELECT count(*) FROM inbox_item WHERE kind = 'funds_mismatch' AND status = 'open'`); n != 1 {
 		t.Fatal("asked once nothing waits")
 	}
+	// A later statement that still disagrees replaces the question: one card per funds account.
+	later := "Client Code,ZZ1234\nDate,Particulars,Debit,Credit,Balance\n" +
+		"01-10-2026,Opening Balance,,,0.00\n31-10-2026,Closing Balance,,,\"2,345.00\"\n"
+	if res := w.receive("kairav@mail.example.in", buildMail("noreply@zerodha.example", "Weekly settlement of running account",
+		textPart("attached"), filePart("Funds_Statement_ZZ1234_oct.csv", "text/csv", []byte(later)))); res.Attachments[0].Status != "imported" {
+		t.Fatalf("later statement: %+v", res.Attachments)
+	}
+	if _, err := invest.ReconcileFunds(ctx, w.d.Sys, w.hh, time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)); err != nil {
+		t.Fatal(err)
+	}
+	if n := w.count(`SELECT count(*) FROM inbox_item WHERE kind = 'funds_mismatch' AND status = 'open' AND payload->>'as_of' = '2026-10-31'`); n != 1 ||
+		w.count(`SELECT count(*) FROM inbox_item WHERE kind = 'funds_mismatch' AND status = 'open'`) != 1 {
+		t.Fatal("only the latest statement is asked about")
+	}
 }
