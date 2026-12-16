@@ -305,3 +305,41 @@ func TestNJBankLinesBookToFundsAccount(t *testing.T) {
 		t.Fatalf("left for others: %d", b["Expenses:Uncategorised"])
 	}
 }
+
+// A broker's or fund house's own mail ("withdrawal processed", "SIP will be debited") is never a bank
+// line: it isn't booked to the funds account, and one booked before is taken back (Kairav's books,
+// 2026-12-16).
+func TestMarketMailIsNotABankLine(t *testing.T) {
+	f := setup(t)
+	bank := f.bank("2210")
+	f.importNotes("a.xml", note("CN-1", "2026-11-02", "buy", 10, 100000, 2000, 1000))
+	f.mail(1, "Synth Broker <no-reply@zerodha.com>", "Withdrawal successful", "Rs 15,000.00 sent to bank account 2210", "2026-11-05")
+	raw := f.scalar(`SELECT id FROM raw_event WHERE source = 'email'`)
+	entry := f.bankEntry(bank, "2026-11-05", "SYNTH BROKER withdrawal", -1500000)
+	f.must(db.InTx(f.ctx, f.d.Sys, func(tx pgx.Tx) error {
+		_, err := tx.Exec(f.ctx, `ALTER TABLE journal_entry DISABLE TRIGGER journal_entry_immutable;
+			UPDATE journal_entry SET raw_event_id = `+fmt.Sprint(raw)+` WHERE id = `+fmt.Sprint(entry)+`;
+			ALTER TABLE journal_entry ENABLE TRIGGER journal_entry_immutable`)
+		return err
+	}))
+	if r := f.funds("2026-11-30"); r.BrokerTransfers != 0 {
+		t.Fatalf("mail booked as a bank line: %+v", r)
+	}
+
+	// One booked before this rule is taken back.
+	f.must(db.InTx(f.ctx, f.d.Sys, func(tx pgx.Tx) error {
+		_, err := tx.Exec(f.ctx, `INSERT INTO broker_transfer (entry_id, household_id, owner_member_id, funds_registry_id, bank_registry_id,
+			amount_paise, matched_by) SELECT $1, $2, $3, registry_id, $4, -1500000, 'name' FROM broker_funds`, entry, f.hh, f.asha, bank.ID)
+		return err
+	}))
+	r := f.funds("2026-12-01")
+	if r.Undone != 1 || f.scalar(`SELECT count(*) FROM broker_transfer`) != 0 {
+		t.Fatalf("not undone: %+v", r)
+	}
+	if n := f.scalar(`SELECT count(*) FROM journal_entry WHERE reverses_id = $1`, entry); n != 1 {
+		t.Fatal("entry not reversed")
+	}
+	if r := f.funds("2026-12-02"); r.Undone != 0 {
+		t.Fatal("undone twice")
+	}
+}

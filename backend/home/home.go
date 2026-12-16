@@ -525,6 +525,10 @@ func inboxCards(it InboxItem, env Env) []Card {
 		}
 	case "statement_locked", "statement_unmatched", "statement_unreadable":
 		return []Card{statementCard(c, it, p)}
+	case "notice_unmatched":
+		c.Body, _ = p["body"].(string)
+		c.Actions = []Action{dismiss(it.ID, "Got it", true)}
+		return []Card{c}
 	case "trades_unconfirmed":
 		c.Body, _ = p["body"].(string)
 		if lines, ok := p["lines"].([]any); ok {
@@ -650,7 +654,7 @@ func tagFor(kind string) (string, int) {
 		return "Splitwise", 4
 	case "statement_locked", "statement_unmatched", "statement_unreadable":
 		return "Statement", 4
-	case "trades_unconfirmed":
+	case "trades_unconfirmed", "notice_unmatched":
 		return "Investments", 4
 	case "gmail_relink":
 		return "Email", 4

@@ -176,6 +176,7 @@ All requests are HTTPS to the Cloud Run service. Every phone request is signed w
 - **parsers**
   - Order: active template, then LLM structured output validated against a schema, then mark unparsed.
   - A successful LLM parse drafts a candidate template. It is promoted after 5 confirmed parses with 0 failures, and demoted after 2 failures.
+  - A market sender's own mail (broker, exchange, registrar, depository, fund house: `docread.MarketSenders`) is never a payment (Kairav 2026-12-16). Its reading is a `money_notice` (`parsers/market.go`, migration 417): matched to the bank's payment of the same amount 5 days either side (the mail's member first; direction may differ) as `broker_mail` evidence and a "<Broker> says" fact on the payment's page; with no single bank line 10 days on, a `notice_unmatched` card (notices over 45 days old stay unmatched quietly) that settles if the line comes later. Payments read from such mail earlier are set aside by the funds job and become notices.
 - **gate**
   - Auto-post only when all of these hold:
     - confidence ≥ the policy minimum

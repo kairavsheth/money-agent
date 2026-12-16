@@ -15,11 +15,13 @@ import (
 
 	"github.com/kairavsheth/money-agent/backend/capture"
 	"github.com/kairavsheth/money-agent/backend/db"
+	"github.com/kairavsheth/money-agent/backend/docread"
 	"github.com/kairavsheth/money-agent/backend/inbox"
 	"github.com/kairavsheth/money-agent/backend/invest/contractnote"
 	"github.com/kairavsheth/money-agent/backend/ledger"
 	"github.com/kairavsheth/money-agent/backend/match"
 	"github.com/kairavsheth/money-agent/backend/money"
+	"github.com/kairavsheth/money-agent/backend/parsers"
 )
 
 // A broker keeps the client's money in a running account: contract notes add to it or draw on it,
@@ -220,7 +222,8 @@ func openBankLines(ctx context.Context, q db.Q, hh int64, from time.Time) ([]ban
 		  AND NOT EXISTS (SELECT 1 FROM investment_settlement s WHERE s.entry_id = e.id)
 		  AND NOT EXISTS (SELECT 1 FROM splitwise_match m WHERE m.bank_entry_id = e.id)
 		  AND NOT EXISTS (SELECT 1 FROM raw_event re WHERE re.id = e.raw_event_id AND re.source = 'splitwise')
-		ORDER BY e.entry_date, e.id`, hh, from)
+		  AND NOT EXISTS (SELECT 1 FROM raw_event re WHERE re.id = e.raw_event_id AND re.source = 'email' AND re.sender ~* $3)
+		ORDER BY e.entry_date, e.id`, hh, from, marketMailRe)
 	if err != nil {
 		return nil, err
 	}
@@ -242,9 +245,10 @@ func openBankLines(ctx context.Context, q db.Q, hh int64, from time.Time) ([]ban
 		JOIN account_registry r ON r.id = p.registry_id AND r.kind = 'bank'
 		LEFT JOIN raw_event re ON re.id = p.raw_event_id
 		WHERE p.household_id = $1 AND p.status = 'pending' AND p.occurred_on >= $2
+		  AND NOT (re.source = 'email' AND re.sender ~* $3)
 		  AND NOT EXISTS (SELECT 1 FROM household_transfer t WHERE p.entry_id IN (t.out_entry_id, t.in_entry_id))
 		  AND NOT EXISTS (SELECT 1 FROM investment_settlement s WHERE s.entry_id = p.entry_id)
-		ORDER BY p.occurred_on, p.id`, hh, from)
+		ORDER BY p.occurred_on, p.id`, hh, from, marketMailRe)
 	if err != nil {
 		return nil, err
 	}
@@ -258,6 +262,88 @@ func openBankLines(ctx context.Context, q db.Q, hh int64, from time.Time) ([]ban
 		return nil
 	})
 	return out, err
+}
+
+// marketMailRe matches the sender of mail from an exchange, broker, depository, registrar or fund
+// platform. Such mail ("SIP will be debited on…", "IPO reported to the exchange", "withdrawal
+// processed") tells of money but never moved it: only the bank's own line did. A payment read from it
+// is never a pay-in or payout (Kairav's books, 2026-12-16: three such mails were booked to the
+// funds accounts, one of them twice over the real bank credit).
+var marketMailRe = func() string {
+	q := make([]string, len(docread.MarketSenders))
+	for i, d := range docread.MarketSenders {
+		q[i] = regexp.QuoteMeta(d)
+	}
+	return `[@.](` + strings.Join(q, "|") + `)>?\s*$`
+}()
+
+// undoMarketMail takes back broker transfers booked from a market sender's own mail: the entry (or
+// its reclassification) is reversed, the transfer dropped and the payment set aside as not a bank
+// transaction. Idempotent: what it takes back is gone the next time.
+func undoMarketMail(ctx context.Context, q db.Q, hh int64, now time.Time) (int, error) {
+	rows, err := q.Query(ctx, `SELECT t.entry_id, t.reclass_entry_id, p.id FROM broker_transfer t
+		JOIN journal_entry e ON e.id = t.entry_id
+		JOIN raw_event re ON re.id = e.raw_event_id
+		LEFT JOIN txn_proposal p ON p.entry_id = t.entry_id
+		WHERE t.household_id = $1 AND re.source = 'email' AND re.sender ~* $2`, hh, marketMailRe)
+	if err != nil {
+		return 0, err
+	}
+	type bad struct {
+		entry    int64
+		reclass  *int64
+		proposal *int64
+	}
+	var bads []bad
+	var b bad
+	if _, err := pgx.ForEachRow(rows, []any{&b.entry, &b.reclass, &b.proposal}, func() error { bads = append(bads, b); return nil }); err != nil {
+		return 0, err
+	}
+	// Payments made from such mail that no broker transfer took: set aside too (reversed if posted).
+	rows, err = q.Query(ctx, `SELECT p.entry_id, p.id FROM txn_proposal p JOIN raw_event re ON re.id = p.raw_event_id
+		WHERE p.household_id = $1 AND p.status <> 'rejected' AND re.source = 'email' AND re.sender ~* $2
+		  AND NOT EXISTS (SELECT 1 FROM broker_transfer t WHERE t.entry_id = p.entry_id)`, hh, marketMailRe)
+	if err != nil {
+		return 0, err
+	}
+	var loose []bad
+	var l bad
+	if _, err := pgx.ForEachRow(rows, []any{&l.reclass, &l.proposal}, func() error { loose = append(loose, l); return nil }); err != nil {
+		return 0, err
+	}
+	undone := len(bads) + len(loose)
+	const why = "A broker's or fund house's own mail, not a bank's: it moved no money; kept as context for the bank's payment"
+	for _, b := range bads {
+		undo := b.entry
+		if b.reclass != nil {
+			undo = *b.reclass
+		}
+		if _, err := q.Exec(ctx, `DELETE FROM broker_transfer WHERE entry_id = $1`, b.entry); err != nil {
+			return 0, err
+		}
+		if _, err := ledger.Reverse(ctx, q, hh, undo, "Undone: "+why, "system"); err != nil {
+			return 0, err
+		}
+		if b.proposal != nil {
+			loose = append(loose, bad{proposal: b.proposal})
+		}
+	}
+	for _, b := range loose {
+		if b.reclass != nil { // here: the proposal's own posted entry
+			if _, err := ledger.Reverse(ctx, q, hh, *b.reclass, "Undone: "+why, "system"); err != nil {
+				return 0, err
+			}
+		}
+		if _, err := q.Exec(ctx, `UPDATE txn_proposal SET status = 'rejected', decided_by = 'not_bank', decided_at = $2,
+			note = COALESCE(note, $3) WHERE id = $1`, *b.proposal, now, why); err != nil {
+			return 0, err
+		}
+		// The mail becomes a notice: matched to the bank's own payment as context, or asked about.
+		if err := parsers.NoticeFromProposal(ctx, q, *b.proposal); err != nil {
+			return 0, err
+		}
+	}
+	return undone, nil
 }
 
 // reclassify moves a bank line's other side (Uncategorized, usually) into account, and returns the
@@ -321,6 +407,7 @@ type FundsResult struct {
 	MFItems         int `json:"unmatched_mutual_fund_items"`
 	FundsMismatches int `json:"funds_mismatch_items"`
 	Resolved        int `json:"items_resolved"`
+	Undone          int `json:"market_mail_transfers_undone"`
 }
 
 // ReconcileFunds books the household's bank entries with brokers as transfers with their funds
@@ -341,6 +428,9 @@ func reconcileFunds(ctx context.Context, q db.Q, hh int64, now time.Time, report
 	today := istDay(now)
 	ws, err := wallets(ctx, q, hh)
 	if err != nil {
+		return nil, err
+	}
+	if res.Undone, err = undoMarketMail(ctx, q, hh, now); err != nil {
 		return nil, err
 	}
 	lines, err := openBankLines(ctx, q, hh, today.Add(-fundsLookback))

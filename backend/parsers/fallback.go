@@ -46,6 +46,8 @@ type Stats struct {
 	Asked     int `json:"asked"`   // model calls made (the run's limit)
 	// External: old messages of a backfill set aside for the external processor (package external).
 	External int `json:"external,omitempty"`
+	// Notices: market mail matched to bank payments as context, or asked about (market.go).
+	Notices NoticeStats `json:"notices"`
 }
 
 // Fallback reads the household's unparsed phone events and bank alert emails: active templates first, then the LLM. Each
@@ -97,6 +99,13 @@ func Fallback(ctx context.Context, pool *pgxpool.Pool, hh int64, llm LLM, now ti
 			break
 		}
 	}
+	if err := db.InTx(ctx, pool, func(tx pgx.Tx) error {
+		ns, err := MatchNotices(ctx, tx, hh, now)
+		st.Notices = ns
+		return err
+	}); err != nil {
+		return st, err
+	}
 	return st, nil
 }
 
@@ -147,7 +156,13 @@ func one(ctx context.Context, q db.Q, hh int64, ts []Template, llm LLM, lane *ex
 	}
 	src := capture.Source{RawEventID: a.evID, Sender: a.sender, ReceivedAt: a.receivedAt, DeviceID: a.device, Channel: a.channel}
 
-	if t, p, ok := MatchAny(ts, a.sender, a.text); ok {
+	if t, p, ok := MatchAny(ts, a.sender, a.text); ok && MarketMail(a.channel, a.sender) {
+		if err := saveNotice(ctx, q, hh, a.member, a.evID, a.sender, a.text, p, a.receivedAt); err != nil {
+			return false, err
+		}
+		st.NotTxn++
+		return false, set("not_txn", "")
+	} else if ok {
 		src.ParserID, src.DocKind = &t.ID, capture.DocKind(p)
 		if _, err := capture.Propose(ctx, q, c, src, p, 1, now); err != nil {
 			return false, err
@@ -217,6 +232,10 @@ func one(ctx context.Context, q db.Q, hh int64, ts []Template, llm LLM, lane *ex
 // file proposes a reading that isn't a template's (a model's or the external processor's): it
 // drafts a template from it and never lets it auto-post.
 func file(ctx context.Context, q db.Q, a attempt, c capture.Caller, src capture.Source, p capture.Parsed, conf float64, now time.Time, st *Stats) error {
+	if MarketMail(a.channel, a.sender) {
+		// A broker's or fund house's own mail: context for the bank's payment, never one itself.
+		return saveNotice(ctx, q, c.HouseholdID, a.member, a.evID, a.sender, a.text, p, a.receivedAt)
+	}
 	conf = min(max(conf, 0), llmConfidenceCap)
 	p.Template = ""
 	src.DocKind = capture.DocKind(p)
