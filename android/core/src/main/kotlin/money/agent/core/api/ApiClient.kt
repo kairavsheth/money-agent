@@ -463,14 +463,18 @@ class ApiClient(
         call<BackfillReport, Unit>("POST", "/backfill/$runId/device", r, BackfillReport.serializer(), null)
     }
 
-    /** One page of History; [kind]: spend | income | transfer | split; [cursor]: the last page's next_cursor. */
-    fun timeline(query: String? = null, contextId: Long? = null, kind: String? = null, cursor: String? = null, limit: Int? = null): Timeline {
+    /**
+     * One page of History; [kind]: spend | income | transfer | split; [cursor]: the last page's next_cursor;
+     * [family]: everyone's payments, not only the member's.
+     */
+    fun timeline(query: String? = null, contextId: Long? = null, kind: String? = null, cursor: String? = null, limit: Int? = null, family: Boolean = false): Timeline {
         val params = buildList {
             query?.trim()?.takeIf { it.isNotEmpty() }?.let { add("q=" + java.net.URLEncoder.encode(it, "UTF-8").replace("+", "%20")) }
             contextId?.let { add("context_id=$it") }
             kind?.let { add("kind=$it") }
             cursor?.let { add("cursor=" + java.net.URLEncoder.encode(it, "UTF-8")) }
             limit?.let { add("limit=$it") }
+            if (family) add("family=1")
         }
         val path = "/timeline" + if (params.isEmpty()) "" else "?" + params.joinToString("&")
         return call("GET", path, null, null, Timeline.serializer())

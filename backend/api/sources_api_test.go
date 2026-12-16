@@ -95,16 +95,19 @@ func TestSourcesAndLocation(t *testing.T) {
 		fmt.Sprint(kinds(cardTxn(card)["sources"])) != "[sms notification location]" {
 		t.Fatalf("card badge: %v", card)
 	}
-	// Someone else's pending proposal is not theirs to open.
-	if st, _ := dad.json("GET", fmt.Sprintf("/proposals/%d/sources", pid), nil); st != 404 {
-		t.Fatalf("dad sees kairav's proposal: %d", st)
+	// Someone else's payment opens read-only (the family is open; Kairav, 2026-12-16).
+	if st, out := dad.json("GET", fmt.Sprintf("/proposals/%d/sources", pid), nil); st != 200 || out["read_only"] != true {
+		t.Fatalf("dad opens kairav's proposal sources: %d %v", st, out)
+	}
+	if st, out := kairav.json("GET", fmt.Sprintf("/proposals/%d/sources", pid), nil); st != 200 || out["read_only"] != nil {
+		t.Fatalf("kairav's own sources: %d %v", st, out)
 	}
 
 	if st, out := kairav.json("GET", fmt.Sprintf("/proposals/%d/page", pid), nil); st != 200 || pageTypes(out) != "payment,people,comments,facts,sources" {
 		t.Fatalf("pending page: %d %v", st, out)
 	}
-	if st, _ := dad.json("GET", fmt.Sprintf("/proposals/%d/page", pid), nil); st != 404 {
-		t.Fatalf("dad opens kairav's page: %d", st)
+	if st, out := dad.json("GET", fmt.Sprintf("/proposals/%d/page", pid), nil); st != 200 || out["read_only"] != true || pageTypes(out) != "text,facts,sources" {
+		t.Fatalf("dad opens kairav's page read-only: %d %v", st, out)
 	}
 
 	if st, out := kairav.json("POST", "/answers", map[string]any{"proposal_id": pid, "action": "change", "category": "Expenses:Food:Delivery"}); st != 200 {
@@ -148,8 +151,26 @@ func TestSourcesAndLocation(t *testing.T) {
 		facts["Account"]["from"] != "sms" || facts["Place"]["from"] != "location" {
 		t.Fatalf("facts: %v", out["facts"])
 	}
-	if st, _ := dad.json("GET", fmt.Sprintf("/txn/%d/sources", entry), nil); st != 404 {
-		t.Fatalf("dad sees kairav's private entry: %d", st)
+	// Dad can open Kairav's private payment to look at, but it stays off his History unless he asks
+	// for the family's, and he can't change it.
+	if st, out := dad.json("GET", fmt.Sprintf("/txn/%d/sources", entry), nil); st != 200 || out["read_only"] != true {
+		t.Fatalf("dad opens kairav's entry sources: %d %v", st, out)
+	}
+	if st, out := dad.json("GET", fmt.Sprintf("/txn/%d/page", entry), nil); st != 200 || pageTypes(out) != "text,facts,sources" ||
+		!strings.Contains(fmt.Sprint(out["blocks"]), "This is Kairav's payment") || out["amount_paise"] != nil {
+		t.Fatalf("dad's read-only page: %d %v", st, out)
+	}
+	if st, out := dad.json("GET", "/timeline", nil); st != 200 || len(out["items"].([]any)) != 0 {
+		t.Fatalf("dad's own History shows kairav's payment: %d %v", st, out)
+	}
+	if st, out := dad.json("GET", "/timeline?family=1", nil); st != 200 || len(out["items"].([]any)) != 1 {
+		t.Fatalf("dad's Family History: %d %v", st, out)
+	}
+	if st, _ := dad.json("POST", fmt.Sprintf("/txn/%d/comments", entry), map[string]any{"text": "nice"}); st != 404 {
+		t.Fatalf("dad comments on kairav's private payment: %d", st)
+	}
+	if st, _ := dad.json("GET", fmt.Sprintf("/txn/%d/comments", entry), nil); st != 404 {
+		t.Fatalf("dad reads comments outside the page: %d", st)
 	}
 
 	// A payment captured without a fix gets the payer's fix near its time.

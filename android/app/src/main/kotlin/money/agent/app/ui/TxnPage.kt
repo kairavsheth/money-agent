@@ -127,15 +127,17 @@ class TxnSourcesViewModel @Inject constructor(
                 withContext(Dispatchers.IO) {
                     val t = if (entryId != null) api.txnSources(entryId) else api.proposalSources(proposalId ?: error("nothing to show"))
                     val entry = t.entryId ?: entryId
-                    val view = entry?.let { runCatching { api.txnView(it) }.getOrNull() }
-                    val comments = runCatching {
+                    // Another member's payment (read only): only what it is and where it came from.
+                    val mine = !t.readOnly
+                    val view = entry?.takeIf { mine }?.let { runCatching { api.txnView(it) }.getOrNull() }
+                    val comments = if (!mine) emptyList() else runCatching {
                         if (entry != null) api.txnComments(entry).comments else api.proposalComments(t.proposalId ?: proposalId!!).comments
                     }.getOrDefault(emptyList())
-                    val asks = (t.proposalId ?: proposalId)?.let { p -> runCatching { api.asks(p).members }.getOrNull() }.orEmpty()
-                    val split = entry?.let { runCatching { api.splitState(it) }.getOrNull() }?.takeIf { it.status != "none" }
+                    val asks = (t.proposalId ?: proposalId)?.takeIf { mine }?.let { p -> runCatching { api.asks(p).members }.getOrNull() }.orEmpty()
+                    val split = entry?.takeIf { mine }?.let { runCatching { api.splitState(it) }.getOrNull() }?.takeIf { it.status != "none" }
                     val page = runCatching { api.txnPage(entryId, if (entryId == null) proposalId else null) }.getOrNull()
                     // The page couldn't be read: every part, in the usual order.
-                    val blocks = page?.blocks ?: listOf(Block.PAYMENT, Block.CATEGORY, Block.PLAN, Block.SPLITWISE, Block.PEOPLE, Block.COMMENTS,
+                    val blocks = page?.blocks ?: if (!mine) listOf(Block.FACTS, Block.SOURCES).map { Block(it, entryId = entry, proposalId = t.proposalId ?: proposalId) } else listOf(Block.PAYMENT, Block.CATEGORY, Block.PLAN, Block.SPLITWISE, Block.PEOPLE, Block.COMMENTS,
                         Block.FACTS, Block.SOURCES).map { Block(it, entryId = entry, proposalId = t.proposalId ?: proposalId) }
                     State.Loaded(t, view, comments, asks, split, blocks, page?.amountPaise, page?.name)
                 }

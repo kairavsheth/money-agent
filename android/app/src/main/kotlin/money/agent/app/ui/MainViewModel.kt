@@ -1347,7 +1347,7 @@ class MainViewModel @Inject constructor(
         txnSaves.value += 1
         refreshHome()
         val h = _history.value
-        if (h.rows.isNotEmpty() || h.loading) search(h.query, h.contextId, h.kind)
+        if (h.rows.isNotEmpty() || h.loading) search(h.query, h.contextId, h.kind, h.family)
     }
 
     /** Saves a change to a filed payment straight away (there's no card to hide). */
@@ -1472,6 +1472,8 @@ class MainViewModel @Inject constructor(
         val error: String? = null,
         /** Set while showing the copy kept on the phone: when the server sent it. */
         val asOf: Long? = null,
+        /** Everyone's payments, not only the member's (the Family chip). */
+        val family: Boolean = false,
     )
 
     private val _history = MutableStateFlow(HistoryUi())
@@ -1497,22 +1499,22 @@ class MainViewModel @Inject constructor(
     }
 
 
-    /** Loads History from the start for [query], [contextId] and [kind]. */
-    fun search(query: String, contextId: Long?, kind: String? = _history.value.kind) {
+    /** Loads History from the start for [query], [contextId], [kind] and [family]. */
+    fun search(query: String, contextId: Long?, kind: String? = _history.value.kind, family: Boolean = _history.value.family) {
         val q = query.trim()
-        _history.value = HistoryUi(query = q, contextId = contextId, kind = kind, loading = true)
+        _history.value = HistoryUi(query = q, contextId = contextId, kind = kind, loading = true, family = family)
         viewModelScope.launch {
             val next = withContext(Dispatchers.IO) {
                 val api = engine.api() ?: return@withContext HistoryUi(error = "Register this phone first")
                 try {
-                    val tl = api.timeline(q, contextId, kind = kind)
-                    if (q.isEmpty() && contextId == null && kind == null) keep(CACHE_HISTORY, ApiJson.encodeToString(money.agent.core.api.Timeline.serializer(), tl))
+                    val tl = api.timeline(q, contextId, kind = kind, family = family)
+                    if (q.isEmpty() && contextId == null && kind == null && !family) keep(CACHE_HISTORY, ApiJson.encodeToString(money.agent.core.api.Timeline.serializer(), tl))
                     HistoryUi(q, contextId, kind, tl.items, tl.days, tl.nextCursor)
                 } catch (e: ApiException) {
                     HistoryUi(q, contextId, kind, error = friendly(e))
                 } catch (e: IOException) {
                     // Offline: the last History kept on the phone, when this is the plain list.
-                    val kept = if (q.isEmpty() && contextId == null && kind == null) runCatching {
+                    val kept = if (q.isEmpty() && contextId == null && kind == null && !family) runCatching {
                         screenCache.get(CACHE_HISTORY)?.let { it.atMillis to ApiJson.decodeFromString(money.agent.core.api.Timeline.serializer(), it.json) }
                     }.getOrNull() else null
                     if (kept != null) HistoryUi(q, contextId, kind, kept.second.items, kept.second.days, null, asOf = kept.first)
@@ -1525,7 +1527,7 @@ class MainViewModel @Inject constructor(
                 }
             }
             val cur = _history.value
-            if (cur.query == q && cur.contextId == contextId && cur.kind == kind) _history.value = next
+            if (cur.query == q && cur.contextId == contextId && cur.kind == kind && cur.family == family) _history.value = next.copy(family = family)
         }
     }
 
@@ -1539,7 +1541,7 @@ class MainViewModel @Inject constructor(
             val next = withContext(Dispatchers.IO) {
                 val api = engine.api() ?: return@withContext cur
                 try {
-                    val tl = api.timeline(cur.query, cur.contextId, kind = cur.kind, cursor = cursor)
+                    val tl = api.timeline(cur.query, cur.contextId, kind = cur.kind, cursor = cursor, family = cur.family)
                     // A row already shown (a page boundary on a busy day) is kept once.
                     val seen = cur.rows.mapTo(HashSet()) { it.key }
                     cur.copy(rows = cur.rows + tl.items.filter { it.key !in seen }, days = cur.days + tl.days, nextCursor = tl.nextCursor, loading = false)
@@ -1548,7 +1550,7 @@ class MainViewModel @Inject constructor(
                 }
             }
             val now = _history.value
-            if (now.query == cur.query && now.contextId == cur.contextId && now.kind == cur.kind) _history.value = next
+            if (now.query == cur.query && now.contextId == cur.contextId && now.kind == cur.kind && now.family == cur.family) _history.value = next
         }
     }
 
