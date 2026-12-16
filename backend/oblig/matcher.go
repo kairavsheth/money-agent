@@ -46,6 +46,10 @@ type Matcher struct {
 	OpenEnded          bool     `json:"open_ended,omitempty"`
 	WindowDays         int      `json:"window_days,omitempty"`
 	Recurrence         string   `json:"recurrence,omitempty"`
+	// MessageWords are the distinctive words of the message that opened it (not stored: Match fills
+	// them from the source raw event). A merchant's refund SMS names the merchant somewhere ("your
+	// Wakefit order"), while the name read out of it can be any phrase ("our end It should reflect").
+	MessageWords []string `json:"-"`
 	Mode               string   `json:"mode,omitempty"`
 	MinimumPaise       *int64   `json:"minimum_paise,omitempty"`
 }
@@ -178,7 +182,77 @@ func (m Matcher) textScore(e Entry) (float64, bool) {
 	if ref := normRef(m.Reference); ref != "" && strings.Contains(normRef(e.Text), ref) {
 		return 1, true
 	}
-	return match.TextScore(m.wantText(), e.Text), true
+	ts := match.TextScore(m.wantText(), e.Text)
+	// Card statements glue the merchant to its city ("RAZ*SwiggyBangalore", "MEESHOBANGALORE"): a
+	// name word inside the squashed narration counts too.
+	if glued := squash(e.Text); glued != "" && len(m.CounterpartyWords) > 0 {
+		hit := 0
+		for _, w := range m.CounterpartyWords {
+			if len(w) >= minGlued && strings.Contains(glued, w) {
+				hit++
+			}
+		}
+		if f := float64(hit) / float64(len(m.CounterpartyWords)); f > ts {
+			ts = f
+		}
+		// Else the message's own merchant word, when the name read from it shares nothing.
+		if ts == 0 {
+			for _, w := range m.MessageWords {
+				if strings.Contains(glued, w) {
+					ts = 0.5
+					break
+				}
+			}
+		}
+	}
+	return ts, true
+}
+
+// minGlued is the shortest word looked for inside a glued narration: shorter ones hit by chance.
+const minGlued = 4
+
+// squash is the text's letters, lowercased, with nothing between them.
+func squash(s string) string {
+	var b strings.Builder
+	for _, c := range strings.ToLower(s) {
+		if c >= 'a' && c <= 'z' {
+			b.WriteRune(c)
+		}
+	}
+	return b.String()
+}
+
+// messageNoise are words any refund or bank message has, which name no merchant.
+var messageNoise = map[string]bool{}
+
+func init() {
+	for _, w := range strings.Fields(`refund refunds refunded processed process successfully success initiated initiate order
+		orders amount amounts credited credit debited debit account accounts bank banks card cards days working within reflect
+		reflected should will your from with have been this that dear customer customers thanks thank team update updated
+		balance payment payments original source details detail shared booking whatsapp email choosing rupees back txn
+		transaction transactions hdfc axis icici kotak upi neft imps link https http click valid value date bangalore bengaluru
+		mumbai delhi india limited private services service please receive received hours business hello note reversed
+		reversal failed charge charged amt powered take takes into kindly visit help contact care queries query sorry
+		cancel cancelled cancellation request requested mode same method wallet towards`) {
+		messageNoise[w] = true
+	}
+}
+
+// MessageWords picks a message's distinctive words: letters only, at least minGlued+1 long, none of
+// the words every refund or bank message has.
+func MessageWords(body string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for w := range match.Tokens(body) {
+		w = squash(w)
+		if len(w) <= minGlued || messageNoise[w] || seen[w] {
+			continue
+		}
+		seen[w] = true
+		out = append(out, w)
+	}
+	sort.Strings(out)
+	return out
 }
 
 func normRef(s string) string {
