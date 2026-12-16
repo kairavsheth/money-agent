@@ -137,7 +137,7 @@ func TestInvestmentDocumentsFromEmail(t *testing.T) {
 	}
 	var title string
 	w.must(w.d.Sys.QueryRow(ctx, `SELECT title FROM inbox_item WHERE kind = 'statement_unmatched'`).Scan(&title))
-	if title != "Which account is this emailed contract note for?" {
+	if title != "Which account is this emailed contract note for? (CN.xml from otherbroker)" {
 		t.Fatalf("title %q", title)
 	}
 }
@@ -196,5 +196,63 @@ func TestCASAddsUnknownDematAccount(t *testing.T) {
 	}
 	if n := w.count(`SELECT count(*) FROM inbox_item WHERE kind = 'statement_unmatched' AND status = 'open'`); n != 0 {
 		t.Fatalf("card still open %d", n)
+	}
+}
+
+// A funds statement isn't compared with the books while a contract note is still waiting to be read:
+// the books lack its trades, so a gap would only be noise (Kairav 2026-12-15, NJ settlement letters
+// said ₹0 while the books held pay-ins whose trades were in unread notes). Once the note is in, the
+// check asks.
+func TestFundsCheckWaitsForContractNotes(t *testing.T) {
+	w := setup(t, false)
+	ctx := context.Background()
+	w.must(db.AsMember(ctx, w.d.App, w.hh, w.me, func(tx pgx.Tx) error {
+		_, err := household.CreateAccount(ctx, tx, w.hh, w.me, household.Account{Kind: "demat", Institution: "Zerodha", Last4: str("1234")})
+		return err
+	}))
+	if res := w.receive("kairav@mail.example.in", buildMail("noreply@zerodha.example", "Combined Contract Note for 10-11-2026",
+		textPart("attached"), filePart("CN_ZZ1234.xml", "application/xml", []byte(noteXML)))); res.Attachments[0].Status != "imported" {
+		t.Fatalf("note: %+v", res.Attachments)
+	}
+	locked := w.receive("kairav@mail.example.in", buildMail("noreply@zerodha.example", "Contract Note for 11-11-2026",
+		textPart("attached"), filePart("CN_ZZ1234_11.pdf", "application/pdf", fixture(t, "../contractnotes/nj_note_locked.pdf")))).Attachments[0]
+	if locked.Status != "locked" {
+		t.Fatalf("locked note: %+v", locked)
+	}
+	funds := "Client Code,ZZ1234\nDate,Particulars,Debit,Credit,Balance\n" +
+		"01-07-2026,Opening Balance,,,0.00\n30-09-2026,Closing Balance,,,\"12,345.00\"\n"
+	if res := w.receive("kairav@mail.example.in", buildMail("noreply@zerodha.example", "Quarterly settlement of running account",
+		textPart("attached"), filePart("Funds_Statement_ZZ1234.csv", "text/csv", []byte(funds)))); res.Attachments[0].Status != "imported" {
+		t.Fatalf("funds statement: %+v", res.Attachments)
+	}
+	if n := w.count(`SELECT count(*) FROM funds_statement WHERE closing_paise = 1234500`); n != 1 {
+		t.Fatal("statement kept")
+	}
+	if n := w.count(`SELECT count(*) FROM inbox_item WHERE kind = 'funds_mismatch' AND status = 'open'`); n != 0 {
+		t.Fatal("no question while a contract note waits")
+	}
+	// The note is read (here: given up on); the next check asks.
+	if _, err := w.d.Sys.Exec(ctx, `UPDATE email_attachment SET status = 'ignored' WHERE id = $1`, locked.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := invest.ReconcileFunds(ctx, w.d.Sys, w.hh, time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)); err != nil {
+		t.Fatal(err)
+	}
+	if n := w.count(`SELECT count(*) FROM inbox_item WHERE kind = 'funds_mismatch' AND status = 'open'`); n != 1 {
+		t.Fatal("asked once nothing waits")
+	}
+	// A later statement that still disagrees replaces the question: one card per funds account.
+	later := "Client Code,ZZ1234\nDate,Particulars,Debit,Credit,Balance\n" +
+		"01-10-2026,Opening Balance,,,0.00\n31-10-2026,Closing Balance,,,\"2,345.00\"\n"
+	if res := w.receive("kairav@mail.example.in", buildMail("noreply@zerodha.example", "Weekly settlement of running account",
+		textPart("attached"), filePart("Funds_Statement_ZZ1234_oct.csv", "text/csv", []byte(later)))); res.Attachments[0].Status != "imported" {
+		t.Fatalf("later statement: %+v", res.Attachments)
+	}
+	if _, err := invest.ReconcileFunds(ctx, w.d.Sys, w.hh, time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)); err != nil {
+		t.Fatal(err)
+	}
+	if n := w.count(`SELECT count(*) FROM inbox_item WHERE kind = 'funds_mismatch' AND status = 'open' AND payload->>'as_of' = '2026-10-31'`); n != 1 ||
+		w.count(`SELECT count(*) FROM inbox_item WHERE kind = 'funds_mismatch' AND status = 'open'`) != 1 {
+		t.Fatal("only the latest statement is asked about")
 	}
 }

@@ -785,6 +785,20 @@ func reportFunds(ctx context.Context, q db.Q, hh int64, today time.Time, lines [
 	return nil
 }
 
+// notesWaiting says whether contract notes the books may still lack are waiting to be read: a
+// contract-note mail received up to a week after asOf (notes come the trade day or the next) that
+// isn't imported yet (waiting for a reader or the backfill processor, locked, unreadable, or for an
+// account). Until they are in, the funds account's balance can't be compared with the broker's.
+func notesWaiting(ctx context.Context, q db.Q, hh int64, asOf time.Time) (bool, error) {
+	var ok bool
+	err := q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM email_attachment a JOIN email_message m ON m.raw_event_id = a.raw_event_id
+		JOIN raw_event r ON r.id = a.raw_event_id
+		WHERE a.household_id = $1 AND a.status IN ('pending','locked','unreadable','unmatched')
+		  AND r.received_at < $2::date + 8 AND (a.file_name ~* 'contract[[:space:]_-]*note|^CN_' OR m.subject ~* 'contract[[:space:]_-]*note'))`,
+		hh, asOf).Scan(&ok)
+	return ok, err
+}
+
 // fundsBalance is the funds account's balance at the end of a day: + the broker holds our money.
 func fundsBalance(ctx context.Context, q db.Q, account int64, asOf time.Time) (int64, error) {
 	var bal int64
@@ -799,7 +813,9 @@ func checkFundsStatements(ctx context.Context, q db.Q, hh int64, since time.Time
 	rows, err := q.Query(ctx, `SELECT s.id, s.funds_registry_id, r.account_id, f.owner_member_id, r.institution, f.client_code,
 		s.as_of, s.closing_paise
 		FROM funds_statement s JOIN broker_funds f ON f.registry_id = s.funds_registry_id JOIN account_registry r ON r.id = f.registry_id
-		WHERE s.household_id = $1 AND s.as_of >= $2 ORDER BY s.as_of, s.id`, hh, since)
+		WHERE s.household_id = $1 AND (s.as_of >= $2 OR EXISTS (SELECT 1 FROM inbox_item i WHERE i.household_id = s.household_id
+		  AND i.status = 'open' AND i.dedupe_key = 'funds:' || s.funds_registry_id || ':' || to_char(s.as_of, 'YYYY-MM-DD')))
+		ORDER BY s.as_of, s.id`, hh, since)
 	if err != nil {
 		return 0, err
 	}
@@ -815,6 +831,13 @@ func checkFundsStatements(ctx context.Context, q db.Q, hh int64, since time.Time
 		func() error { sts = append(sts, s); return nil }); err != nil {
 		return 0, err
 	}
+	// A gap a later statement of the same funds account still shows is that statement's question:
+	// brokers send one a week, and a gap that runs through many of them is one card, not one per week
+	// (prod had 91 open on 2026-12-16). Walk newest first, remembering which accounts already disagree.
+	for i, j := 0, len(sts)-1; i < j; i, j = i+1, j-1 {
+		sts[i], sts[j] = sts[j], sts[i]
+	}
+	laterGap := map[int64]bool{}
 	opened := 0
 	for _, s := range sts {
 		ours, err := fundsBalance(ctx, q, s.acc, s.asOf)
@@ -822,7 +845,20 @@ func checkFundsStatements(ctx context.Context, q db.Q, hh int64, since time.Time
 			return 0, err
 		}
 		key := fmt.Sprintf("funds:%d:%s", s.reg, s.asOf.Format("2006-01-02"))
-		if ours == s.closing {
+		waiting := false
+		older := laterGap[s.reg]
+		if ours != s.closing {
+			laterGap[s.reg] = true
+		}
+		if ours != s.closing && !older {
+			if waiting, err = notesWaiting(ctx, q, hh, s.asOf); err != nil {
+				return 0, err
+			}
+		}
+		// A balance that agrees, a gap a later statement still shows (asked there), or books still missing the contract notes that would move it: no
+		// question (Kairav 2026-12-15, NJ settlement letters said ₹0 while the books held pay-ins whose
+		// trades were still in unread contract notes). The next check asks once they are in.
+		if ours == s.closing || waiting || older {
 			if _, err := q.Exec(ctx, `UPDATE inbox_item SET status = 'resolved', resolved_at = now()
 				WHERE household_id = $1 AND dedupe_key = $2 AND status = 'open'`, hh, key); err != nil {
 				return 0, err
