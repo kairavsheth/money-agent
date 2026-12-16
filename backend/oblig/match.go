@@ -130,8 +130,17 @@ func candidates(ctx context.Context, q db.Q, hh int64, o row, now time.Time) ([]
 		slack = match.WindowDays
 	}
 	from := x.From.AddDate(0, 0, -slack)
-	if min := today(now).Add(-lookback); from.Before(min) {
+	// A recurring charge looks back no further than lookback. A one-off (a refund, a reimbursement)
+	// looks from its own date however old: history read late (a backfill, statements imported months
+	// on) brings old credits.
+	if min := today(now).Add(-lookback); from.Before(min) && o.matcher.Recurrence != "" {
 		from = min
+	}
+	// A refund the name or reference says whose it is may come back to any household account: the
+	// member who got the notice often paid with a card another member holds.
+	member := o.member
+	if o.kind == Refund && (len(o.matcher.CounterpartyWords) > 0 || o.matcher.Reference != "") {
+		member = nil
 	}
 	to := today(now)
 	if !x.By.IsZero() && !o.matcher.OpenEnded {
@@ -165,7 +174,7 @@ func candidates(ctx context.Context, q db.Q, hh int64, o row, now time.Time) ([]
 		  AND NOT EXISTS (SELECT 1 FROM obligation_match m WHERE m.entry_id = e.id)
 		  AND NOT EXISTS (SELECT 1 FROM household_transfer t WHERE t.out_entry_id = e.id OR t.in_entry_id = e.id)
 		  AND NOT EXISTS (SELECT 1 FROM investment_settlement inv WHERE inv.entry_id = e.id)
-		ORDER BY e.entry_date, e.id`, hh, o.member, o.matcher.RegistryID, from, to, sign)
+		ORDER BY e.entry_date, e.id`, hh, member, o.matcher.RegistryID, from, to, sign)
 	if err != nil {
 		return nil, err
 	}
