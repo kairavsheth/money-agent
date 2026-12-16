@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/kairavsheth/money-agent/backend/telemetry"
 	"strings"
 	"time"
 )
@@ -137,6 +138,15 @@ func (r *Router) RunTools(ctx context.Context, c Converse) (*ConverseResult, err
 		}
 		toolSchemas[tl.Name] = ts
 	}
+	if telemetry.TraceFrom(ctx) == nil {
+		var end func(error)
+		ctx, end = telemetry.StartTrace(ctx, "task:"+c.Task, c.HouseholdID)
+		var runErr error
+		defer func() { end(runErr) }()
+		res, err := r.RunTools(ctx, c)
+		runErr = err
+		return res, err
+	}
 	inTokens := estimateTokens(c.System, c.Input)
 	for _, m := range c.History {
 		inTokens += estimateTokens(m.Text)
@@ -190,6 +200,10 @@ func (r *Router) loop(ctx context.Context, t Task, c Converse, via Model, tp Too
 	first := len(c.History)
 	var toolText strings.Builder
 	calls, checked := 0, false
+	toolNames := make([]string, len(c.Tools))
+	for i, tl := range c.Tools {
+		toolNames[i] = tl.Name
+	}
 	timeout := 60 * time.Second
 	if t.TimeoutMS > 0 {
 		timeout = time.Duration(t.TimeoutMS) * time.Millisecond
@@ -204,7 +218,9 @@ func (r *Router) loop(ctx context.Context, t Task, c Converse, via Model, tp Too
 		start := time.Now()
 		resp, err := tp.Step(cctx, req)
 		rec := callRecord{HouseholdID: c.HouseholdID, Task: t.ID, Model: via, Subject: c.Subject, Attempt: *n,
-			LatencyMS: int(time.Since(start).Milliseconds()), Resp: Response{TokensIn: resp.TokensIn, TokensOut: resp.TokensOut}}
+			LatencyMS: int(time.Since(start).Milliseconds()), Resp: Response{TokensIn: resp.TokensIn, TokensOut: resp.TokensOut},
+			SpanID: telemetry.NewID(), Kind: "tools", MaxTokens: t.MaxTokens, Tools: toolNames, Step: step + 1,
+			Conversation: true, System: c.System, Input: lastUserText(msgs)}
 		*n++
 		if err != nil {
 			switch {
@@ -217,6 +233,7 @@ func (r *Router) loop(ctx context.Context, t Task, c Converse, via Model, tp Too
 			}
 			cancel()
 			rec.Error = clip(err.Error(), 500)
+			rec.HTTPStatus = providerStatus(err)
 			if _, lerr := r.logCall(ctx, rec); lerr != nil {
 				return nil, OutcomeError, lerr.Error()
 			}
@@ -230,6 +247,7 @@ func (r *Router) loop(ctx context.Context, t Task, c Converse, via Model, tp Too
 				names[i] = cl.Name
 			}
 			rec.Output, _ = json.Marshal(map[string]any{"tool_calls": names})
+			rec.ToolCalls = names
 			if _, lerr := r.logCall(ctx, rec); lerr != nil {
 				return nil, OutcomeError, lerr.Error()
 			}
@@ -237,7 +255,9 @@ func (r *Router) loop(ctx context.Context, t Task, c Converse, via Model, tp Too
 			var results []ToolResult
 			for _, cl := range resp.Calls {
 				calls++
+				toolStart := time.Now()
 				out, rerr := r.runTool(ctx, c, toolSchemas, cl)
+				telemetry.ToolSpan(ctx, c.HouseholdID, cl.Name, rec.SpanID, toolStart, rerr)
 				if ctx.Err() != nil {
 					return nil, OutcomeError, ctx.Err().Error()
 				}
@@ -331,4 +351,14 @@ func validateFinal(out json.RawMessage, sch *schema) error {
 		return fmt.Errorf("schema: %w", err)
 	}
 	return nil
+}
+
+// lastUserText is the newest user turn's words (tool results aren't sent to telemetry).
+func lastUserText(msgs []Message) string {
+	for i := len(msgs) - 1; i >= 0; i-- {
+		if msgs[i].Role == "user" && msgs[i].Text != "" {
+			return msgs[i].Text
+		}
+	}
+	return ""
 }
