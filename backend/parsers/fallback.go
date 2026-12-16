@@ -43,6 +43,7 @@ type Stats struct {
 	NotTxn    int `json:"not_transactions"`
 	Failed    int `json:"failed"`
 	Waiting   int `json:"waiting"` // no LLM configured
+	Asked     int `json:"asked"`   // model calls made (the run's limit)
 	// External: old messages of a backfill set aside for the external processor (package external).
 	External int `json:"external,omitempty"`
 }
@@ -78,7 +79,11 @@ func Fallback(ctx context.Context, pool *pgxpool.Pool, hh int64, llm LLM, now ti
 			return st, err
 		}
 	}
-	for i := 0; i < limit; i++ {
+	// limit caps model reads. Templates, notices and items set aside for the backfill processor cost
+	// no model call, so they don't count, or a backfill's old mail would hold live SMS back for hours.
+	// cheapCap only stops a run from looping forever.
+	cheapCap := limit * 40
+	for i := 0; st.Asked < limit && i < cheapCap; i++ {
 		var done bool
 		err := db.InTx(ctx, pool, func(tx pgx.Tx) error {
 			var err error
@@ -110,7 +115,7 @@ func one(ctx context.Context, q db.Q, hh int64, ts []Template, llm LLM, lane *ex
 	err := q.QueryRow(ctx, `SELECT pa.raw_event_id, pa.member_id, pa.device_id, pa.attempts, COALESCE(r.sender, ''), r.body_redacted, r.received_at, r.source
 		FROM parse_attempt pa JOIN raw_event r ON r.id = pa.raw_event_id
 		WHERE pa.household_id = $1 AND pa.state = 'pending' AND pa.updated_at <= $2
-		ORDER BY pa.updated_at, pa.raw_event_id LIMIT 1 FOR UPDATE OF pa SKIP LOCKED`, hh, now).
+		ORDER BY r.source = 'email', pa.updated_at, pa.raw_event_id LIMIT 1 FOR UPDATE OF pa SKIP LOCKED`, hh, now).
 		Scan(&a.evID, &a.member, &a.device, &a.attempts, &a.sender, &a.text, &a.receivedAt, &a.channel)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return true, nil
@@ -184,6 +189,7 @@ func one(ctx context.Context, q db.Q, hh int64, ts []Template, llm LLM, lane *ex
 		return false, err
 	}
 
+	st.Asked++
 	p, conf, err := llm.ParseTxn(ctx, hh, a.evID, a.sender, a.text)
 	if err != nil {
 		state := "pending"

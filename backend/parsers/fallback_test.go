@@ -393,3 +393,45 @@ func TestFallbackSeedsAndNotices(t *testing.T) {
 		t.Fatalf("seed templates: %d", n)
 	}
 }
+
+// The run's limit caps model calls only: messages that need no model (here: no model configured, so
+// they wait) don't use it up. Bank alert mails come after phone messages, so a backfill's old mail
+// never holds a live SMS back.
+func TestFallbackLimitCountsModelCallsAndSMSGoFirst(t *testing.T) {
+	e := setup(t)
+	for i := 0; i < 3; i++ {
+		e.unparsed(sender, upiText(100+i, "shop.one@okaxis", 430000000000+i))
+	}
+	st, err := parsers.Fallback(e.ctx, e.d.Sys, e.hh, nil, time.Now().Add(time.Minute), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Waiting != 3 || st.Asked != 0 {
+		t.Fatalf("stats %+v", st)
+	}
+
+	// An old bank alert mail waiting since before the SMS: the SMS is read first.
+	var mail int64
+	e.q(`INSERT INTO raw_event (household_id, member_id, source, source_ref, received_at, sender, body_redacted, content_sha256)
+		VALUES ($1, (SELECT min(id) FROM member WHERE household_id = $1), 'email', 'alert-1', now() - interval '30 days', 'alerts@bank.example', 'Rs.5 debited', 'x')
+		RETURNING id`, []any{e.hh}, &mail)
+	_, err = e.d.Sys.Exec(e.ctx, `INSERT INTO email_message (raw_event_id, household_id, member_id, envelope_from, envelope_to, header_from,
+		subject, sent_at, object_key, size_bytes, kind) SELECT id, household_id, member_id, sender, 'k@example.com', sender, 'x', now(), 'mail/raw/x', 100, 'alert'
+		FROM raw_event WHERE id = $1`, mail)
+	e.must(err)
+	_, err = e.d.Sys.Exec(e.ctx, `INSERT INTO parse_attempt (raw_event_id, household_id, member_id, updated_at)
+		SELECT id, household_id, member_id, now() - interval '1 day' FROM raw_event WHERE id = $1`, mail)
+	e.must(err)
+	var seen []string
+	llm := &fakeLLM{fn: func(s, text string) (*capture.Parsed, float64, error) {
+		seen = append(seen, s)
+		return nil, 0, nil
+	}}
+	st, err = parsers.Fallback(e.ctx, e.d.Sys, e.hh, llm, time.Now().Add(2*time.Minute), 1) // past the waiting ones' look-again time
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Asked != 1 || llm.calls != 1 || len(seen) != 1 || seen[0] != sender {
+		t.Fatalf("stats %+v, read %v", st, seen)
+	}
+}

@@ -40,7 +40,7 @@ type Feed struct {
 	ID        *int64     `json:"id,omitempty"`        // device or mailbox id
 	Shared    bool       `json:"shared,omitempty"`    // a household mailbox
 	Backfill  string     `json:"backfill,omitempty"`  // gmail: "done" | "reading"
-	Unread    *int       `json:"unread,omitempty"`    // sms: messages no reader could parse yet
+	Unread    *int       `json:"unread,omitempty"`    // sms/notification/gmail: messages no reader could parse yet
 	AppVer    string     `json:"app_version,omitempty"`
 	Permitted *bool      `json:"permitted,omitempty"` // phone: SMS and notification access both granted
 }
@@ -179,14 +179,30 @@ func ForHousehold(ctx context.Context, q db.Q, hh int64, now time.Time) (Health,
 	}); err != nil {
 		return h, err
 	}
-	unread := map[int64]int{}
-	rows, err = q.Query(ctx, `SELECT member_id, count(*) FROM parse_attempt WHERE household_id = $1 AND state IN ('pending','failed')
-		GROUP BY member_id`, hh)
+	// Messages no reader has read yet, per member and source. Bank alert mails share the queue with
+	// phone messages but are counted on their mailbox, not on the phone's SMS line. 'external' ones
+	// wait for the backfill processor.
+	unread, waiting := map[string]int{}, map[string]int{}
+	rows, err = q.Query(ctx, `SELECT pa.member_id, r.source, pa.state = 'external', count(*)::int FROM parse_attempt pa
+		JOIN raw_event r ON r.id = pa.raw_event_id
+		WHERE pa.household_id = $1 AND pa.state IN ('pending','failed','external') AND r.source IN ('sms','notification')
+		GROUP BY 1, 2, 3`, hh)
 	if err != nil {
 		return h, err
 	}
-	var un int
-	if _, err := pgx.ForEachRow(rows, []any{&sm, &un}, func() error { unread[sm] = un; return nil }); err != nil {
+	var (
+		un   int
+		usrc string
+		uext bool
+	)
+	if _, err := pgx.ForEachRow(rows, []any{&sm, &usrc, &uext, &un}, func() error {
+		if uext {
+			waiting[fmt.Sprintf("%d:%s", sm, usrc)] = un
+		} else {
+			unread[fmt.Sprintf("%d:%s", sm, usrc)] = un
+		}
+		return nil
+	}); err != nil {
 		return h, err
 	}
 	for _, m := range ms {
@@ -211,10 +227,13 @@ func ForHousehold(ctx context.Context, q db.Q, hh int64, now time.Time) (Health,
 			default:
 				s.Detail = fmt.Sprintf("%d in the last 7 days", c)
 			}
-			if kind == "sms" && unread[m.MemberID] > 0 {
-				n := unread[m.MemberID]
+			key := fmt.Sprintf("%d:%s", m.MemberID, kind)
+			if n := unread[key]; n > 0 {
 				s.Unread = &n
 				s.Detail += fmt.Sprintf(" · %d not read yet", n)
+			}
+			if n := waiting[key]; n > 0 {
+				s.Detail += fmt.Sprintf(" · %d old ones waiting for the history reader", n)
 			}
 			add(m.MemberID, s)
 		}
@@ -224,7 +243,11 @@ func ForHousehold(ctx context.Context, q db.Q, hh int64, now time.Time) (Health,
 	rows, err = q.Query(ctx, `SELECT g.id, g.address, g.label, g.member_id, g.shared, g.status, COALESCE(g.status_reason, ''),
 		g.last_synced_at, g.backfill_done, j.last_ok, COALESCE(j.last_error, ''),
 		(SELECT max(m.created_at) FROM email_message m WHERE m.gmail_connection_id = g.id),
-		(SELECT count(*) FROM email_message m WHERE m.gmail_connection_id = g.id AND m.created_at > $2::timestamptz - interval '7 days')::int
+		(SELECT count(*) FROM email_message m WHERE m.gmail_connection_id = g.id AND m.created_at > $2::timestamptz - interval '7 days')::int,
+		(SELECT count(*) FILTER (WHERE pa.state IN ('pending','failed')) FROM email_message m
+			JOIN parse_attempt pa ON pa.raw_event_id = m.raw_event_id WHERE m.gmail_connection_id = g.id)::int,
+		(SELECT count(*) FILTER (WHERE pa.state = 'external') FROM email_message m
+			JOIN parse_attempt pa ON pa.raw_event_id = m.raw_event_id WHERE m.gmail_connection_id = g.id)::int
 		FROM gmail_connection g LEFT JOIN job j ON j.kind = 'gmail_sync' AND j.household_id = g.household_id AND j.scope = 'gmail:' || g.id
 		WHERE g.household_id = $1 AND g.status <> 'revoked' ORDER BY g.id`, hh, now)
 	if err != nil {
@@ -239,11 +262,12 @@ func ForHousehold(ctx context.Context, q db.Q, hh int64, now time.Time) (Health,
 		synced, lastMail    *time.Time
 		jobOK               *bool
 		count               int
+		alerts, alertsExt   int // bank alert mails not read yet / waiting for the history reader
 	}
 	boxes, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (box, error) {
 		var b box
 		return b, r.Scan(&b.id, &b.addr, &b.label, &b.member, &b.shared, &b.status, &b.reason, &b.synced, &b.backfill,
-			&b.jobOK, &b.jobErr, &b.lastMail, &b.count)
+			&b.jobOK, &b.jobErr, &b.lastMail, &b.count, &b.alerts, &b.alertsExt)
 	})
 	if err != nil {
 		return h, err
@@ -268,6 +292,14 @@ func ForHousehold(ctx context.Context, q db.Q, hh int64, now time.Time) (Health,
 			s.State, s.Detail = Stale, "Last read "+ago(now, *b.synced)
 		default:
 			s.Detail = fmt.Sprintf("Read %s · %d kept in the last 7 days", ago(now, *b.synced), c)
+		}
+		if b.alerts > 0 {
+			n := b.alerts
+			s.Unread = &n
+			s.Detail += fmt.Sprintf(" · %d bank alerts not read yet", n)
+		}
+		if b.alertsExt > 0 {
+			s.Detail += fmt.Sprintf(" · %d old alerts waiting for the history reader", b.alertsExt)
 		}
 		if b.label != "" {
 			s.Detail = b.label + " · " + s.Detail
