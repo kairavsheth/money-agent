@@ -207,6 +207,25 @@ func TestContractNoteChecks(t *testing.T) {
 	if !errors.Is(err, invest.ErrBadDocument) || !strings.Contains(err.Error(), "client code") {
 		t.Fatalf("another account's note must be refused: %v", err)
 	}
+	// A demat account registered from a CAS carries its BO ID, not the client code: a masked PAN
+	// that fits the owner's vouches for the note; one that doesn't still refuses it.
+	other.PAN = "AB******9X"
+	err = db.InTx(f.ctx, f.d.Sys, func(tx pgx.Tx) error {
+		_, err := invest.ImportContractNotes(f.ctx, tx, invest.ContractNoteRequest{HouseholdID: f.hh, ImporterID: f.asha,
+			RegistryID: f.demat.ID, OwnerPAN: "ABQPS1239Z", Data: []byte("z"), File: &contractnote.File{Broker: "synthbroker", Notes: []contractnote.Note{other}}})
+		return err
+	})
+	if !errors.Is(err, invest.ErrBadDocument) {
+		t.Fatalf("a PAN that doesn't fit must not vouch: %v", err)
+	}
+	err = db.InTx(f.ctx, f.d.Sys, func(tx pgx.Tx) error {
+		_, err := invest.ImportContractNotes(f.ctx, tx, invest.ContractNoteRequest{HouseholdID: f.hh, ImporterID: f.asha,
+			RegistryID: f.demat.ID, OwnerPAN: "ABQPS1239X", Data: []byte("z"), File: &contractnote.File{Broker: "synthbroker", Notes: []contractnote.Note{other}}})
+		return err
+	})
+	if err != nil {
+		t.Fatalf("the owner's PAN vouches for a note whose client code isn't the account's number: %v", err)
+	}
 }
 
 // approveSeeds cites synthetic source text on the draft seeds a run needs and activates them, as

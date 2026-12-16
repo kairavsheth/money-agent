@@ -86,7 +86,10 @@ func ImportContractNotes(ctx context.Context, q db.Q, req ContractNoteRequest) (
 		return nil, fmt.Errorf("%w: contract notes go to a demat account, not a %s account", ErrBadDocument, kind)
 	}
 	for _, n := range f.Notes {
-		if last4 != nil && n.ClientCode != "" && !strings.HasSuffix(digitsOf(n.ClientCode), *last4) {
+		// A demat account registered from a depository statement carries its BO ID, not the
+		// broker's client code; there the note's PAN, matching the owner's, vouches for it.
+		if last4 != nil && n.ClientCode != "" && !strings.HasSuffix(digitsOf(n.ClientCode), *last4) &&
+			!panFits(n.PAN, req.OwnerPAN) {
 			return nil, fmt.Errorf("%w: contract note %s is for client code %s, not this account (ending %s)",
 				ErrBadDocument, n.ContractNo, n.ClientCode, *last4)
 		}
@@ -298,6 +301,20 @@ func chargeComponent(kind string) string {
 		return "Other-Charges"
 	}
 	return ledger.Component(kind)
+}
+
+// panFits compares a PAN as printed, possibly masked ("AB******9X"), with the owner's full PAN.
+func panFits(printed, full string) bool {
+	printed, full = strings.ToUpper(strings.TrimSpace(printed)), strings.ToUpper(strings.TrimSpace(full))
+	if printed == "" || len(printed) != len(full) || strings.Count(printed, "*") > 6 {
+		return false
+	}
+	for i := range printed {
+		if printed[i] != '*' && printed[i] != full[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func digitsOf(s string) string {

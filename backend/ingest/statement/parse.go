@@ -36,6 +36,9 @@ type Statement struct {
 	SkippedLeading  int
 	SkippedTrailing int
 	Warnings        []string
+	// Parts are the other accounts of a combined statement (one file, several accounts), each read
+	// on its own; this statement is the first.
+	Parts []*Statement
 }
 
 // ErrNotAStatement is returned (wrapped) when no transaction table can be found.
