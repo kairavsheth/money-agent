@@ -47,8 +47,10 @@ var (
 	cardCreditRe = regexp.MustCompile(`(?i)\b(?:reversal|refund)\b.{0,80}?\b(?:initiated\s+to|on)\s+(?:your\s+)?[a-z ]{0,20}?\bbank\s+credit\s+card\b`)
 	// A refund someone is still waiting for, not one started ("Refund Details Requested from Airline –
 	// Update Awaited").
-	notYetRe = regexp.MustCompile(`(?i)\b(?:update\s+awaited|awaiting|yet\s+to\s+be\s+(?:initiated|processed)|details\s+requested)\b`)
-	failedRe = regexp.MustCompile(`(?i)\b(?:failed|unsuccessful|declined|not\s+successful|could\s+not\s+be\s+(?:processed|completed))\b`)
+	// "Update awaited" in a subject, but the body quotes the merchant: the refund was processed.
+	refundProcessedRe = regexp.MustCompile(`(?i)\brefund\b.{0,60}?\b(?:has\s+been|was|is)\s+(?:successfully\s+)?(?:processed|initiated|issued)\b`)
+	notYetRe          = regexp.MustCompile(`(?i)\b(?:update\s+awaited|awaiting|yet\s+to\s+be\s+(?:initiated|processed)|details\s+requested)\b`)
+	failedRe          = regexp.MustCompile(`(?i)\b(?:failed|unsuccessful|declined|not\s+successful|could\s+not\s+be\s+(?:processed|completed))\b`)
 	// A failed payment owes a refund only when money left the account (or a refund is promised): a
 	// card declined at the counter moved nothing.
 	moneyLeftRe = regexp.MustCompile(`(?i)\b(?:debited|deducted|will\s+be\s+(?:refunded|reversed|credited)|be\s+(?:refunded|reversed))\b`)
@@ -102,7 +104,8 @@ func Detect(text string) (Signal, bool) {
 		}
 	case doneRe.MatchString(text) && !strings.Contains(strings.ToLower(text), "will be"):
 		return s, false
-	case cardCreditRe.MatchString(text) || notYetRe.MatchString(text) || conditionalRe.MatchString(text):
+	case cardCreditRe.MatchString(text) || conditionalRe.MatchString(text) ||
+		notYetRe.MatchString(text) && !refundProcessedRe.MatchString(text):
 		return s, false
 	case failedRe.MatchString(text) && moneyLeftRe.MatchString(text):
 		s.Kind = SignalFailed

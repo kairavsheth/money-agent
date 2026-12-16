@@ -11,11 +11,11 @@ UPDATE obligation SET status = 'closed', closed_at = now(),
     escalation = escalation || '{"closed_by":"audit-2026-12-16","why":"credit already in the books"}'::jsonb
   WHERE household_id = 1 AND kind = 'refund' AND id IN (110, 111, 112, 76, 267, 342, 31, 40)
     AND status IN ('open', 'escalated');
---   Never owed: "Update Awaited" airline mail, HDFC ₹899 (same refund as Rezoni's), Swiggy's
+--   Never owed: HDFC ₹899 (same refund as Rezoni's), Swiggy's
 --   "if debited" notice, Tivoli (no debit left), ₹1 (too small to chase).
 UPDATE obligation SET status = 'cancelled', closed_at = now(),
     escalation = escalation || '{"closed_by":"audit-2026-12-16","why":"not a refund owed"}'::jsonb
-  WHERE household_id = 1 AND kind = 'refund' AND id IN (59, 39, 22, 145, 3)
+  WHERE household_id = 1 AND kind = 'refund' AND id IN (39, 22, 145, 3)
     AND status IN ('open', 'escalated');
 
 -- "Subscriptions" that aren't: SI money transfer, BEST autopay that was disabled, FASTag top-up
@@ -82,7 +82,7 @@ UPDATE inbox_item i SET status = 'resolved', resolved_at = now()
 --   two Paras "sold more than bought" cards the buys on record already cover.
 UPDATE inbox_item SET status = 'resolved', resolved_at = now()
   WHERE household_id = 1 AND status = 'open' AND id IN (
-    1919, 2539, 2541, 2542, 2544,
+    1919, 2539, 2542, 2544,
     573, 1652, 2540, 2543, 5608,
     1323, 1325,
     1477, 1169,
