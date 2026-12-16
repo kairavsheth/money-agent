@@ -572,3 +572,20 @@ func TestOldRefundOnAnotherMembersAccount(t *testing.T) {
 		}
 	}
 }
+
+// A merchant's refund to a card that a card bill counted as a payment (prod: Rezoni ₹899 on 5774): once
+// the bill is settled, the refund it names takes the credit back.
+func TestRefundTakesCreditFromSettledCardBill(t *testing.T) {
+	e := setup(t)
+	e.sms("Statement for Synthetic Card Credit Card ending XX4417 generated. Total Amt Due: Rs.500.00, Min Amt Due: Rs.100.00. Pay by 20-Nov-2026.", at(2026, 11, 1))
+	e.post(e.cardAcc, day(2026, 11, 4), 50000, "ACME STORES REFUND")
+	e.run(at(2026, 11, 5))
+	if os := e.obligations(oblig.CardBill); len(os) != 1 || os[0].status != "closed" {
+		t.Fatalf("bill %+v", os)
+	}
+	e.sms(failedSMS, at(2026, 11, 2)) // read late
+	e.run(at(2026, 11, 6))
+	if os := e.obligations(oblig.Refund); len(os) != 1 || os[0].status != "closed" {
+		t.Fatalf("refund %+v", os)
+	}
+}
