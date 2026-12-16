@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/kairavsheth/money-agent/backend/attrib"
 	"github.com/kairavsheth/money-agent/backend/cardpay"
 	"github.com/kairavsheth/money-agent/backend/db"
 	"github.com/kairavsheth/money-agent/backend/ingest/statement"
@@ -28,6 +29,7 @@ type Row struct {
 	Ref         string
 	Paise       int64
 	Balance     *int64 // statement's running balance as printed (positive = in credit / amount owed on a card)
+	Holder      string // a card statement's holder column: the add-on cardholder's name, else empty
 }
 
 // ParseStatement reads a statement export (any text layout, .xlsx, .xls or an HTML table; see package
@@ -61,7 +63,7 @@ func statementRows(st *statement.Statement) []Row {
 			continue
 		}
 		rows = append(rows, Row{Line: i + 1, Date: t.Date, Description: t.Particulars, Ref: t.Reference,
-			Paise: t.Paise, Balance: t.Balance})
+			Paise: t.Paise, Balance: t.Balance, Holder: t.CardHolder})
 	}
 	return rows
 }
@@ -272,9 +274,14 @@ func ImportStatement(ctx context.Context, q db.Q, req ImportRequest) (ImportResu
 		}
 	}
 
+	addOns, err := addOnHolders(ctx, q, req, kind, rows)
+	if err != nil {
+		return res, err
+	}
 	seen := map[string]int{}
 	var clearing int64
 	for _, r := range rows {
+		addOn := addOns[r.Holder] // the add-on holder, nil for the card owner
 		key := lineKey(r, seen)
 		ks := sha256.Sum256([]byte(key))
 		// The key holds the unredacted narration, so only its hash is stored.
@@ -326,6 +333,15 @@ func ImportStatement(ctx context.Context, q db.Q, req ImportRequest) (ImportResu
 			ORDER BY abs(occurred_on - $6::date), id LIMIT 1)`,
 			entryID, req.HouseholdID, req.RegistryID, abs(r.Paise), direction(r.Paise), r.Date); err != nil {
 			return res, fmt.Errorf("line %d: %w", r.Line, err)
+		}
+		if addOn != nil && r.Paise < 0 {
+			// An add-on card's line: billed on this card, spent by the add-on holder. The holder's own
+			// phone capture of it is linked by LinkAddOnCaptures, which can see the holder's cards.
+			m := *addOn
+			if err := attrib.Record(ctx, q, req.HouseholdID, entryID, req.RegistryID,
+				attrib.Facts{SpentBy: &m, Inferred: map[string]string{"spent_by": "addon_holder"}}, nil, false); err != nil {
+				return res, fmt.Errorf("line %d: %w", r.Line, err)
+			}
 		}
 		res.RowsNew++
 	}
@@ -416,6 +432,101 @@ func direction(paise int64) string {
 		return "debit"
 	}
 	return "credit"
+}
+
+// addOnHolders resolves a card statement's holder names to members other than the card's owner. A
+// name matches the member whose display name is its first word ("Kairav Nitin Sheth" is Kairav).
+func addOnHolders(ctx context.Context, q db.Q, req ImportRequest, kind string, rows []Row) (map[string]*int64, error) {
+	out := map[string]*int64{}
+	if kind != "card" {
+		return out, nil
+	}
+	names := map[string]bool{}
+	for _, r := range rows {
+		if r.Holder != "" {
+			names[r.Holder] = true
+		}
+	}
+	if len(names) == 0 {
+		return out, nil
+	}
+	var owner int64
+	if err := q.QueryRow(ctx, `SELECT legal_owner_member_id FROM account_registry WHERE id = $1`, req.RegistryID).Scan(&owner); err != nil {
+		return nil, err
+	}
+	type mem struct {
+		ID   int64
+		Name string
+	}
+	rs, err := q.Query(ctx, `SELECT id, display_name FROM member WHERE household_id = $1`, req.HouseholdID)
+	if err != nil {
+		return nil, err
+	}
+	members, err := pgx.CollectRows(rs, pgx.RowToStructByPos[mem])
+	if err != nil {
+		return nil, err
+	}
+	for name := range names {
+		// The first name decides ("Kairav Nitin Sheth" carries his father's name too); failing that,
+		// a name that has exactly one member's display name in it.
+		words := strings.Fields(strings.ToLower(name))
+		var first, anyWord []int64
+		for _, m := range members {
+			dn := strings.ToLower(strings.TrimSpace(m.Name))
+			if dn == "" || len(words) == 0 {
+				continue
+			}
+			if words[0] == dn {
+				first = append(first, m.ID)
+			}
+			if slices.Contains(words, dn) {
+				anyWord = append(anyWord, m.ID)
+			}
+		}
+		hit := first
+		if len(hit) == 0 {
+			hit = anyWord
+		}
+		if len(hit) == 1 && hit[0] != owner {
+			out[name] = &hit[0]
+		}
+	}
+	return out, nil
+}
+
+// LinkAddOnCaptures links an add-on holder's phone captures, still waiting on their own card, to
+// the add-on lines of the primary card's statement (attributed to them on import): same amount
+// and direction within three days. The capture's answer then categorises the statement's entry
+// instead of posting the spend a second time. It runs with the system connection, since the
+// statement's member can't see the holder's cards.
+func LinkAddOnCaptures(ctx context.Context, q db.Q) (int64, error) {
+	tag, err := q.Exec(ctx, `
+		WITH lines AS (
+			SELECT e.id AS entry_id, e.household_id, e.entry_date, a.spent_by_member_id AS holder,
+			       abs(po.amount_paise) AS paise, src.institution
+			FROM txn_attribution a
+			JOIN journal_entry e ON e.id = a.entry_id
+			JOIN account_registry src ON src.id = a.paid_from_registry_id
+			JOIN posting po ON po.entry_id = e.id AND po.account_id = src.account_id
+			WHERE a.inferred->>'spent_by' = 'addon_holder'
+			  AND NOT EXISTS (SELECT 1 FROM txn_proposal x WHERE x.entry_id = e.id)
+		), pick AS (
+			SELECT DISTINCT ON (p.id) p.id AS proposal_id, l.entry_id
+			FROM lines l
+			JOIN account_registry ar ON ar.household_id = l.household_id AND ar.kind = 'card'
+			  AND ar.legal_owner_member_id = l.holder AND ar.institution = l.institution
+			JOIN txn_proposal p ON p.registry_id = ar.id AND p.household_id = l.household_id
+			  AND p.status = 'pending' AND p.entry_id IS NULL AND p.direction = 'debit'
+			  AND p.amount_paise = l.paise AND p.occurred_on BETWEEN l.entry_date - 3 AND l.entry_date + 3
+			ORDER BY p.id, abs(p.occurred_on - l.entry_date), l.entry_id
+		), one AS (
+			SELECT DISTINCT ON (entry_id) entry_id, proposal_id FROM pick ORDER BY entry_id, proposal_id
+		)
+		UPDATE txn_proposal p SET entry_id = one.entry_id FROM one WHERE p.id = one.proposal_id`)
+	if err != nil {
+		return 0, err
+	}
+	return tag.RowsAffected(), nil
 }
 
 // linkCaptured finds an entry the member already posted from a capture for this line: same account
