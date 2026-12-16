@@ -31,8 +31,24 @@ var (
 	// A recurring debit was registered or charged.
 	mandateRe = regexp.MustCompile(`(?i)\b(?:e-?mandate|auto\s?pay|standing\s+instruction|nach\s+mandate|si\s+(?:registered|set\s?up|created)|recurring\s+(?:payment|mandate|debit))\b`)
 	// Words that mean the mandate is not (or no longer) running.
-	mandateOffRe = regexp.MustCompile(`(?i)\b(?:revoked|cancelled|canceled|paused|declined|failed|rejected|unsuccessful|expired|deactivated)\b`)
-	failedRe     = regexp.MustCompile(`(?i)\b(?:failed|unsuccessful|declined|not\s+successful|could\s+not\s+be\s+(?:processed|completed))\b`)
+	mandateOffRe = regexp.MustCompile(`(?i)\b(?:revoked|cancelled|canceled|paused|declined|failed|rejected|unsuccessful|expired|deactivated|disabled|deleted|stopped|discontinued|de-?registered)\b`)
+	// Not a charge to expect every month: a FASTag or wallet topped up when it runs low ("Rs.1000
+	// added to your FASTag via standing instruction"), or money moved to an account by standing
+	// instruction ("Standing Instruction for Money Transfer to A/c XX8782"): prod 2026-12-16.
+	notSubscriptionRe = regexp.MustCompile(`(?i)\bfastag\b|\badded\s+to\s+your\b|\btop[\s-]?up\b|\bauto[\s-]?recharge\b|\b(?:money\s+)?transfer\s+to\s+a/?c\b|\bto\s+a/c\s+(?:no\.?\s*)?x`)
+	// A refund only if money left: "Any amount if debited will be refunded", "In case your money has
+	// been debited, it will be credited" (Swiggy, Razorpay). Such a notice is a failed payment; it
+	// owes a refund only when the household has the debit (FromMessage, debitBefore).
+	conditionalRe = regexp.MustCompile(`(?i)\b(?:if|in\s+case)\b[^.\n]{0,60}?\b(?:debited|deducted)\b`)
+	// The bank telling a card holder a merchant's credit is on its way to the card ("A transaction
+	// reversal of Rs. 728.00 has been initiated to your HDFC Bank Credit Card", "Refund initiated: Amt:
+	// Rs.899.00 on HDFC Bank Credit Card 5774"): the credit itself is the card's next line, nothing to
+	// chase (prod 2026-12-16: seven such refunds sat open while their credits were already booked).
+	cardCreditRe = regexp.MustCompile(`(?i)\b(?:reversal|refund)\b.{0,80}?\b(?:initiated\s+to|on)\s+(?:your\s+)?[a-z ]{0,20}?\bbank\s+credit\s+card\b`)
+	// A refund someone is still waiting for, not one started ("Refund Details Requested from Airline –
+	// Update Awaited").
+	notYetRe = regexp.MustCompile(`(?i)\b(?:update\s+awaited|awaiting|yet\s+to\s+be\s+(?:initiated|processed)|details\s+requested)\b`)
+	failedRe = regexp.MustCompile(`(?i)\b(?:failed|unsuccessful|declined|not\s+successful|could\s+not\s+be\s+(?:processed|completed))\b`)
 	// A failed payment owes a refund only when money left the account (or a refund is promised): a
 	// card declined at the counter moved nothing.
 	moneyLeftRe = regexp.MustCompile(`(?i)\b(?:debited|deducted|will\s+be\s+(?:refunded|reversed|credited)|be\s+(?:refunded|reversed))\b`)
@@ -59,6 +75,11 @@ var partyStop = map[string]bool{
 	"standing": true, "instruction": true, "registered": true, "debited": true, "credited": true, "monthly": true,
 	"yearly": true, "please": true, "contact": true, "info": true, "not": true, "be": true, "can": true, "starting": true, "start": true, "plan": true,
 	"booking": true, "id": true, "source": true, "created": true, "activated": true,
+	// Words of the letter around a name, never a name (prod 2026-12-16: "our end It should reflect",
+	// "WhatsApp/Email Thank", "Airline – Update Awaited Dear").
+	"dear": true, "our": true, "it": true, "thank": true, "thanks": true, "whatsapp": true, "email": true,
+	"whatsapp/email": true, "reflect": true, "update": true, "awaited": true, "details": true, "–": true, "-": true,
+	"end": true, "should": true, "sms": true,
 }
 
 // Detect reads a redacted bank SMS or notification for a failed payment owed back, a refund
@@ -66,7 +87,9 @@ var partyStop = map[string]bool{
 func Detect(text string) (Signal, bool) {
 	var s Signal
 	switch {
-	case mandateRe.MatchString(text) && !mandateOffRe.MatchString(text):
+	case mandateRe.MatchString(text) && (mandateOffRe.MatchString(text) || notSubscriptionRe.MatchString(text)):
+		return s, false
+	case mandateRe.MatchString(text):
 		s.Kind = SignalMandate
 		s.Recurrence = "monthly"
 		if yearlyRe.MatchString(text) {
@@ -78,6 +101,8 @@ func Detect(text string) (Signal, bool) {
 			}
 		}
 	case doneRe.MatchString(text) && !strings.Contains(strings.ToLower(text), "will be"):
+		return s, false
+	case cardCreditRe.MatchString(text) || notYetRe.MatchString(text) || conditionalRe.MatchString(text):
 		return s, false
 	case failedRe.MatchString(text) && moneyLeftRe.MatchString(text):
 		s.Kind = SignalFailed

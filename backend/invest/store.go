@@ -338,6 +338,17 @@ func Rebuild(ctx context.Context, q db.Q, poolID, instrumentID int64) error {
 		s.cost += d.CostPaise
 	}
 	short := map[int64]Short{}
+	// A sale the records now cover (its earlier contract notes were read since) is no longer short.
+	shortIDs := make([]int64, 0, len(res.Shorts))
+	for _, s := range res.Shorts {
+		shortIDs = append(shortIDs, s.TradeID)
+	}
+	if _, err := q.Exec(ctx, `UPDATE inbox_item SET status = 'resolved', resolved_at = now()
+		WHERE household_id = $1 AND kind = 'missing_acquisition' AND status = 'open'
+		  AND (payload->>'pool_id')::bigint = $2 AND (payload->>'instrument_id')::bigint = $3
+		  AND NOT ((payload->>'trade_id')::bigint = ANY($4))`, p.HouseholdID, poolID, instrumentID, shortIDs); err != nil {
+		return err
+	}
 	for _, s := range res.Shorts {
 		short[s.TradeID] = s
 		owner := p.OwnerID
@@ -418,41 +429,55 @@ func mustOwner(ctx context.Context, q db.Q, p Pool) string {
 	return n
 }
 
-// checkHoldings compares every statement holding recorded for the pool with the units the trades
-// leave on that date. A difference opens an inbox item; it is never fixed by inventing a trade.
+// checkHoldings compares each statement holding with the one before it: the units should have moved
+// by exactly the trades recorded in between. The first statement is where the records start (history
+// is read from a date, so units bought before then are simply there), and a change with no trade on
+// record in between is activity the records never saw (a SIP allotment, a bonus, a transfer), not a
+// question for a security the records don't trade (a fund bought by SIP, shares held from before).
+// For a security the records do trade, a change the trades between two statements don't explain is
+// asked, once per security (the newest such gap); a question the statements no longer raise comes
+// down. Prod 2026-12-16 had 696 open, nearly all statements compared with empty records.
 func checkHoldings(ctx context.Context, q db.Q, p Pool, instrumentID int64, instName string, trades []Trade) error {
-	rows, err := q.Query(ctx, `SELECT as_of, qty::text, opening FROM holding_assertion WHERE pool_id = $1 AND instrument_id = $2
-		ORDER BY as_of, opening DESC`,
-		p.ID, instrumentID)
+	rows, err := q.Query(ctx, `SELECT as_of, qty::text FROM holding_assertion WHERE pool_id = $1 AND instrument_id = $2
+		ORDER BY as_of, opening DESC`, p.ID, instrumentID)
 	if err != nil {
 		return err
 	}
 	type assertion struct {
-		asOf    time.Time
-		qty     string
-		opening bool
+		asOf time.Time
+		qty  string
 	}
 	var as []assertion
 	for rows.Next() {
 		var a assertion
-		if err := rows.Scan(&a.asOf, &a.qty, &a.opening); err != nil {
+		if err := rows.Scan(&a.asOf, &a.qty); err != nil {
 			rows.Close()
 			return err
+		}
+		if len(as) > 0 && as[len(as)-1].asOf.Equal(a.asOf) {
+			continue // the opening and closing line of one day: the opening one came first
 		}
 		as = append(as, a)
 	}
 	rows.Close()
-	// Units a statement opened with, bought before any record here, are already an inbox item
-	// (missing_acquisition); later balances are compared net of them, so they are not reported twice.
-	offset := new(big.Rat)
-	for i, a := range as {
-		want, err := Qty(a.qty)
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	keep := ""
+	var item *inbox.Item
+	for i := 1; i < len(as); i++ {
+		prev, cur := as[i-1], as[i]
+		before, err := Qty(prev.qty)
 		if err != nil {
 			return err
 		}
-		have := new(big.Rat)
+		want, err := Qty(cur.qty)
+		if err != nil {
+			return err
+		}
+		have := new(big.Rat).Set(before)
 		for _, t := range trades {
-			if t.Date.After(a.asOf) {
+			if !t.Date.After(prev.asOf) || t.Date.After(cur.asOf) {
 				continue
 			}
 			if t.Side == "buy" {
@@ -461,21 +486,26 @@ func checkHoldings(ctx context.Context, q db.Q, p Pool, instrumentID int64, inst
 				have.Sub(have, t.Qty)
 			}
 		}
-		if a.opening && i == 0 {
-			offset.Sub(want, have)
-			continue
-		}
-		want.Sub(want, offset)
-		if have.Cmp(want) == 0 {
+		if len(trades) == 0 || have.Cmp(want) == 0 {
 			continue
 		}
 		owner := p.OwnerID
-		if _, err := inbox.Open(ctx, q, inbox.Item{HouseholdID: p.HouseholdID, MemberID: &owner, Kind: "holdings_mismatch",
-			DedupeKey: fmt.Sprintf("holdings_mismatch:%d:%d:%s:%s", p.ID, instrumentID, a.asOf.Format("2006-01-02"), QtyText(have)),
-			Title: fmt.Sprintf("%s: the statement shows %s units of %s on %s, the records %s",
-				p.Label, QtyText(want), instName, a.asOf.Format("2 Jan 2006"), QtyText(have)),
-			Payload: map[string]any{"pool_id": p.ID, "instrument_id": instrumentID, "as_of": a.asOf.Format("2006-01-02"),
-				"statement_qty": QtyText(want), "records_qty": QtyText(have)}}); err != nil {
+		keep = fmt.Sprintf("holdings_mismatch:%d:%d:%s:%s", p.ID, instrumentID, cur.asOf.Format("2006-01-02"), QtyText(have))
+		item = &inbox.Item{HouseholdID: p.HouseholdID, MemberID: &owner, Kind: "holdings_mismatch", DedupeKey: keep,
+			Title: fmt.Sprintf("%s: the statement shows %s units of %s on %s; the %s on %s and the trades since make it %s",
+				p.Label, QtyText(want), instName, cur.asOf.Format("2 Jan 2006"), QtyText(before), prev.asOf.Format("2 Jan"), QtyText(have)),
+			Payload: map[string]any{"pool_id": p.ID, "instrument_id": instrumentID, "as_of": cur.asOf.Format("2006-01-02"),
+				"previous_as_of": prev.asOf.Format("2006-01-02"), "previous_qty": QtyText(before),
+				"statement_qty": QtyText(want), "records_qty": QtyText(have)}}
+	}
+	if _, err := q.Exec(ctx, `UPDATE inbox_item SET status = 'resolved', resolved_at = now()
+		WHERE household_id = $1 AND kind = 'holdings_mismatch' AND status = 'open'
+		  AND (payload->>'pool_id')::bigint = $2 AND (payload->>'instrument_id')::bigint = $3 AND dedupe_key <> $4`,
+		p.HouseholdID, p.ID, instrumentID, keep); err != nil {
+		return err
+	}
+	if item != nil {
+		if _, err := inbox.Open(ctx, q, *item); err != nil {
 			return err
 		}
 	}

@@ -127,6 +127,9 @@ func ReviewSubscriptions(ctx context.Context, sys *pgxpool.Pool, hh int64, now t
 	}
 	askedUnused := map[int64]bool{}
 	for i, s := range subs {
+		if oblig.IsInvestment(s.name) {
+			continue // a SIP is saving, not a subscription to drop
+		}
 		decided := s.verdict != nil
 		// A trial about to turn paid that the member hasn't decided on.
 		if s.trialEnds != nil && !decided {

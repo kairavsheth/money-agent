@@ -3,6 +3,7 @@ package oblig
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -127,6 +128,9 @@ func DetectSubscriptions(ctx context.Context, q db.Q, hh int64, now time.Time) (
 			continue
 		}
 		last := run[len(run)-1]
+		if investmentRe.MatchString(last.name + " " + last.Text) {
+			continue // a SIP or a broker pay-in is saving, not a subscription (prod 2026-12-16: NJ ₹5,000 a month)
+		}
 		next := nextPeriod(last.Date, rec)
 		if t.After(next.AddDate(0, 0, missedAfterDays)) {
 			continue // it stopped: the next charge is long overdue
@@ -173,6 +177,13 @@ func DetectSubscriptions(ctx context.Context, q db.Q, hh int64, now time.Time) (
 	}
 	return opened, nil
 }
+
+// investmentRe: payees whose monthly debits are investments (SIPs, broker and fund pay-ins), never
+// subscriptions to cancel.
+var investmentRe = regexp.MustCompile(`(?i)\b(?:sip|mutual\s*funds?|nj\s*ind(?:ia|ta)|njindia|groww|zerodha|kuvera|upstox|angel\s*one|icici\s*direct|amc|invest(?:ment|ments)?|nps|ppf|recurring\s+deposit|fixed\s+deposit|insurance|lic)\b`)
+
+// IsInvestment: the name is an investment payee (a SIP, a broker or fund pay-in, a premium).
+func IsInvestment(name string) bool { return investmentRe.MatchString(name) }
 
 // covered: an open subscription already expects this merchant's charges.
 func covered(open []row, d debit) bool {

@@ -462,7 +462,7 @@ func shortCards(ctx context.Context, q db.Q, hh int64, now time.Time) (int, erro
 		if err != nil {
 			return n, err
 		}
-		short := f.ShortPaise > 0 && daysApart(f.ShortOn, ymd(today)) <= shortWithin
+		short := f.ShortPaise > 0 && daysApart(f.ShortOn, ymd(today)) <= shortWithin && !f.Unanchored
 		key := fmt.Sprintf("forecast_short:%d:%s", m, f.ShortOn)
 		// Older shortfall cards that no longer hold (or moved to another day) resolve.
 		if _, err := q.Exec(ctx, `UPDATE inbox_item SET status = 'resolved', resolved_at = now()
