@@ -195,9 +195,18 @@ func ImportContractNotes(ctx context.Context, q db.Q, req ContractNoteRequest) (
 			postings = append(postings, ledger.Posting{AccountID: acc, Paise: p, Memo: kind})
 			net -= p
 		}
-		if n.NetObligation != nil && abs64(*n.NetObligation-net) > 5 {
-			return nil, fmt.Errorf("%w: contract note %s: the trades and charges come to %s, the note prints %s",
-				ErrBadDocument, n.ContractNo, rupees(net), rupees(*n.NetObligation))
+		if n.NetObligation != nil {
+			diff := *n.NetObligation - net
+			if abs64(diff) > roundingSlack(n.Trades) {
+				return nil, fmt.Errorf("%w: contract note %s: the trades and charges come to %s, the note prints %s",
+					ErrBadDocument, n.ContractNo, rupees(net), rupees(*n.NetObligation))
+			}
+			// Within rounding: the broker's printed figure is what moved, so the first trade absorbs
+			// the paise and the clearing account carries the note's own net.
+			if diff != 0 && len(n.Trades) > 0 {
+				postings[0].Paise -= diff
+				net += diff
+			}
 		}
 		postings = append(postings, ledger.Posting{AccountID: pool.ClearingID, Paise: net})
 		// Merge postings per account so a note with many lines stays readable.
@@ -315,6 +324,19 @@ func panFits(printed, full string) bool {
 		}
 	}
 	return true
+}
+
+// roundingSlack is how far, in paise, a note's printed net may sit from its trades and charges:
+// 5 paise, plus half a paisa per unit for each trade whose price is printed to two decimals (the
+// trade value is quantity x printed price, so a price rounded to the paisa drifts with quantity).
+func roundingSlack(trades []contractnote.Trade) int64 {
+	slack := int64(5)
+	for _, t := range trades {
+		if t.Rate%100 == 0 {
+			slack += (t.Qty + 1) / 2
+		}
+	}
+	return slack
 }
 
 func digitsOf(s string) string {
