@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -22,9 +23,11 @@ const (
 	CountsNotTransfer = "not_transfer" // a purchase paired with an unrelated credit: undo the pair
 )
 
-// Answer records what a transfer was. member must own (or, for the family pool, be the admin of)
-// one of its two accounts. "not_transfer" undoes the pair: both sides go back to being asked about.
-func Answer(ctx context.Context, q db.Q, hh, member int64, admin bool, transferID int64, counts string, now time.Time) error {
+// Answer records what a transfer was: a purpose's key (Purposes), or the older "owed" and
+// "support". note keeps the member's own words ("Something else" needs them). member must own (or,
+// for the family pool, be the admin of) one of its two accounts. "not_transfer" undoes the pair:
+// both sides go back to being asked about.
+func Answer(ctx context.Context, q db.Q, hh, member int64, admin bool, transferID int64, answer, note string, now time.Time) error {
 	var from, to int64
 	var fromFam, toFam bool
 	err := q.QueryRow(ctx, `SELECT fr.legal_owner_member_id, fr.is_family_account, tr.legal_owner_member_id, tr.is_family_account
@@ -40,16 +43,25 @@ func Answer(ctx context.Context, q db.Q, hh, member int64, admin bool, transferI
 	if !party(from, fromFam) && !party(to, toFam) && !admin {
 		return ErrNoTransfer
 	}
-	switch counts {
-	case CountsOwed, CountsSupport:
-		_, err := q.Exec(ctx, `UPDATE household_transfer SET counts = $2, counts_by_member_id = $3, counts_at = $4 WHERE id = $1`,
-			transferID, counts, member, now)
-		return err
-	case CountsNotTransfer:
+	if answer == CountsNotTransfer {
 		return Unpair(ctx, q, hh, transferID, &member)
 	}
-	return fmt.Errorf("counts must be owed, support or not_transfer")
+	p, ok := PurposeOf(answer)
+	if !ok {
+		return fmt.Errorf("%w: %q", ErrBadAnswer, answer)
+	}
+	note = strings.TrimSpace(note)
+	if len(note) > 200 {
+		note = note[:200]
+	}
+	_, err = q.Exec(ctx, `UPDATE household_transfer SET counts = $2, purpose = NULLIF($3, ''), counts_note = NULLIF($4, ''),
+		counts_by_member_id = $5, counts_at = $6 WHERE id = $1`,
+		transferID, p.Counts, p.Key, note, member, now)
+	return err
 }
+
+// ErrBadAnswer: the answer is none of the purposes.
+var ErrBadAnswer = errors.New("not a transfer answer")
 
 // Unpair undoes a transfer pair: each side's money leaves the clearing account for Uncategorized
 // (a reclassified statement line has its reclass reversed), a phone proposal goes back to pending

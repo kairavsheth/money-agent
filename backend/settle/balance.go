@@ -33,7 +33,9 @@ type Line struct {
 	FromMember  int64  `json:"from_member_id"` // 0: the family pool
 	ToMember    int64  `json:"to_member_id"`
 	TransferID  int64  `json:"transfer_id,omitempty"`
-	Counts      string `json:"counts,omitempty"` // a transfer: owed, support, or empty while unanswered
+	Counts      string `json:"counts,omitempty"`  // a transfer: owed, support, family, none, or empty while unanswered
+	Purpose     string `json:"purpose,omitempty"` // what a member said it was (settle.Purposes); empty for an older "owed"
+	Note        string `json:"note,omitempty"`    // the member's own words with the answer
 	SpentFor    string `json:"spent_for,omitempty"`
 }
 
@@ -52,6 +54,21 @@ type Report struct {
 	// Unanswered: transfers between members nobody has said are owed or support yet. They count in
 	// no balance until someone answers.
 	Unanswered []Line `json:"unanswered"`
+	// said: what members said earlier transfers from one member to another were, [from, to] ->
+	// purposes oldest first, for the order of the answers offered next.
+	said map[[2]int64][]string
+}
+
+// Suggest orders the answers to offer for an unanswered transfer (SuggestPurposes): this pair's
+// earlier answers, then paying back when the sender owes the receiver.
+func (r Report) Suggest(ln Line) []string {
+	owes := false
+	for _, b := range r.Balances {
+		if b.Debtor == ln.FromMember && b.Creditor == ln.ToMember {
+			owes = true
+		}
+	}
+	return SuggestPurposes(r.said[[2]int64{ln.FromMember, ln.ToMember}], owes)
 }
 
 type ledgerOf struct {
@@ -80,12 +97,14 @@ func (l *ledgerOf) add(debtor, creditor, amt int64, ln Line) {
 //     member): reimburse = they owe the owner; allowance = no debt, counted as support; family = the
 //     pool owes the owner. With no policy set, a family account is family-covered and any other
 //     account is reimbursed;
-//   - money moved from one member's account to another's is a loan or paying back (the receiver
-//     owes the sender) or support (no debt), as a member said; until someone says, it counts
-//     nowhere and is listed in Unanswered. Between one member's own accounts it is nothing.
+//   - money moved from one member's account to another's counts as a member said (Purposes): a
+//     loan or paying back (the receiver owes the sender); pocket money, a gift or support (no
+//     debt, listed as support given); money for family expenses (the pool owes the sender, the
+//     receiver owes the pool); their own money or something else (nothing). Until someone says, it
+//     counts nowhere and is listed in Unanswered. Between one member's own accounts it is nothing.
 func Compute(ctx context.Context, q db.Q, hh int64) (Report, error) {
 	l := ledgerOf{owe: map[[2]int64]int64{}, lines: map[[2]int64][]Line{}, allow: map[[2]int64]int64{}}
-	rep := Report{Unanswered: []Line{}}
+	rep := Report{Unanswered: []Line{}, said: map[[2]int64][]string{}}
 	rows, err := q.Query(ctx, `SELECT -p.amount_paise, r.legal_owner_member_id, r.is_family_account,
 		a.spent_by_member_id, a.spent_for, a.spent_for_member_id, sp.mode,
 		a.entry_id, e.entry_date::text, e.narration, ac.name
@@ -166,14 +185,14 @@ func Compute(ctx context.Context, q db.Q, hh int64) (Report, error) {
 	// posted directly between two household accounts (always counted).
 	rows, err = q.Query(ctx, `SELECT t.id, 'transfer', t.out_entry_id, e.entry_date::text, e.narration, t.amount_paise,
 		fr.legal_owner_member_id, fr.is_family_account, fa.name, tr.legal_owner_member_id, tr.is_family_account, ta.name,
-		COALESCE(t.counts, '')
+		COALESCE(t.counts, ''), COALESCE(t.purpose, ''), COALESCE(t.counts_note, '')
 		FROM household_transfer t JOIN journal_entry e ON e.id = t.out_entry_id
 		JOIN account_registry fr ON fr.id = t.from_registry_id JOIN account fa ON fa.id = fr.account_id
 		JOIN account_registry tr ON tr.id = t.to_registry_id JOIN account ta ON ta.id = tr.account_id
 		WHERE t.household_id = $1
 		UNION ALL
 		SELECT 0, 'moved', e.id, e.entry_date::text, e.narration, po.amount_paise,
-		fr.legal_owner_member_id, fr.is_family_account, fa.name, tr.legal_owner_member_id, tr.is_family_account, ta.name, 'owed'
+		fr.legal_owner_member_id, fr.is_family_account, fa.name, tr.legal_owner_member_id, tr.is_family_account, ta.name, 'owed', '', ''
 		FROM journal_entry e
 		JOIN posting po ON po.entry_id = e.id AND po.amount_paise > 0
 		JOIN account_registry tr ON tr.account_id = po.account_id JOIN account ta ON ta.id = tr.account_id
@@ -190,7 +209,7 @@ func Compute(ctx context.Context, q db.Q, hh int64) (Report, error) {
 		var fromFam, toFam bool
 		var ln Line
 		if err := rows.Scan(&ln.TransferID, &ln.Kind, &ln.EntryID, &ln.Date, &ln.Narration, &amt,
-			&from, &fromFam, &ln.From, &to, &toFam, &ln.To, &ln.Counts); err != nil {
+			&from, &fromFam, &ln.From, &to, &toFam, &ln.To, &ln.Counts, &ln.Purpose, &ln.Note); err != nil {
 			rows.Close()
 			return rep, err
 		}
@@ -207,12 +226,26 @@ func Compute(ctx context.Context, q db.Q, hh int64) (Report, error) {
 		if ln.Kind == "moved" {
 			ln.Counts = ""
 		}
+		if ln.Kind == "transfer" && ln.Counts != "" {
+			p := ln.Purpose
+			if p == "" && ln.Counts == CountsOwed {
+				p = "loan"
+			}
+			rep.said[[2]int64{from, to}] = append(rep.said[[2]int64{from, to}], p)
+		}
 		switch {
 		case ln.Kind == "transfer" && ln.Counts == "":
 			ln.AmountPaise = amt
 			rep.Unanswered = append(rep.Unanswered, ln)
-		case ln.Counts == "support":
+		case ln.Counts == CountsSupport:
 			l.allow[[2]int64{from, to}] += amt
+		case ln.Counts == CountsNone:
+			// Their own money handed over, or something else: nobody owes it.
+		case ln.Counts == CountsFamily:
+			// Money to run the house: the sender funded the family pool and the receiver holds it until
+			// spent on the family (which makes the pool owe them back).
+			l.add(Pool, from, amt, ln)
+			l.add(to, Pool, amt, ln)
 		default:
 			// The sender paid the receiver: the receiver owes that much more (or is owed that much less).
 			l.add(to, from, amt, ln)
@@ -283,7 +316,7 @@ func (l *ledgerOf) linesOf(debtor, creditor int64) []Line {
 // For keeps only what concerns one member: their own balances and allowances, and the pool's when
 // they are the admin.
 func (r Report) For(member int64, admin bool) Report {
-	out := Report{Balances: []Balance{}, Allowances: []Allowance{}, Unattributed: r.Unattributed, Unanswered: []Line{}}
+	out := Report{Balances: []Balance{}, Allowances: []Allowance{}, Unattributed: r.Unattributed, Unanswered: []Line{}, said: r.said}
 	mine := func(a, b int64) bool {
 		return a == member || b == member || (admin && (a == Pool || b == Pool))
 	}

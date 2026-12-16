@@ -91,8 +91,11 @@ class ApiClient(
     fun balances(): Balances = call("GET", "/settle/balances", null, null, Balances.serializer())
 
     /** What money moved between two members was: owed (loan or paying back), support, or not_transfer. */
-    fun answerTransfer(transferId: Long, counts: String) {
-        send("POST", "/settle/transfers/$transferId", kotlinx.serialization.json.buildJsonObject { put("counts", kotlinx.serialization.json.JsonPrimitive(counts)) })
+    fun answerTransfer(transferId: Long, counts: String, note: String = "") {
+        send("POST", "/settle/transfers/$transferId", kotlinx.serialization.json.buildJsonObject {
+            put("counts", kotlinx.serialization.json.JsonPrimitive(counts))
+            if (note.isNotBlank()) put("note", kotlinx.serialization.json.JsonPrimitive(note))
+        })
     }
 
     fun inbox(): Inbox = call("GET", "/inbox", null, null, Inbox.serializer())

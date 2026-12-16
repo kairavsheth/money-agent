@@ -15,7 +15,7 @@ import (
 func (e *env) answer(member, transfer int64, counts string) {
 	e.t.Helper()
 	e.sys(func(tx pgx.Tx) error {
-		return settle.Answer(e.ctx, tx, e.hh, member, member == e.dad, transfer, counts, e.base)
+		return settle.Answer(e.ctx, tx, e.hh, member, member == e.dad, transfer, counts, "", e.base)
 	})
 }
 
@@ -77,6 +77,51 @@ func TestBalanceLinesAndTransferAnswers(t *testing.T) {
 		t.Fatalf("allowances: %+v", r.Allowances)
 	}
 
+	// A gift: support given, and the purpose is kept.
+	e.answer(e.priya, xfer, "gift")
+	r = e.compute()
+	wantBalances(t, r, settle.Balance{Debtor: e.priya, Creditor: e.kairav, AmountPaise: 50000})
+	if len(r.Allowances) != 1 || r.Allowances[0].AmountPaise != 20000 {
+		t.Fatalf("gift allowances: %+v", r.Allowances)
+	}
+
+	// Their own money: counts nowhere at all.
+	e.answer(e.priya, xfer, "own_money")
+	r = e.compute()
+	wantBalances(t, r, settle.Balance{Debtor: e.priya, Creditor: e.kairav, AmountPaise: 50000})
+	if len(r.Allowances) != 0 || len(r.Unanswered) != 0 {
+		t.Fatalf("own money: %+v %+v", r.Allowances, r.Unanswered)
+	}
+	// Next time Priya sends Kairav money, their own money is offered first.
+	if got := r.Suggest(settle.Line{FromMember: e.priya, ToMember: e.kairav}); got[0] != "own_money" {
+		t.Fatalf("suggest: %v", got)
+	}
+
+	// For family expenses: Priya funded the family, Kairav holds it. The pool owes Priya, Kairav
+	// owes the pool.
+	e.answer(e.kairav, xfer, "family")
+	r = e.compute()
+	wantBalances(t, r,
+		settle.Balance{Debtor: settle.Pool, Creditor: e.priya, AmountPaise: 20000},
+		settle.Balance{Debtor: e.kairav, Creditor: settle.Pool, AmountPaise: 20000},
+		settle.Balance{Debtor: e.priya, Creditor: e.kairav, AmountPaise: 50000})
+
+	// Paying back, with the member's words kept.
+	e.sys(func(tx pgx.Tx) error {
+		return settle.Answer(e.ctx, tx, e.hh, e.kairav, false, xfer, "paying_back", "for the concert tickets", e.base)
+	})
+	r = e.compute()
+	wantBalances(t, r, settle.Balance{Debtor: e.priya, Creditor: e.kairav, AmountPaise: 30000})
+	if ls := r.Balances[0].Lines; ls[1].Purpose != "paying_back" || ls[1].Note != "for the concert tickets" {
+		t.Fatalf("lines: %+v", ls)
+	}
+	e.sys(func(tx pgx.Tx) error {
+		if err := settle.Answer(e.ctx, tx, e.hh, e.kairav, false, xfer, "bribe", "", e.base); err == nil {
+			t.Fatalf("bad answer taken")
+		}
+		return nil
+	})
+
 	// Someone outside the transfer (not the admin) can't answer it.
 	var other int64
 	e.sys(func(tx pgx.Tx) error {
@@ -89,7 +134,7 @@ func TestBalanceLinesAndTransferAnswers(t *testing.T) {
 		return err
 	})
 	e.sys(func(tx pgx.Tx) error {
-		if err := settle.Answer(e.ctx, tx, e.hh, other, false, xfer, settle.CountsOwed, e.base); err != settle.ErrNoTransfer {
+		if err := settle.Answer(e.ctx, tx, e.hh, other, false, xfer, settle.CountsOwed, "", e.base); err != settle.ErrNoTransfer {
 			t.Fatalf("outsider answered: %v", err)
 		}
 		return nil
