@@ -40,6 +40,28 @@ func ensureRegistry(ctx context.Context, q db.Q, a autoAccount) (regID, accID in
 			}
 			return *r, *acc, nil
 		}
+		// The message named the kind wrong ("deducted from your HDFC Bank account ending in XX9253"
+		// read as a card): the one account the household has with those digits at that bank is it.
+		if a.Kind != "" {
+			var reg, acc int64
+			err := q.QueryRow(ctx, `SELECT r.id, r.account_id FROM account_registry r
+				WHERE r.household_id = $1 AND r.last4 = $2 AND r.archived_at IS NULL AND lower(r.institution) = lower($3)
+				  AND (SELECT count(*) FROM account_registry x WHERE x.household_id = $1 AND x.last4 = $2
+				       AND x.archived_at IS NULL AND lower(x.institution) = lower($3)) = 1`,
+				a.HouseholdID, a.Last4, Institution(a.Sender)).Scan(&reg, &acc)
+			if err == nil {
+				return reg, acc, nil
+			}
+			if !errors.Is(err, pgx.ErrNoRows) {
+				return 0, 0, err
+			}
+		}
+		// Mail from a sender that isn't a bank (a broker, a fund house) quotes client codes and folio
+		// numbers, not account numbers: never a new bank account (prod 2026-12-16: NJ's UCC 1301454
+		// became "Bank-1454").
+		if Institution(a.Sender) == "Bank" && strings.Contains(a.Sender, "@") {
+			return unknownAccount(ctx, q, a.HouseholdID, a.MemberID)
+		}
 		return autoRegister(ctx, q, a)
 	}
 	return unknownAccount(ctx, q, a.HouseholdID, a.MemberID)

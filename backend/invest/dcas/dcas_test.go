@@ -75,6 +75,41 @@ func TestNSDL(t *testing.T) {
 	}
 }
 
+// A CDSL "_TXN" statement lists each ISIN in its transaction part too: those rows are not holdings
+// (prod 2026-12-16: summing them gave HDFC Bank 6,76,262 units).
+func TestCDSLTransactionPartIgnored(t *testing.T) {
+	txt := `
+ CDSL
+ Central Depository Services (India) Limited
+ CONSOLIDATED ACCOUNT STATEMENT (CAS) FOR THE PERIOD FROM 01-10-2026 TO 31-10-2026
+ PAN : ABCDE1234F
+
+ STATEMENT OF TRANSACTIONS FOR THE PERIOD FROM 01-10-2026 TO 31-10-2026
+ BO ID : 1208 1600 12345678
+ DP Name : ZERODHA BROKING LIMITED
+ INE040A01034  HDFC BANK LTD
+ Opening Balance                                     20
+ 08-10-2026  676242  BY CDSL SETTLEMENT     10        30
+ 09-10-2026  INE040A01034  711057 TO CDSL   10        20
+ Closing Balance                                     20
+
+ HOLDING STATEMENT AS ON 31-10-2026
+ BO ID : 1208 1600 12345678
+ INE040A01034  HDFC BANK LTD   20   0   0   20   1,650.00   33,000.00
+ Total                                                    33,000.00
+`
+	st, err := Parse([]byte(txt))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(st.Accounts) != 1 || len(st.Accounts[0].Holdings) != 1 {
+		t.Fatalf("accounts: %+v", st.Accounts)
+	}
+	if h := st.Accounts[0].Holdings[0]; h.ISIN != "INE040A01034" || h.Qty != "20" || h.ValuePaise != 3300000 {
+		t.Fatalf("holding: %+v", h)
+	}
+}
+
 func TestCDSLEmptyAccount(t *testing.T) {
 	txt := `
  CDSL

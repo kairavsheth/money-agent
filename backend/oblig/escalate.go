@@ -177,7 +177,22 @@ func Escalate(ctx context.Context, q db.Q, hh int64, now time.Time) (EscalateRes
 					continue
 				}
 			}
+			// Periods that came due before the subscription was known (a backfill finds a mandate SMS
+			// from April in December) roll on quietly: the history read then is all there is, and a
+			// charge the matcher couldn't place is not a missed one (prod 2026-12-16: 49 "No Youtube
+			// charge seen" cards while ₹299 went out every month). Only the newest missed period is
+			// asked about; an older question it replaces comes down.
+			known := today(o.created)
 			for i := 0; i < 24 && t.After(due.AddDate(0, 0, missedAfterDays)); i++ {
+				if due.Before(known) {
+					due = nextPeriod(due, o.matcher.Recurrence)
+					continue
+				}
+				if _, err := q.Exec(ctx, `UPDATE inbox_item SET status = 'resolved', resolved_at = now()
+					WHERE household_id = $1 AND kind = $2 AND status = 'open' AND payload->>'alert' = 'missed'
+					  AND (payload->>'obligation_id')::bigint = $3`, hh, KindSubscriptionAlert, o.id); err != nil {
+					return res, err
+				}
 				if err := item(inbox.Item{MemberID: o.member, Kind: KindSubscriptionAlert,
 					DedupeKey: fmt.Sprintf("sub_missed:%d:%s", o.id, due.Format("2006-01-02")),
 					Title:     fmt.Sprintf("No %s charge seen for %s (expected %s)", nameOr(o.counterparty, o.title), amountText(o.expected), due.Format("2 Jan")),

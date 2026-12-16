@@ -35,10 +35,11 @@ func TestMatch(t *testing.T) {
 		"date": "2026-11-19T15:00:00Z", "updated_at": ts,
 		"users":      []any{u(me, "Kairav", "3000.0", "1000.0"), u(priya, "Priya", "0.0", "1000.0"), u(rohan, "Rohan", "0.0", "1000.0")},
 		"repayments": []any{rp(priya, me, "1000.0"), rp(rohan, me, "1000.0")}}
-	settle := map[string]any{"id": 12, "description": "Payment", "cost": "1000.0", "currency_code": "INR", "payment": true,
+	// Rohan owed ₹999.60 and sent ₹1,000 by UPI: a settle-up rounded to the rupee still matches.
+	settle := map[string]any{"id": 12, "description": "Payment", "cost": "999.60", "currency_code": "INR", "payment": true,
 		"date": "2026-11-20T09:00:00Z", "updated_at": ts,
-		"users":      []any{u(rohan, "Rohan", "1000.0", "0.0"), u(me, "Kairav", "0.0", "1000.0")},
-		"repayments": []any{rp(me, rohan, "1000.0")}}
+		"users":      []any{u(rohan, "Rohan", "999.60", "0.0"), u(me, "Kairav", "0.0", "999.60")},
+		"repayments": []any{rp(me, rohan, "999.60")}}
 	cab := map[string]any{"id": 13, "description": "Cab", "cost": "600.0", "currency_code": "INR", "payment": false,
 		"date": "2026-11-19T20:00:00Z", "updated_at": ts,
 		"users":      []any{u(priya, "Priya", "600.0", "300.0"), u(me, "Kairav", "0.0", "300.0")},
@@ -191,7 +192,7 @@ func TestMatch(t *testing.T) {
 	}
 	// Dinner nets to zero in Expenses:Splitwise; what's left is the cab (+300), the movie (-400) and
 	// the lunch (-1000), not yet explained.
-	if b := bal(swExp); b != 30000-40000-100000 {
+	if b := bal(swExp); b != 30000-40000-100000-40 {
 		t.Fatalf("Expenses:Splitwise: %d", b)
 	}
 	var score float64
@@ -286,7 +287,7 @@ func TestMatch(t *testing.T) {
 	if g := bal(groceries); g != 150000 {
 		t.Fatalf("Groceries after the edit should hold the new ₹1,500 share: %d", g)
 	}
-	if b := bal(swExp); b != 30000-40000-100000 {
+	if b := bal(swExp); b != 30000-40000-100000-40 {
 		t.Fatalf("Expenses:Splitwise after the edit: %d", b)
 	}
 	var matches int

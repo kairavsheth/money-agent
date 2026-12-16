@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/kairavsheth/money-agent/backend/kin"
+	"regexp"
 	"strings"
 	"time"
 
@@ -146,7 +147,8 @@ var cardTool = router.Tool{Name: "post_card", Description: "Put a card on the me
 	"something worth knowing, no answer needed. kind question: you need the member to decide or tell you something; give " +
 	"1 to 3 short, distinct tap options, most likely first, only when you are sure what the likely answers are (they can always reply in their own " +
 	"words). key must be stable for the same subject (use a finding's key), so the same card is never shown twice. " +
-	"Write amounts exactly as the tools gave them.",
+	"Write amounts exactly as the tools gave them. Never post a card to say nothing happened, and never repeat what a card " +
+	"the app already shows says (a bill, refund, subscription, statement or shortfall card): those are refused.",
 	Schema: json.RawMessage(`{"type": "object", "additionalProperties": false, "required": ["kind", "key", "title", "body"], "properties": {
   "kind": {"type": "string", "enum": ["insight", "question"]},
   "key": {"type": "string", "minLength": 3, "maxLength": 80},
@@ -626,6 +628,14 @@ func (s *session) postCard(ctx context.Context, raw json.RawMessage) (any, error
 	if err := checkFigures(in.Title+" "+in.Body, s.toolText.String()); err != nil {
 		return nil, err
 	}
+	if noNewsRe.MatchString(in.Title + " " + in.Body) {
+		return nil, fmt.Errorf("not posted: a card that says nothing happened is noise; post nothing instead")
+	}
+	if dup, err := s.repeatsOpenCard(ctx, in.Title+" "+in.Body); err != nil {
+		return nil, err
+	} else if dup != "" {
+		return nil, fmt.Errorf("not posted: the member already has a card about this (%q)", dup)
+	}
 	kind := KindInsight
 	if in.Kind == "question" {
 		kind = KindQuestion
@@ -684,4 +694,35 @@ func checkOptions(in []string) ([]string, error) {
 		return nil, fmt.Errorf("a question card takes at most %d options, the likely answers, most likely first; the member can always answer in words", MaxOptions)
 	}
 	return out, nil
+}
+
+// noNewsRe: a card that only says nothing happened (prod 2026-12-16: "Nothing new since 15 Dec ...
+// No card needed.").
+var noNewsRe = regexp.MustCompile(`(?i)\bnothing\s+new\b|\bno\s+new\s+(?:transactions|entries|payments)\b|\bno\s+card\s+needed\b|\bnothing\s+(?:looks\s+)?unusual\b|\bnothing\s+to\s+report\b`)
+
+// cardAmountRe finds the rupee figures a card names.
+var cardAmountRe = regexp.MustCompile(`₹\s?[0-9][0-9,]*(?:\.[0-9]{1,2})?`)
+
+// repeatsOpenCard returns the title of an open card of the app's own (not the agent's) for this
+// member that names a figure this card names, so the agent never asks again what a bill, refund or
+// subscription card already asks (prod 2026-12-16: "Who pays the Airtel mobile bill?" next to the
+// found-bill card for the same ₹2,533.46; "Old refunds still not back" over three refund cards).
+func (s *session) repeatsOpenCard(ctx context.Context, text string) (string, error) {
+	figs := cardAmountRe.FindAllString(text, -1)
+	if len(figs) == 0 {
+		return "", nil
+	}
+	norm := make([]string, 0, len(figs))
+	for _, f := range figs {
+		norm = append(norm, strings.ReplaceAll(strings.ReplaceAll(f, " ", ""), ",", ""))
+	}
+	var title string
+	err := s.sys.QueryRow(ctx, `SELECT title FROM inbox_item WHERE household_id = $1 AND status = 'open'
+		AND (member_id = $2 OR member_id IS NULL) AND kind NOT IN ('agent_insight', 'agent_question', 'digest')
+		AND replace(replace(title, ' ', ''), ',', '') LIKE ANY (SELECT '%' || f || '%' FROM unnest($3::text[]) f)
+		ORDER BY id LIMIT 1`, s.hh, s.member, norm).Scan(&title)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	return title, err
 }

@@ -85,6 +85,9 @@ func FromMessage(ctx context.Context, q db.Q, m Message) (int64, bool, error) {
 		return fromMandate(ctx, q, m, sig, day, amount)
 	}
 
+	if amount != nil && *amount < minRefundPaise && sig.Kind != SignalMandate {
+		return 0, false, nil
+	}
 	due := day.AddDate(0, 0, failedRefundDays)
 	if sig.Kind == SignalRefund {
 		due = AddWorkingDays(day, initiatedRefundDays)
@@ -94,7 +97,7 @@ func FromMessage(ctx context.Context, q db.Q, m Message) (int64, bool, error) {
 		if err == nil {
 			_, err = q.Exec(ctx, `UPDATE obligation SET due_by = GREATEST(due_by, $2::date),
 				escalation = escalation || jsonb_build_object('also_reported_by', $3::bigint)
-				WHERE id = $1`, id, due, raw)
+				WHERE id = $1 AND status IN ('open','escalated')`, id, due, raw)
 		}
 		return id, false, err
 	}
@@ -165,6 +168,10 @@ const RefundBackOption = "It's back already"
 // failedOnly: the text says a payment failed without saying money left, and doesn't give a reason
 // that means nothing could have (no balance, wrong PIN, limit).
 func failedOnly(text string) bool {
+	if conditionalRe.MatchString(text) && !cardCreditRe.MatchString(text) && !notYetRe.MatchString(text) &&
+		(failedRe.MatchString(text) || strings.Contains(strings.ToLower(text), "not completed")) {
+		return true // "failed / not completed ... if debited, refunded": only with the debit on record
+	}
 	return failedRe.MatchString(text) && !moneyLeftRe.MatchString(text) && !nothingLeftRe.MatchString(text) &&
 		!mandateRe.MatchString(text) && !(doneRe.MatchString(text) && !strings.Contains(strings.ToLower(text), "will be"))
 }
@@ -226,7 +233,7 @@ func debitBefore(ctx context.Context, q db.Q, hh int64, sig Signal, at time.Time
 // and an agreeing merchant name, opened in the last refundMergeDays.
 func existingRefund(ctx context.Context, q db.Q, hh, member int64, sig Signal, day time.Time) (int64, bool, error) {
 	rows, err := q.Query(ctx, `SELECT `+rowCols+` FROM obligation
-		WHERE household_id = $1 AND kind = 'refund' AND status IN ('open','escalated')
+		WHERE household_id = $1 AND kind = 'refund' AND status <> 'cancelled'
 		  AND (member_id IS NULL OR member_id = $2) AND created_at >= $3 ORDER BY id`,
 		hh, member, day.AddDate(0, 0, -refundMergeDays))
 	if err != nil {
@@ -244,13 +251,20 @@ func existingRefund(ctx context.Context, q db.Q, hh, member int64, sig Signal, d
 			break
 		}
 		sameAmount := sig.AmountPaise > 0 && o.expected != nil && *o.expected == sig.AmountPaise
-		sameName := sig.Counterparty != "" && match.TextScore(o.counterparty, sig.Counterparty) > 0
+		// A bank's own notice names the bank, not the merchant: same amount is enough then.
+		sameName := sig.Counterparty != "" && match.TextScore(o.counterparty, sig.Counterparty) > 0 ||
+			bankNameRe.MatchString(sig.Counterparty) || bankNameRe.MatchString(o.counterparty)
 		if sameAmount && sameName && found == 0 {
 			found = o.id
 		}
 	}
 	return found, found != 0, rows.Err()
 }
+
+var bankNameRe = regexp.MustCompile(`(?i)\bbank\b|^(hdfc|icici|sbi|axis|kotak|idfc|yes|indusind)\b`)
+
+// minRefundPaise: a refund under ₹10 isn't worth a card or a watch.
+const minRefundPaise = 1000
 
 var merchantNoise = regexp.MustCompile(`[^a-z0-9@.]+`)
 

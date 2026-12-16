@@ -93,7 +93,7 @@ func closeOblig(ctx context.Context, q db.Q, id int64, now time.Time) error {
 
 // settledKinds are the inbox kinds that remind about an obligation (payload.obligation_id): due soon,
 // overdue, follow up. They mean nothing once it is settled.
-var settledKinds = []string{KindCardBillDue, KindRefundOverdue, KindReimbursement}
+var settledKinds = []string{KindCardBillDue, KindRefundOverdue, KindReimbursement, KindSubscriptionAlert}
 
 // ClearSettled resolves the reminder and overdue cards of obligations no longer open: a refund that
 // came back, a card bill paid in full or superseded by a newer statement, a reimbursement received, or
@@ -111,6 +111,18 @@ func ClearSettled(ctx context.Context, q db.Q, hh int64, now time.Time) (int, er
 		return 0, err
 	}
 	n := int(tag.RowsAffected())
+	// Agent cards about an obligation (a refund being watched, "paying twice?", "still using it?")
+	// come down with it too: prod 2026-12-16 had them open on cancelled subscriptions.
+	tag, err = q.Exec(ctx, `UPDATE inbox_item i SET status = 'resolved', resolved_at = $2
+		FROM obligation o
+		WHERE i.household_id = $1 AND i.status = 'open' AND i.kind IN ('agent_question', 'agent_insight')
+		  AND jsonb_typeof(i.payload->'flag'->'obligation_id') = 'number'
+		  AND o.household_id = $1 AND o.id = (i.payload->'flag'->>'obligation_id')::bigint
+		  AND o.status NOT IN ('open', 'escalated')`, hh, now)
+	if err != nil {
+		return n, err
+	}
+	n += int(tag.RowsAffected())
 	tag, err = q.Exec(ctx, `UPDATE inbox_item i SET status = 'resolved', resolved_at = $3
 		WHERE i.household_id = $1 AND i.status = 'open' AND i.kind = $2
 		  AND i.payload->>'stage' IN ('5d', '1d')

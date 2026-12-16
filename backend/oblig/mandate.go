@@ -20,7 +20,7 @@ import (
 
 var (
 	// A mandate was revoked, cancelled or paused (not a failed charge: the mandate still runs).
-	mandateRevokedRe = regexp.MustCompile(`(?i)\b(?:revoked|cancell?ed|canceled|deactivated|deleted|expired)\b`)
+	mandateRevokedRe = regexp.MustCompile(`(?i)\b(?:revoked|cancell?ed|canceled|deactivated|deleted|expired|disabled|stopped|discontinued|de-?registered)\b`)
 	mandatePausedRe  = regexp.MustCompile(`(?i)\bpaused\b`)
 	mandateChargedRe = regexp.MustCompile(`(?i)\b(?:debited|deducted|charged|paid|executed|processed)\b`)
 	// Narrations of mandate debits on statements and alerts.

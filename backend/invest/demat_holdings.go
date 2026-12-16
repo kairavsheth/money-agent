@@ -71,7 +71,7 @@ func ImportDematHoldings(ctx context.Context, q db.Q, req DematHoldingsRequest) 
 	}
 	sum := sha256.Sum256(req.Data)
 	fileSHA := hex.EncodeToString(sum[:])
-	ev, err := insertEvent(ctx, q, req.HouseholdID, req.ImporterID, "pdf", fmt.Sprintf("depository-cas:%s:%d", fileSHA, req.RegistryID),
+	ev, err := insertEvent(ctx, q, req.HouseholdID, req.ImporterID, "pdf", fmt.Sprintf("depository-cas-v2:%s:%d", fileSHA, req.RegistryID),
 		fmt.Sprintf("depository holdings on %s (%d securities)", req.AsOf.Format("2006-01-02"), len(req.Holdings)), "")
 	if err != nil {
 		return nil, err

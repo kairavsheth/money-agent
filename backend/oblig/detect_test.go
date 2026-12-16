@@ -15,9 +15,28 @@ func TestDetect(t *testing.T) {
 		text string
 		want *Signal // nil: no signal
 	}{
-		{"UPI failed, will be reversed",
+		// "If debited" owes nothing by itself: FromMessage opens the refund only with the debit on
+		// record (failedOnly, debitBefore). Prod 2026-12-16: Swiggy and Razorpay notices with no debit.
+		{"UPI failed, will be reversed if debited",
 			"Your UPI txn of Rs.500.00 to ACME STORES failed. If amount is debited from a/c XX2210, it will be reversed within 3-5 days. UPI Ref 412345678901",
-			&Signal{Kind: SignalFailed, AmountPaise: 50000, Counterparty: "ACME STORES", Reference: "412345678901"}},
+			nil},
+		{"Swiggy not completed, if debited",
+			"Payment Alert : Your payment for Swiggy order #XX6803 was not completed. Any amount if debited will be refunded in 4-7 days.", nil},
+		{"bank: reversal initiated to the card",
+			"A transaction reversal of Rs. 728.00 has been initiated to your HDFC Bank Credit Card ending 8605 From Merchant: NOOK AND KETTLE", nil},
+		{"bank: refund initiated on the card",
+			"Refund initiated: Amt: Rs.899.00 on HDFC Bank Credit Card 5774.To receive your Refund,please update your Bank details", nil},
+		{"concierge: refund still awaited",
+			"Re: Refund Details Requested from Airline – Update Awaited. Dear Mr. Sheth, the refund of Rs. 4970 is yet to be initiated", nil},
+		{"concierge: subject says awaited, body says processed",
+			"Re: Refund Details Requested from Airline – Update Awaited. Please find below the response from our travel partner: a refund of INR 4970/- has been successfully processed from our end on 26-Nov-26.",
+			&Signal{Kind: SignalRefund, AmountPaise: 497000, Counterparty: "Airline"}},
+		{"autopay disabled",
+			"AutoPay Disabled! For BESTMumbai Bill XX0398 on HDFC Bank SmartPay. Kindly pay future bills manually.", nil},
+		{"FASTag top-up by standing instruction",
+			"Alert! Rs.1000.0 added to your HDFC Bank NETC FASTag via standing instruction on CARDS. Balance now: Rs.1441.0.", nil},
+		{"standing instruction to an account",
+			"Alert! You've successfully set Standing Instruction for Money Transfer to A/c XX8782 from A/c XX9253 via HDFC Bank Online Banking.", nil},
 		{"card declined after debit",
 			"Transaction of INR 1,299.00 on card XX4417 at SHOPKART declined. Amount debited will be refunded.",
 			&Signal{Kind: SignalFailed, AmountPaise: 129900, Counterparty: "SHOPKART"}},
