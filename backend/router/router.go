@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/kairavsheth/money-agent/backend/telemetry"
 	"log/slog"
 	"math/rand/v2"
 	"strings"
@@ -156,6 +157,15 @@ func (r *Router) Run(ctx context.Context, c Call) (*Result, error) {
 	if t.Risk == RiskMoney && c.Subject == "" {
 		return nil, fmt.Errorf("router: money task %s needs a subject", c.Task)
 	}
+	if telemetry.TraceFrom(ctx) == nil {
+		var end func(error)
+		ctx, end = telemetry.StartTrace(ctx, "task:"+c.Task, c.HouseholdID)
+		var runErr error
+		defer func() { end(runErr) }()
+		res, err := r.Run(ctx, c)
+		runErr = err
+		return res, err
+	}
 	inTokens := estimateTokens(c.System, c.Input, questionsText(c.Questions))
 	st, err := r.state(ctx, t)
 	if err != nil {
@@ -172,6 +182,7 @@ func (r *Router) Run(ctx context.Context, c Call) (*Result, error) {
 				MaxTokens: t.MaxTokens, Audio: c.Audio, AudioMIME: c.AudioMIME, Questions: c.Questions}
 			res, rec := r.attempt(ctx, t, req, sch)
 			rec.HouseholdID, rec.Task, rec.Subject, rec.Attempt = c.HouseholdID, t.ID, c.Subject, n
+			rec.System, rec.Input = c.System, c.Input
 			n++
 			id, err := r.logCall(ctx, rec)
 			if err != nil {
@@ -233,12 +244,23 @@ type callRecord struct {
 	Error       string
 	Output      json.RawMessage
 	Confidence  *float64
+	// For telemetry only (not stored).
+	SpanID       string
+	Kind         string
+	MaxTokens    int
+	HTTPStatus   int
+	Tools        []string
+	ToolCalls    []string
+	Step         int
+	Conversation bool
+	System       string
+	Input        string
 }
 
 // attempt calls one model and validates its answer. It never returns an error: failures are
 // outcomes, recorded and stepped past.
 func (r *Router) attempt(ctx context.Context, t Task, req Request, sch *schema) (Response, callRecord) {
-	rec := callRecord{Model: req.Model}
+	rec := callRecord{Model: req.Model, Kind: string(req.Kind), MaxTokens: req.MaxTokens}
 	p := r.Providers[req.Model.Provider]
 	timeout := 30 * time.Second
 	if t.TimeoutMS > 0 {
@@ -260,6 +282,7 @@ func (r *Router) attempt(ctx context.Context, t Task, req Request, sch *schema) 
 			rec.Outcome = OutcomeError
 		}
 		rec.Error = clip(err.Error(), 500)
+		rec.HTTPStatus = providerStatus(err)
 		return resp, rec
 	}
 	rec.Output = resp.Output
@@ -373,4 +396,13 @@ func subjectKey(c Call) string {
 	}
 	h := sha256.Sum256([]byte(c.Input))
 	return "input:" + hex.EncodeToString(h[:8])
+}
+
+// providerStatus is the provider's HTTP status behind err, or 0.
+func providerStatus(err error) int {
+	var pe *ProviderError
+	if errors.As(err, &pe) {
+		return pe.Status
+	}
+	return 0
 }

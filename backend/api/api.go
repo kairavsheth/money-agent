@@ -163,6 +163,8 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 }
 
 func (s *Server) fail(w http.ResponseWriter, err error) {
+	// The telemetry middleware reports 4xx and 5xx answers with the error behind them.
+	telemetry.Note(w, 0, err)
 	var ae apiErr
 	var pe *pgconn.PgError
 	switch {
@@ -184,8 +186,6 @@ func (s *Server) fail(w http.ResponseWriter, err error) {
 		errors.Is(err, gmail.ErrNotFound), errors.Is(err, household.ErrNotFound):
 		writeJSON(w, 404, map[string]string{"error": "not found"})
 	default:
-		// The telemetry middleware reports it with the route and the member.
-		telemetry.Note(w, 0, err)
 		if s.Log != nil {
 			s.Log.Error("request failed", "err", err, telemetry.NoCapture)
 		}

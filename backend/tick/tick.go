@@ -319,11 +319,13 @@ func (r *Runner) Run(ctx context.Context) ([]JobResult, error) {
 		}
 		res := JobResult{Kind: c.kind, HouseholdID: c.hh, Scope: c.scope}
 		started := time.Now()
-		detail, err := r.runOne(ctx, c)
 		var hh int64
 		if c.hh != nil {
 			hh = *c.hh
 		}
+		jctx, endTrace := telemetry.StartTrace(ctx, "job:"+c.kind, hh)
+		detail, err := r.runOne(jctx, c)
+		endTrace(err)
 		telemetry.Capture(telemetry.Household(hh), "job_run", map[string]any{
 			"job": c.kind, "ok": err == nil, "ms": time.Since(started).Milliseconds(), "household_id": hh})
 		if err != nil {
