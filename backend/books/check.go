@@ -157,6 +157,12 @@ func Nightly(ctx context.Context, sys db.Q, householdID int64, chk Checker, stor
 			VALUES ($1, $2, $3, $4, $5, $6, $7)`, householdID, scope, rep.FileSHA256, key, len(rep.BeanErrors), len(rep.Diffs), report); err != nil {
 			return err
 		}
+		// Last night's card for this scope gives way to tonight's (or to clean books).
+		if _, err := sys.Exec(ctx, `UPDATE inbox_item SET status = 'resolved', resolved_at = now()
+			WHERE household_id = $1 AND kind = 'books_mismatch' AND status = 'open'
+			  AND payload->>'scope' = $2 AND dedupe_key <> $3`, householdID, scope, "books:"+scope+":"+rep.FileSHA256); err != nil {
+			return err
+		}
 		if len(unexplained) > 0 || len(rep.Diffs) > 0 {
 			var parts []string
 			for _, d := range rep.Diffs {
@@ -193,7 +199,9 @@ func Nightly(ctx context.Context, sys db.Q, householdID int64, chk Checker, stor
 // failedAssertions lists assertions Postgres sees failing, keyed the way bean-check reports them.
 func failedAssertions(ctx context.Context, q db.Q, householdID int64) (map[string]bool, error) {
 	rows, err := q.Query(ctx, `SELECT a.name, b.as_of + 1 FROM balance_assertion b JOIN account a ON a.id = b.account_id
-		WHERE b.household_id = $1 AND b.balance_paise <> COALESCE((SELECT SUM(p.amount_paise) FROM posting p
+		WHERE b.household_id = $1 AND NOT EXISTS (SELECT 1 FROM balance_assertion o WHERE o.account_id = b.account_id AND o.as_of = b.as_of
+		  AND o.balance_paise <> b.balance_paise)
+		  AND b.balance_paise <> COALESCE((SELECT SUM(p.amount_paise) FROM posting p
 		  JOIN journal_entry e ON e.id = p.entry_id WHERE p.account_id = b.account_id AND e.entry_date <= b.as_of), 0)`, householdID)
 	if err != nil {
 		return nil, err
