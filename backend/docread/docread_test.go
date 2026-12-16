@@ -148,3 +148,15 @@ func TestHeadTailKeepsClosingBalance(t *testing.T) {
 		t.Fatalf("head/tail: %d bytes", len(got))
 	}
 }
+
+func TestMailedTradeDate(t *testing.T) {
+	for mailed, want := range map[string]string{
+		"2026-12-04T21:08:23Z": "2026-12-04", // 2:38 AM IST the next day
+		"2026-04-23T17:45:43Z": "2026-04-23", // 11:15 PM IST
+	} {
+		m, _ := time.Parse(time.RFC3339, mailed)
+		if got := MailedTradeDate(m).Format("2006-01-02"); got != want {
+			t.Errorf("%s: %s, want %s", mailed, got, want)
+		}
+	}
+}

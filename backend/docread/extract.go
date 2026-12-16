@@ -39,9 +39,22 @@ func ReaderText(group, text string) string {
 
 // ExtractText is what the reader sees.
 func ExtractText(group string, in Input) string {
-	return fmt.Sprintf("From: %s\nSubject: %s\nFile: %s\n\n%s", oneLine(in.From), oneLine(in.Subject), oneLine(in.FileName),
-		ReaderText(group, in.Text))
+	head := fmt.Sprintf("From: %s\nSubject: %s\nFile: %s\n", oneLine(in.From), oneLine(in.Subject), oneLine(in.FileName))
+	if group == GroupTrades && !in.Mailed.IsZero() {
+		head += "Trade date from the email: " + MailedTradeDate(in.Mailed).Format("02/01/2006") + "\n"
+	}
+	return head + "\n" + ReaderText(group, in.Text)
 }
+
+// MailedTradeDate is the trading day an exchange's trade confirmation was mailed for. NSE's
+// confirmations print only the trade time; they are mailed the same evening, some after midnight
+// IST, so the day is the IST date six hours before the mail.
+func MailedTradeDate(mailed time.Time) time.Time {
+	t := mailed.In(ist).Add(-6 * time.Hour)
+	return time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.UTC)
+}
+
+var ist = time.FixedZone("IST", 5*3600+1800)
 
 const common = `Account and card numbers are masked (XX1234); keep them masked. Copy every value exactly as ` +
 	`it is written in the document: amounts as printed (digits, commas and decimals; never computed, converted or ` +
@@ -69,7 +82,8 @@ var Instructions = map[string]string{
 	GroupTrades: `You read one confirmation from a stock exchange in India of the trades executed for a client. ` +
 		`broker is the trading member's name; client_code the client code or UCC printed. trades: every trade ` +
 		`listed, in order, each with its trade date, the security's name or symbol as printed, its ISIN if printed, ` +
-		`side (buy or sell), the quantity and the price as printed. ` + common,
+		`side (buy or sell), the quantity and the price as printed. When the confirmation prints a trade time ` +
+		`but no trade date, the date is the "Trade date from the email" line. ` + common,
 	GroupPolicy: `You read one insurance policy document, renewal notice, maturity letter or fixed deposit advice ` +
 		`that a household in India received. issuer is the insurer or bank; product the plan or policy name; ` +
 		`kind is motor, health, life, home, travel, fd or other; reference the policy or deposit number (masked as ` +
