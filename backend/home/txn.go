@@ -264,6 +264,9 @@ func accountCard(c Card, it InboxItem, p map[string]any, env Env) Card {
 	if joint, _ := p["joint"].(bool); joint {
 		return jointCard(c, it, p, env, id)
 	}
+	if df, _ := p["draws_from"].(bool); df {
+		return drawsFromCard(c, it, p, id)
+	}
 	sender, _ := p["sender"].(string)
 	last4, _ := p["last4"].(string)
 	kind, _ := p["kind"].(string)
@@ -412,4 +415,50 @@ func firstN(xs []string, n int) []string {
 		return append(append([]string{}, xs[:n]...), "…")
 	}
 	return xs
+}
+
+// choices reads a card payload's bank account chips ([{id, label}]).
+func choices(p map[string]any) []capture.Choice {
+	list, _ := p["choices"].([]any)
+	var out []capture.Choice
+	for _, x := range list {
+		m, _ := x.(map[string]any)
+		id := int64(num(m["id"]))
+		label, _ := m["label"].(string)
+		if id != 0 && label != "" {
+			out = append(out, capture.Choice{ID: id, Label: label})
+		}
+	}
+	return out
+}
+
+// drawsFromCard: a debit card seen in a message. A debit card has its own number and takes money
+// from one or more bank accounts; until we know which, its payments wait on the card.
+func drawsFromCard(c Card, it InboxItem, p map[string]any, id int64) Card {
+	path := fmt.Sprintf("/accounts/%d", id)
+	c.Tag = "Debit card"
+	c.Body = "Its payments are booked to the account they came from. If it can take money from more than one, each payment waits for the bank's alert or statement to say which."
+	for i, ch := range choices(p) {
+		c.Actions = append(c.Actions, Action{Label: ch.Label, Primary: i == 0, Type: Call, Method: "PATCH", Path: path,
+			Body: map[string]any{"add_draws_from": []int64{ch.ID}, "verified": true}, Done: "Linked to " + ch.Label, Clears: true})
+	}
+	c.Reply = &Reply{Method: "POST", Path: path + "/reply", Placeholder: "Or say it: “9260 and 1492”, “Dad's”, “not ours”"}
+	c.Actions = append(c.Actions,
+		Action{Label: "Not ours", Type: Call, Method: "DELETE", Path: path, Done: "Its payments will be ignored", Clears: true})
+	return c
+}
+
+// paidFromCard: a debit card payment waited a week with no bank alert or statement line saying
+// which of the card's accounts paid it.
+func paidFromCard(c Card, it InboxItem, p map[string]any) Card {
+	pid := int64(num(p["proposal_id"]))
+	c.Tag = "Debit card"
+	c.Body = "The card takes money from more than one account, and no alert or statement has shown this payment yet."
+	for i, ch := range choices(p) {
+		c.Actions = append(c.Actions, Action{Label: ch.Label, Primary: i == 0, Type: Call, Method: "POST",
+			Path: fmt.Sprintf("/proposals/%d/paid-from", pid), Body: map[string]any{"registry_id": ch.ID},
+			Done: "Booked to " + ch.Label, Clears: true})
+	}
+	c.Actions = append(c.Actions, Action{Label: "Not sure yet", Type: Snooze, Hours: 72})
+	return c
 }

@@ -506,6 +506,8 @@ func inboxCards(it InboxItem, env Env) []Card {
 		return []Card{c}
 	case "registry_prompt":
 		return []Card{accountCard(c, it, p, env)}
+	case "debit_card_paid_from":
+		return []Card{paidFromCard(c, it, p)}
 	case "agent_insight", "agent_question":
 		return []Card{agentCard(it, c)}
 	case "sip_missed", "dividend_check", "dividend_missing", "ipo_blocked", "ais_mismatch":
@@ -654,7 +656,7 @@ func tagFor(kind string) (string, int) {
 		return "Email", 4
 	case "model_ask", "model_promotion", "gate_disabled", "gate_widened":
 		return "To approve", 4
-	case "registry_prompt":
+	case "registry_prompt", "debit_card_paid_from":
 		return "Account", 2
 	case "agent_question":
 		return "Question", 2

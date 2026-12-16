@@ -88,7 +88,8 @@ class RuleEngine(private val engine: ExpenseSmsEngine) {
 
     private fun kind(t: String?): AccountKind? = when (t?.lowercase()) {
         "bank" -> AccountKind.BANK
-        "credit_card", "debit_card", "prepaid" -> AccountKind.CARD
+        "credit_card", "prepaid" -> AccountKind.CARD
+        "debit_card" -> AccountKind.DEBIT_CARD
         "wallet" -> AccountKind.WALLET
         "upi" -> AccountKind.UPI
         else -> null
