@@ -50,8 +50,8 @@ type Matcher struct {
 	// them from the source raw event). A merchant's refund SMS names the merchant somewhere ("your
 	// Wakefit order"), while the name read out of it can be any phrase ("our end It should reflect").
 	MessageWords []string `json:"-"`
-	Mode               string   `json:"mode,omitempty"`
-	MinimumPaise       *int64   `json:"minimum_paise,omitempty"`
+	Mode         string   `json:"mode,omitempty"`
+	MinimumPaise *int64   `json:"minimum_paise,omitempty"`
 }
 
 // Map is the matcher as Obligation.Matcher wants it.
