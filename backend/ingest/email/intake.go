@@ -494,6 +494,9 @@ func (in *Intake) process(ctx context.Context, a attachment, hint string, opt Op
 		}
 	}
 
+	if len(st.Parts) > 0 && opt.RegistryID == nil {
+		return in.importParts(ctx, a, data, st)
+	}
 	regID := opt.RegistryID
 	var candidates []candidate
 	if regID == nil {
@@ -542,6 +545,73 @@ func (in *Intake) process(ctx context.Context, a attachment, hint string, opt Op
 	}
 	// Anything the member was asked about this attachment is now settled.
 	_, err = in.Sys.Exec(ctx, `UPDATE inbox_item SET status = 'resolved', resolved_at = now()
+		WHERE household_id = $1 AND status = 'open' AND dedupe_key LIKE $2`, a.household, fmt.Sprintf("email_att:%d:%%", a.id))
+	return err
+}
+
+// importParts imports a combined statement (several accounts in one file) account by account.
+// Every account must match the registry before any is imported; each part is told apart from the
+// others by its account number, so a retry skips the parts already in.
+func (in *Intake) importParts(ctx context.Context, a attachment, data []byte, st *statement.Statement) error {
+	parts := append([]*statement.Statement{st}, st.Parts...)
+	regs := make([]int64, len(parts))
+	for i, p := range parts {
+		reg, reason, cands, err := in.matchAccount(ctx, a, p)
+		if err != nil {
+			return err
+		}
+		if reg == nil {
+			if p.Entity != "" {
+				reason = "account " + p.Entity + " of this combined statement: " + reason
+			}
+			return in.fail(ctx, a, "unmatched", reason, "", cands...)
+		}
+		regs[i] = *reg
+	}
+	var first *int64
+	var rows int
+	var warnings []string
+	billed := false
+	for i, p := range parts {
+		var res ingest.ImportResult
+		key := append(slices.Clone(data), []byte("\n#account "+p.Entity)...)
+		err := db.AsMember(ctx, in.App, a.household, a.member, func(tx pgx.Tx) (err error) {
+			res, err = ingest.ImportStatement(ctx, tx, ingest.ImportRequest{HouseholdID: a.household, MemberID: a.member,
+				RegistryID: regs[i], FileName: a.fileName, Data: key, Statement: p})
+			return
+		})
+		switch {
+		case errors.Is(err, ingest.ErrNotVisible):
+			return in.fail(ctx, a, "unmatched", "an account of this combined statement isn't visible to this member", "")
+		case errors.Is(err, ingest.ErrBadStatement):
+			return in.fail(ctx, a, "unreadable", "account "+p.Entity+": "+err.Error(), "")
+		case err != nil:
+			return err
+		}
+		if i == 0 {
+			id := res.ImportID
+			first = &id
+		}
+		rows += res.RowsNew
+		warnings = append(warnings, res.Warnings...)
+		billed = billed || !res.AlreadyDone
+	}
+	detail := map[string]any{"source": st.Source, "rows_new": rows, "accounts": len(parts)}
+	if len(warnings) > 0 {
+		detail["warnings"] = warnings
+	}
+	if err := in.setStatus(ctx, a, "imported", detail, &regs[0], first); err != nil {
+		return err
+	}
+	if billed {
+		if err := db.InTx(ctx, in.Sys, func(tx pgx.Tx) error {
+			_, err := oblig.AfterStatement(ctx, tx, a.household, time.Now())
+			return err
+		}); err != nil {
+			return err
+		}
+	}
+	_, err := in.Sys.Exec(ctx, `UPDATE inbox_item SET status = 'resolved', resolved_at = now()
 		WHERE household_id = $1 AND status = 'open' AND dedupe_key LIKE $2`, a.household, fmt.Sprintf("email_att:%d:%%", a.id))
 	return err
 }

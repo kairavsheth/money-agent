@@ -170,6 +170,11 @@ func Read(ctx context.Context, data []byte, opt ReadOptions) (*Statement, error)
 	if err == nil {
 		var md []byte
 		if md, err = opt.Docling.Markdown(ctx, plain); err == nil {
+			// A combined statement: one section per account, each read on its own.
+			if parts := parseParts(md); parts != nil {
+				parts[0].Parts = parts[1:]
+				return parts[0], nil
+			}
 			var dst *Statement
 			if dst, err = Parse(md); err == nil {
 				dst.Source = "docling"

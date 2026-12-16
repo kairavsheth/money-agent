@@ -569,3 +569,55 @@ func TestPDFReadByBackfillProcessor(t *testing.T) {
 		t.Fatalf("item applied, docling never called (calls=%d)", calls)
 	}
 }
+
+// A combined statement (one file, two accounts) imports each account into its own registry account.
+func TestCombinedStatementImportsEachAccount(t *testing.T) {
+	w := setup(t, true)
+	w.accounts(true, false)
+	ctx := context.Background()
+	var second household.Account
+	w.must(db.AsMember(ctx, w.d.App, w.hh, w.me, func(tx pgx.Tx) (err error) {
+		second, err = household.CreateAccount(ctx, tx, w.hh, w.me, household.Account{Kind: "bank", Institution: "Synthetic Bank", Last4: str("3310")})
+		return
+	}))
+	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {}))
+	defer srv.Close()
+	w.in.Docling = &statement.Docling{URL: srv.URL}
+	w.must(w.d.Sys.QueryRow(ctx, `INSERT INTO backfill_run (household_id, since, requested_by, processing)
+		VALUES ($1, '2025-01-01', $2, 'external') RETURNING id`, w.hh, w.me).Scan(new(int64)))
+	raw := buildMail("estatement@synthbank.example", "Your combined e-statement", textPart("attached"),
+		filePart("estatement.pdf", "application/pdf", fixture(t, "../contractnotes/nj_note.pdf")))
+	w.receive("kairav@mail.example.in", raw)
+	if _, err := w.in.ProcessPending(ctx, farFuture()); err != nil {
+		t.Fatal(err)
+	}
+	items, err := external.Pending(ctx, w.d.Sys, w.hh, external.KindPDF, 10)
+	if err != nil || len(items) != 1 {
+		t.Fatalf("queued: %+v %v", items, err)
+	}
+	md := "Synthetic Bank Combined Statement\n\nAccount No : XX2210\nStatement From : 01/11/2026 To: 30/11/2026\n\n" +
+		"| Date | Narration | Chq/Ref No | Withdrawal Amt | Deposit Amt | Closing Balance |\n|---|---|---|---|---|---|\n" +
+		"| 01/11/2026 | NEFT-ACME PAYROLL-NOV | N1 | | 85,000.00 | 1,35,000.00 |\n" +
+		"| 02/11/2026 | UPI/Swiggy | U1 | 450.00 | | 1,34,550.00 |\n\n" +
+		"Account No : XX3310\nStatement From : 01/11/2026 To: 30/11/2026\n\n" +
+		"| Date | Narration | Chq/Ref No | Withdrawal Amt | Deposit Amt | Closing Balance |\n|---|---|---|---|---|---|\n" +
+		"| 03/11/2026 | UPI/Priya S | U2 | | 1,200.50 | 11,200.50 |\n" +
+		"| 04/11/2026 | ATM CASH | A1 | 2,000.00 | | 9,200.50 |\n"
+	ans, _ := json.Marshal(PDFAnswer{Markdown: md})
+	if _, err := ApplyPDF(ctx, w.d.Sys, items[0], ans, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.in.ProcessPending(ctx, farFuture()); err != nil {
+		t.Fatal(err)
+	}
+	var det string
+	w.must(w.d.Sys.QueryRow(ctx, `SELECT status || ' ' || detail::text FROM email_attachment`).Scan(&det))
+	if !strings.HasPrefix(det, "imported") {
+		t.Fatalf("combined statement: %s", det)
+	}
+	for _, id := range []int64{w.bank.ID, second.ID} {
+		if n := w.count(`SELECT count(*) FROM statement_import WHERE registry_id = $1`, id); n != 1 {
+			t.Fatalf("account %d: %d imports", id, n)
+		}
+	}
+}
