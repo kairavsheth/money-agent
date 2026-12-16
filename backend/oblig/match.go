@@ -90,6 +90,12 @@ func Match(ctx context.Context, q db.Q, hh int64, now time.Time) (MatchResult, e
 			continue
 		}
 		score := best.score
+		// A settled card bill counted every credit into the card, a merchant's refund too: the refund
+		// it names takes it back.
+		if _, err := q.Exec(ctx, `DELETE FROM obligation_match m USING obligation mo WHERE m.entry_id = $1
+			AND mo.id = m.obligation_id AND mo.kind = 'card_bill' AND mo.status NOT IN ('open','escalated')`, best.entry.ID); err != nil {
+			return res, err
+		}
 		linked, err := recordMatch(ctx, q, o.id, best.entry.ID, &score, "auto")
 		if err != nil {
 			return res, err
@@ -119,7 +125,8 @@ func Match(ctx context.Context, q db.Q, hh int64, now time.Time) (MatchResult, e
 	return res, err
 }
 
-// candidates are the ledger entries that could settle the obligation: postings on a registry account
+// candidates are the ledger entries that could settle the obligation (a settled card bill's credits
+// included: see Match): postings on a registry account
 // the obligation's member owns, manages or uses (any household account when it has no member), in the
 // direction and dates it expects, never one already linked to an obligation, reversed, a reversal or
 // a household transfer.
@@ -130,8 +137,17 @@ func candidates(ctx context.Context, q db.Q, hh int64, o row, now time.Time) ([]
 		slack = match.WindowDays
 	}
 	from := x.From.AddDate(0, 0, -slack)
-	if min := today(now).Add(-lookback); from.Before(min) {
+	// A recurring charge looks back no further than lookback. A one-off (a refund, a reimbursement)
+	// looks from its own date however old: history read late (a backfill, statements imported months
+	// on) brings old credits.
+	if min := today(now).Add(-lookback); from.Before(min) && o.matcher.Recurrence != "" {
 		from = min
+	}
+	// A refund the name or reference says whose it is may come back to any household account: the
+	// member who got the notice often paid with a card another member holds.
+	member := o.member
+	if o.kind == Refund && (len(o.matcher.CounterpartyWords) > 0 || o.matcher.Reference != "") {
+		member = nil
 	}
 	to := today(now)
 	if !x.By.IsZero() && !o.matcher.OpenEnded {
@@ -162,10 +178,11 @@ func candidates(ctx context.Context, q db.Q, hh int64, o row, now time.Time) ([]
 		  AND ($6 = 0 OR sign(p.amount_paise) = $6)
 		  AND e.reverses_id IS NULL
 		  AND NOT EXISTS (SELECT 1 FROM journal_entry rv WHERE rv.reverses_id = e.id)
-		  AND NOT EXISTS (SELECT 1 FROM obligation_match m WHERE m.entry_id = e.id)
+		  AND NOT EXISTS (SELECT 1 FROM obligation_match m JOIN obligation mo ON mo.id = m.obligation_id
+		    WHERE m.entry_id = e.id AND NOT (mo.kind = 'card_bill' AND mo.status NOT IN ('open','escalated')))
 		  AND NOT EXISTS (SELECT 1 FROM household_transfer t WHERE t.out_entry_id = e.id OR t.in_entry_id = e.id)
 		  AND NOT EXISTS (SELECT 1 FROM investment_settlement inv WHERE inv.entry_id = e.id)
-		ORDER BY e.entry_date, e.id`, hh, o.member, o.matcher.RegistryID, from, to, sign)
+		ORDER BY e.entry_date, e.id`, hh, member, o.matcher.RegistryID, from, to, sign)
 	if err != nil {
 		return nil, err
 	}

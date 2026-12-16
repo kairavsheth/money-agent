@@ -544,3 +544,48 @@ Date,Narration,Chq./Ref.No.,Value Dt,Withdrawal Amt.,Deposit Amt.,Closing Balanc
 05/11/2026,NEFT-ACME PAYROLL-NOV,N305260001,05/11/2026,,"85,000.00","1,35,000.00"
 24/11/2026,UPI REVERSAL ACME STORES 412345678901,412345678901,24/11/2026,,500.00,"1,35,500.00"
 `
+
+// Read from history months late (prod 2026-12-16): the refund came back more than 180 days before the
+// statement was imported, to a card another member holds. It still closes the refund.
+func TestOldRefundOnAnotherMembersAccount(t *testing.T) {
+	e := setup(t)
+	e.sms(failedSMS, at(2026, 5, 2))
+	if os := e.obligations(oblig.Refund); len(os) != 1 || *os[0].member != e.kairav {
+		t.Fatalf("refund %+v", os)
+	}
+	var dadAcc int64
+	e.must(db.AsMember(e.ctx, e.d.App, e.hh, e.dad, func(tx pgx.Tx) error {
+		a, err := household.CreateAccount(e.ctx, tx, e.hh, e.dad, household.Account{Kind: "card", Institution: "Dad Card", Last4: str("5774")})
+		if err != nil {
+			return err
+		}
+		return tx.QueryRow(e.ctx, `SELECT account_id FROM account_registry WHERE id = $1`, a.ID).Scan(&dadAcc)
+	}))
+	e.post(dadAcc, day(2026, 5, 4), 50000, "ACME STORES REFUND")
+	e.run(at(2026, 12, 16))
+	if os := e.obligations(oblig.Refund); os[0].status != "closed" {
+		t.Fatalf("old refund on dad's card left open %+v", os)
+	}
+	for _, it := range e.inbox(oblig.KindRefundOverdue) {
+		if it["_status"] != "resolved" {
+			t.Fatalf("overdue card up %+v", it)
+		}
+	}
+}
+
+// A merchant's refund to a card that a card bill counted as a payment (prod: Rezoni ₹899 on 5774): once
+// the bill is settled, the refund it names takes the credit back.
+func TestRefundTakesCreditFromSettledCardBill(t *testing.T) {
+	e := setup(t)
+	e.sms("Statement for Synthetic Card Credit Card ending XX4417 generated. Total Amt Due: Rs.500.00, Min Amt Due: Rs.100.00. Pay by 20-Nov-2026.", at(2026, 11, 1))
+	e.post(e.cardAcc, day(2026, 11, 4), 50000, "ACME STORES REFUND")
+	e.run(at(2026, 11, 5))
+	if os := e.obligations(oblig.CardBill); len(os) != 1 || os[0].status != "closed" {
+		t.Fatalf("bill %+v", os)
+	}
+	e.sms(failedSMS, at(2026, 11, 2)) // read late
+	e.run(at(2026, 11, 6))
+	if os := e.obligations(oblig.Refund); len(os) != 1 || os[0].status != "closed" {
+		t.Fatalf("refund %+v", os)
+	}
+}

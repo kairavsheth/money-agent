@@ -1148,3 +1148,24 @@ func changeLabel(i int, e Entry, reversal bool, kinds map[string]string) string 
 	}
 	return e.Narration
 }
+
+// Events are the given raw events as sources (role created), in the order of ids, for a page that is
+// not a transaction (a refund or card bill the agent expects). Ids not in the household are left out.
+func Events(ctx context.Context, q db.Q, hh int64, ids []int64) ([]Source, error) {
+	evs, err := loadEvents(ctx, q, hh, ids)
+	if err != nil {
+		return nil, err
+	}
+	out := []Source{}
+	seen := map[int64]bool{}
+	for _, id := range ids {
+		e, ok := evs[id]
+		if !ok || seen[id] {
+			continue
+		}
+		seen[id] = true
+		out = append(out, Source{RawEventID: id, Kind: KindOf(e.source), Role: Created, At: e.at,
+			Title: title(e), Text: clip(e.body), Member: e.member, Gave: []string{}})
+	}
+	return out, nil
+}

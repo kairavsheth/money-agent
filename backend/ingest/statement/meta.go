@@ -8,6 +8,8 @@ import (
 
 var (
 	entityLabelRe = regexp.MustCompile(`(?i)\b(?:account|a/?c|card|demat|folio|client|customer|ucc|cif|crn)\b\s*(?:no|number|num|id)?\.?\b`)
+	mdRuleRe      = regexp.MustCompile(`^\s*\|?(?:\s*:?-{3,}:?\s*\|)+\s*:?-*:?\s*$`)
+	weakLabelRe   = regexp.MustCompile(`(?i)^(?:customer|cif|crn)\b`)
 	entityTokenRe = regexp.MustCompile(`[A-Za-z0-9][A-Za-z0-9*\-]{3,}[A-Za-z0-9]`)
 	// Space- or dash-grouped numbers, possibly masked: "4375 46XX XXXX 5774".
 	entityGroupedRe = regexp.MustCompile(`(?:[0-9Xx*]{2,6}[ \-]){2,}[0-9Xx*]{2,6}`)
@@ -17,20 +19,28 @@ var (
 // extractEntity finds the account, card, demat or client number in the metadata lines above the
 // table ("Account No : 50100123456789", "Card No: 4111XXXXXXXX1111").
 func extractEntity(meta []string) string {
-	for _, line := range meta {
-		m := entityLabelRe.FindStringIndex(line)
-		if m == nil {
-			continue
-		}
-		tail := line[m[1]:]
-		for _, g := range entityGroupedRe.FindAllString(tail, -1) {
-			if idChars(g) >= 8 && !dateLike(g) {
-				return g
-			}
-		}
-		for _, tok := range entityTokenRe.FindAllString(tail, -1) {
-			if idChars(tok) >= 4 && !dateLike(tok) {
-				return tok
+	// An account, card or client number wins over a customer ID (HDFC prints "Customer ID" above
+	// "Account Number"; the customer ID is no account's number).
+	for _, weak := range []bool{false, true} {
+		for _, line := range meta {
+			for _, m := range entityLabelRe.FindAllStringIndex(line, -1) {
+				if weakLabelRe.MatchString(line[m[0]:m[1]]) != weak {
+					continue
+				}
+				tail := line[m[1]:]
+				if n := entityLabelRe.FindStringIndex(tail); n != nil {
+					tail = tail[:n[0]] // stop at the next label on the line
+				}
+				for _, g := range entityGroupedRe.FindAllString(tail, -1) {
+					if idChars(g) >= 8 && !dateLike(g) {
+						return g
+					}
+				}
+				for _, tok := range entityTokenRe.FindAllString(tail, -1) {
+					if idChars(tok) >= 4 && !dateLike(tok) {
+						return tok
+					}
+				}
 			}
 		}
 	}
@@ -126,8 +136,8 @@ func extractBalances(lines []string, delim string) Balances {
 			}
 		}
 		j := i + 1
-		for j < len(lines) && strings.TrimSpace(lines[j]) == "" {
-			j++
+		for j < len(lines) && (strings.TrimSpace(lines[j]) == "" || mdRuleRe.MatchString(lines[j])) {
+			j++ // blank lines, and a Markdown table's |---| rule
 		}
 		if j >= len(lines) {
 			continue
@@ -328,8 +338,8 @@ func extractDues(lines []string, delim string) Dues {
 			continue
 		}
 		j := i + 1
-		for j < len(lines) && strings.TrimSpace(lines[j]) == "" {
-			j++
+		for j < len(lines) && (strings.TrimSpace(lines[j]) == "" || mdRuleRe.MatchString(lines[j])) {
+			j++ // blank lines, and a Markdown table's |---| rule
 		}
 		if j >= len(lines) {
 			continue

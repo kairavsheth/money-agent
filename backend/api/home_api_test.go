@@ -186,6 +186,42 @@ func TestHomeAPI(t *testing.T) {
 	if _, out := dad.json("GET", "/review/week", nil); out["spent_paise"].(float64) != 0 {
 		t.Fatalf("dad's review: %v", out)
 	}
+	// Each Coming up row opens its detail; Dad's own refund is his alone.
+	var dadRef, kidRef string
+	for _, it := range out["due"].([]any) {
+		m := it.(map[string]any)
+		if m["kind"] == "refund" {
+			dadRef = m["ref"].(string)
+		} else {
+			kidRef = m["ref"].(string)
+		}
+	}
+	if st, out := dad.json("GET", "/due/"+dadRef, nil); st != 200 || out["title"] != "Flipkart refund" || out["incoming"] != true ||
+		out["can_cancel"] != true || out["status"] != "open" {
+		t.Fatalf("dad's refund detail: %d %v", st, out)
+	}
+	if st, _ := kairav.json("GET", "/due/"+dadRef, nil); st != 404 {
+		t.Fatalf("kairav reads dad's refund: %d", st)
+	}
+	if st, out := kairav.json("GET", "/due/"+kidRef, nil); st != 200 || out["title"] != "Car PUC" || out["page"] != "bills" {
+		t.Fatalf("deadline detail: %d %v", st, out)
+	}
+	if st, _ := kairav.json("GET", "/due/nothing/1", nil); st != 404 {
+		t.Fatalf("unknown due kind: %d", st)
+	}
+	// A refund email with no failure notice: the detail finds the Swiggy payment it likely refunds.
+	today := time.Now().Format("2006-01-02")
+	st, created := kairav.json("POST", "/obligations", map[string]any{"kind": "refund", "title": "Refund from Swiggy: ₹450",
+		"counterparty": "Swiggy", "expected_paise": 45000, "due_from": today, "due_by": soon})
+	if st != 201 {
+		t.Fatalf("swiggy refund: %d %v", st, created)
+	}
+	st, det := kairav.json("GET", fmt.Sprintf("/due/obligation/%d", int64(created["id"].(float64))), nil)
+	pays, _ := det["payments"].([]any)
+	if st != 200 || len(pays) != 1 || pays[0].(map[string]any)["title"] != "The payment it likely refunds" ||
+		len(pays[0].(map[string]any)["rows"].([]any)) != 1 {
+		t.Fatalf("swiggy refund detail: %d %v", st, det)
+	}
 	// An answer's citations come back as the same rows, only to who may see them.
 	entryID := int64(row["entry_id"].(float64))
 	for who, want := range map[int64]int{kid0(t, d, hh, dadID): 1, dadID: 0} {

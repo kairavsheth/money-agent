@@ -136,12 +136,26 @@ func matchCardBills(ctx context.Context, q db.Q, hh int64, now time.Time) (cardR
 	if err != nil {
 		return res, err
 	}
+	// Newest bill first: a payment made after a card's newer statement pays that statement.
+	for i, j := 0, len(bills)-1; i < j; i, j = i+1, j-1 {
+		bills[i], bills[j] = bills[j], bills[i]
+	}
 	for _, b := range bills {
 		if b.matcher.RegistryID == nil {
 			continue
 		}
 		res.checked++
-		from := b.expect().From
+		from := billFrom(b)
+		// A payment on or after this bill's statement that an older bill of the same card took (its
+		// statements read out of order, as a backfill does) pays this one: the older total is already
+		// part of this one's.
+		if _, err := q.Exec(ctx, `UPDATE obligation_match m SET obligation_id = $1
+			FROM obligation o, journal_entry e
+			WHERE o.id = m.obligation_id AND o.household_id = $2 AND o.kind = 'card_bill' AND o.id <> $1
+			  AND (o.matcher->>'registry_id')::bigint = $3 AND o.due_by < $4
+			  AND e.id = m.entry_id AND e.entry_date >= $5`, b.id, hh, *b.matcher.RegistryID, b.dueBy, from); err != nil {
+			return res, err
+		}
 		rows, err := q.Query(ctx, `SELECT e.id FROM posting p
 			JOIN account_registry r ON r.account_id = p.account_id
 			JOIN journal_entry e ON e.id = p.entry_id
@@ -190,6 +204,24 @@ func matchCardBills(ctx context.Context, q db.Q, hh int64, now time.Time) (cardR
 		}
 	}
 	return res, nil
+}
+
+// statementLead is how long before its due date a card statement comes at the latest (HDFC and most
+// Indian cards give 18 to 20 days).
+const statementLead = 18
+
+// billFrom is the first day a payment counts towards the bill: the day after its statement. A bill
+// known only from a due reminder has the reminder's date there (it came after the statement, maybe
+// after the payment too), so a bill counts payments from statementLead days before its due date at
+// the latest.
+func billFrom(b row) time.Time {
+	from := b.expect().From
+	if b.dueBy != nil {
+		if lead := b.dueBy.AddDate(0, 0, -statementLead); lead.Before(from) {
+			from = lead
+		}
+	}
+	return from
 }
 
 // paidOn is what has been paid into the card against this bill so far.
