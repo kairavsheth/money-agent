@@ -619,6 +619,7 @@ func (r *Runner) runOne(ctx context.Context, c *claimed) (any, error) {
 		var st staff.Result
 		var pl people.Result
 		var md medical.Result
+		var dc capture.DebitCardResult
 		err := db.InTx(ctx, r.Sys, func(tx pgx.Tx) (err error) {
 			// Pocket money due, requests paid, pocket-money budgets.
 			if al, err = allow.Run(ctx, tx, *c.hh, r.now()); err != nil {
@@ -641,6 +642,11 @@ func (r *Runner) runOne(ctx context.Context, c *claimed) (any, error) {
 			if d, err = deadlines.Run(ctx, tx, *c.hh, r.now()); err != nil {
 				return
 			}
+			// Debit card payments booked to the bank account they came from, before ATM cash is
+			// moved to the wallet.
+			if dc, err = capture.DebitCards(ctx, tx, *c.hh, r.now()); err != nil {
+				return
+			}
 			// Staff pay found from payments, pay-day and bonus cards, ATM cash to the wallet.
 			if st, err = staff.Run(ctx, tx, *c.hh, r.now()); err != nil {
 				return
@@ -649,7 +655,7 @@ func (r *Runner) runOne(ctx context.Context, c *claimed) (any, error) {
 			pl, err = people.Run(ctx, tx, *c.hh, r.now())
 			return
 		})
-		return map[string]any{"floats_low": low, "found": f, "bills": b, "deadlines": d, "allowances": al, "staff": st, "people": pl, "medical": md}, err
+		return map[string]any{"floats_low": low, "found": f, "bills": b, "deadlines": d, "allowances": al, "staff": st, "people": pl, "medical": md, "debit_cards": dc}, err
 
 	case KindPlan:
 		var res plan.Result

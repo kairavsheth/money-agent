@@ -44,6 +44,8 @@ type Account struct {
 	Verified           bool     `json:"verified"`
 	// Label is how people see it: the nickname, else "HDFC card ··4250".
 	Label string `json:"label"`
+	// DrawsFrom: for a debit card, the bank accounts (registry ids) it can take money from.
+	DrawsFrom []int64 `json:"draws_from,omitempty"`
 }
 
 // ledgerName derives the ledger account from the registry facts, e.g. Assets:Bank:HDFC-2210 or
@@ -60,6 +62,10 @@ func ledgerName(a Account, ownerName string) (name, kind string, err error) {
 		return "Assets:Bank:" + tail, "asset", nil
 	case "card":
 		return "Liabilities:Card:" + tail, "liability", nil
+	case "debit_card":
+		// A debit card holds no money: its account only holds a payment until we know which linked
+		// bank account it came from (see debitcard).
+		return "Assets:DebitCard:" + tail, "asset", nil
 	case "upi":
 		return "Assets:UPI:" + tail, "asset", nil
 	case "wallet":
@@ -202,7 +208,7 @@ func Label(kind, institution string, last4, vpa, nickname *string) string {
 		return strings.TrimSpace(*nickname)
 	}
 	inst := strings.TrimSpace(institution)
-	noun := map[string]string{"bank": "a/c", "card": "card", "upi": "UPI", "wallet": "wallet", "demat": "demat",
+	noun := map[string]string{"bank": "a/c", "card": "card", "debit_card": "debit card", "upi": "UPI", "wallet": "wallet", "demat": "demat",
 		"cash": "cash", "loan": "loan", "other": ""}[kind]
 	if strings.HasPrefix(inst, "Unknown ") {
 		return "Unknown account"
@@ -243,6 +249,14 @@ func withDetails(ctx context.Context, q db.Q, a Account) (Account, error) {
 		return a, err
 	}
 	a.Policies, err = pgx.CollectRows(rows, pgx.RowToStructByPos[Policy])
+	if err != nil || a.Kind != "debit_card" {
+		return a, err
+	}
+	rows, err = q.Query(ctx, `SELECT bank_registry_id FROM debit_card_link WHERE card_registry_id = $1 ORDER BY bank_registry_id`, a.ID)
+	if err != nil {
+		return a, err
+	}
+	a.DrawsFrom, err = pgx.CollectRows(rows, pgx.RowTo[int64])
 	return a, err
 }
 

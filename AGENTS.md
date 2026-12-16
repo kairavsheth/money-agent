@@ -209,7 +209,8 @@ All requests are HTTPS to the Cloud Run service. Every phone request is signed w
   - Every statement or alert balance becomes a balance assertion.
   - A failed assertion opens a "missing transaction" item. It is never auto-fixed.
 - **household and attribution**
-  - Find accounts by sender ID and last 4 digits. An unknown account opens a registry prompt to whichever phone saw it.
+  - Find accounts by sender ID and last 4 digits. An unknown account opens a registry prompt to whichever phone saw it. The message's own words name the kind ("Account Number XX9260" is a bank account, "Credit Card XX4250" a card), over the parser's guess, unless the household set the kind themselves.
+  - Debit cards (Kairav 2026-12-16, `backend/debitcard`, migration 430): a debit card has its own number and may draw on several bank accounts (`debit_card_link`). It is registry kind `debit_card`, never a credit card, and holds no money: a spend or ATM withdrawal is booked to the account the message names, else the card's only linked account, else held on the card's `Assets:DebitCard:*` account until the bank's alert (same money, so one payment) or statement line for a linked account settles it with a move entry on the payment's raw event. Never guessed; after 7 days with no proof a `debit_card_paid_from` card asks, with the linked accounts as chips (`POST /proposals/{id}/paid-from`). A new card asks "Which account does it draw from?" (`PATCH /accounts/{id}` `add_draws_from`, or words like "9260 and 1492"). The family job (`capture.DebitCards`) also turns debit cards registered as credit cards into debit cards.
   - Deduplicate one transaction across all household phones before attribution.
   - Infer `spent_by` from these signals, in order:
     1. the phone that got the payment app's notification

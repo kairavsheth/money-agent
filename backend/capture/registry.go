@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/kairavsheth/money-agent/backend/db"
+	"github.com/kairavsheth/money-agent/backend/debitcard"
 	"github.com/kairavsheth/money-agent/backend/inbox"
 	"github.com/kairavsheth/money-agent/backend/ledger"
 )
@@ -42,7 +43,9 @@ func ensureRegistry(ctx context.Context, q db.Q, a autoAccount) (regID, accID in
 		}
 		// The message named the kind wrong ("deducted from your HDFC Bank account ending in XX9253"
 		// read as a card): the one account the household has with those digits at that bank is it.
-		if a.Kind != "" {
+		// Never for a debit card: its number is its own, and a credit card registered from it before
+		// debit cards existed is fixed by DebitCards, not reused.
+		if a.Kind != "" && a.Kind != "debit_card" {
 			var reg, acc int64
 			err := q.QueryRow(ctx, `SELECT r.id, r.account_id FROM account_registry r
 				WHERE r.household_id = $1 AND r.last4 = $2 AND r.archived_at IS NULL AND lower(r.institution) = lower($3)
@@ -75,6 +78,9 @@ func autoRegister(ctx context.Context, q db.Q, a autoAccount) (regID, accID int6
 	switch a.Kind {
 	case "card":
 		kind, name, ledgerKind = "card", "Liabilities:Card:"+tail, "liability"
+	case "debit_card":
+		// Holds a payment only until we know which linked bank account it came from.
+		kind, name = "debit_card", "Assets:DebitCard:"+tail
 	case "wallet":
 		kind, name = "wallet", "Assets:Wallet:"+tail
 	}
@@ -86,6 +92,9 @@ func autoRegister(ctx context.Context, q db.Q, a autoAccount) (regID, accID int6
 	regID, accID, err = register(ctx, q, a.HouseholdID, a.MemberID, name, ledgerKind, kind, inst, &last4, senders)
 	if err != nil {
 		return 0, 0, err
+	}
+	if kind == "debit_card" {
+		return regID, accID, askDrawsFrom(ctx, q, a.HouseholdID, a.MemberID, regID, inst, a.Last4, a.Sender)
 	}
 	_, err = inbox.Open(ctx, q, inbox.Item{HouseholdID: a.HouseholdID, MemberID: &a.MemberID, Kind: "registry_prompt",
 		DedupeKey: fmt.Sprintf("registry:auto:%d", regID),
@@ -252,8 +261,84 @@ func keptLast4(s string) string {
 
 func keptKind(s string) string {
 	switch s {
-	case "bank", "card", "upi", "wallet":
+	case "bank", "card", "debit_card", "upi", "wallet":
 		return s
 	}
 	return ""
+}
+
+// askDrawsFrom opens the card asking which bank account a debit card takes money from. Its chips
+// are the holder's accounts at the same bank (home.accountCard).
+func askDrawsFrom(ctx context.Context, q db.Q, hh, member, card int64, inst, last4, sender string) error {
+	return askDrawsFromKey(ctx, q, hh, member, card, inst, last4, sender, fmt.Sprintf("registry:auto:%d", card))
+}
+
+func askDrawsFromKey(ctx context.Context, q db.Q, hh, member, card int64, inst, last4, sender, key string) error {
+	choices, err := bankChoices(ctx, q, hh, member, inst, nil)
+	if err != nil {
+		return err
+	}
+	_, err = inbox.Open(ctx, q, inbox.Item{HouseholdID: hh, MemberID: &member, Kind: "registry_prompt",
+		DedupeKey: key,
+		Title:     fmt.Sprintf("Which account does %s draw from?", debitcard.Label(inst, last4)),
+		Payload: map[string]any{"registry_id": card, "sender": sender, "last4": last4, "kind": "debit_card",
+			"institution": inst, "auto_registered": true, "draws_from": true, "choices": choices}})
+	return err
+}
+
+// Choice is one bank account offered as a chip.
+type Choice struct {
+	ID    int64  `json:"id"`
+	Label string `json:"label"`
+}
+
+// bankChoices: the bank accounts a debit card question offers, likeliest first: the holder's at
+// the card's bank, then other members' at that bank. only, when set, limits them to those ids.
+func bankChoices(ctx context.Context, q db.Q, hh, member int64, inst string, only []int64) ([]Choice, error) {
+	rows, err := q.Query(ctx, `SELECT g.id, COALESCE(g.nickname, g.institution || ' a/c ··' || COALESCE(g.last4, '')),
+			m.display_name, g.legal_owner_member_id = $2
+		FROM account_registry g JOIN member m ON m.id = g.legal_owner_member_id
+		WHERE g.household_id = $1 AND g.kind = 'bank' AND g.archived_at IS NULL
+		  AND (cardinality($4::bigint[]) > 0 AND g.id = ANY($4) OR cardinality($4::bigint[]) = 0 AND upper(g.institution) = upper($3))
+		ORDER BY g.legal_owner_member_id = $2 DESC, g.verified_at IS NULL, g.id LIMIT 4`, hh, member, inst, only)
+	if err != nil {
+		return nil, err
+	}
+	out := []Choice{}
+	for rows.Next() {
+		var c Choice
+		var owner string
+		var mine bool
+		if err := rows.Scan(&c.ID, &c.Label, &owner, &mine); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		if !mine {
+			c.Label += " (" + owner + ")"
+		}
+		out = append(out, c)
+	}
+	rows.Close()
+	return out, rows.Err()
+}
+
+// ensureDebitCard finds the debit card a message names, registering it (and asking which account it
+// draws from) when new.
+func ensureDebitCard(ctx context.Context, q db.Q, a autoAccount) (int64, error) {
+	a.Kind = "debit_card"
+	reg, _, err := ensureRegistry(ctx, q, a)
+	return reg, err
+}
+
+// namedKind is the account kind of a parsed message, read from the message's own words where it
+// says (debitcard.KindNamed), else the parser's; a card the message calls a debit card is one.
+func namedKind(text string, p Parsed) string {
+	kind := p.AccountKind
+	if k := debitcard.KindNamed(text, keptLast4(p.AccountLast4)); k != "" {
+		kind = k
+	}
+	if kind == "card" && debitcard.IsDebitCardText(text) {
+		kind = "debit_card"
+	}
+	return kind
 }

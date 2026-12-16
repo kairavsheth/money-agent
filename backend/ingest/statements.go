@@ -15,6 +15,7 @@ import (
 	"github.com/kairavsheth/money-agent/backend/attrib"
 	"github.com/kairavsheth/money-agent/backend/cardpay"
 	"github.com/kairavsheth/money-agent/backend/db"
+	"github.com/kairavsheth/money-agent/backend/debitcard"
 	"github.com/kairavsheth/money-agent/backend/ingest/statement"
 	"github.com/kairavsheth/money-agent/backend/ledger"
 	"github.com/kairavsheth/money-agent/backend/money"
@@ -293,6 +294,12 @@ func ImportStatement(ctx context.Context, q db.Q, req ImportRequest) (ImportResu
 		if evID == 0 {
 			continue // already posted from an earlier statement
 		}
+		// A debit card payment held on the card: this line says the account it came from.
+		if kind == "bank" {
+			if _, err := debitcard.SettleLine(ctx, q, req.HouseholdID, req.RegistryID, r.Paise, r.Date, now); err != nil {
+				return res, fmt.Errorf("line %d: %w", r.Line, err)
+			}
+		}
 		// A payment the phone captured and the member already posted: link the line, don't post it twice.
 		linked, err := linkCaptured(ctx, q, req, accID, r, evID)
 		if err != nil {
@@ -536,10 +543,13 @@ func linkCaptured(ctx context.Context, q db.Q, req ImportRequest, accID int64, r
 	var entryID int64
 	err := q.QueryRow(ctx, `SELECT e.id FROM txn_proposal p
 		JOIN journal_entry e ON e.id = p.entry_id
-		JOIN posting po ON po.entry_id = e.id AND po.account_id = $3 AND po.amount_paise = $4
 		WHERE p.household_id = $1 AND p.registry_id = $2 AND p.status IN ('confirmed','edited','auto_posted')
 		  AND p.occurred_on BETWEEN $5::date - 3 AND $5::date + 3
 		  AND e.raw_event_id = p.raw_event_id
+		  -- On the account now: posted there, or moved there later (a debit card payment booked to
+		  -- its bank account once known) in an entry of the same raw event.
+		  AND (SELECT COALESCE(sum(po.amount_paise), 0) FROM posting po JOIN journal_entry x ON x.id = po.entry_id
+		       WHERE x.raw_event_id = p.raw_event_id AND x.household_id = p.household_id AND po.account_id = $3) = $4
 		  AND NOT EXISTS (SELECT 1 FROM raw_event_entry x WHERE x.entry_id = e.id AND x.kind = 'statement_line')
 		ORDER BY (p.reference IS NOT NULL AND (upper($6) LIKE '%' || p.reference || '%' OR upper($7) = p.reference)) DESC,
 		  abs(p.occurred_on - $5::date), e.id
