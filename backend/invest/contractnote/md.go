@@ -77,6 +77,9 @@ func ParseMarkdown(md []byte, textLayer []byte) (*File, error) {
 	if err != nil {
 		return nil, err
 	}
+	if len(textLayer) > 0 {
+		addBilled(f, string(textLayer))
+	}
 	finish(f)
 	return f, nil
 }
