@@ -26,6 +26,9 @@ type Fill struct {
 	// SelfTransfer: money moved between their own accounts ("self transfer", "to my own account").
 	// It is paired with the other account's side, not dropped.
 	SelfTransfer bool `json:"self_transfer,omitempty"`
+	// Cash: the other side is the speaker's cash wallet ("cash deposit", "I deposited cash",
+	// "took out cash"). Money in is cash they paid in; money out is cash they withdrew.
+	Cash bool `json:"cash,omitempty"`
 	// By: another member made the payment ("dad spent it"); 0 when not said or the speaker did.
 	By int64 `json:"by,omitempty"`
 	// Which: a name or relation fitted several members; ask which one before filing.
@@ -44,6 +47,7 @@ var (
 	forMemberRe = regexp.MustCompile(`\b(?:for|on behalf of|paid for|bought for|gift for)\s+(?:my\s+)?([a-z]+)\b`)
 	notPayRe    = regexp.MustCompile(`\b(?:not a payment|ignore( this| it)?|duplicate)\b`)
 	selfRe      = regexp.MustCompile(`\b(?:self[ -]?transfer|own account|my own account|transfer(?:red)? to (?:my|own)|between (?:my|our) accounts|moved (?:it )?to my)\b`)
+	cashRe      = regexp.MustCompile(`\b(?:cash dep(?:osit(?:ed)?)?|deposit(?:ed)? (?:the |some |my )?cash|cash (?:i |we )?(?:deposited|paid in|put in)|(?:put|paid) (?:in )?cash (?:in|into)|(?:transfer(?:red)?|moved?) from (?:my )?cash|from (?:my )?cash to (?:my |the )?(?:a/?c|account|bank)|cash withdrawal|withdrew cash|took out cash|(?:to|into) (?:my )?cash(?: wallet)?|atm withdrawal)\b`)
 	justMeRe    = regexp.MustCompile(`\b(?:just me|only me|for me|for myself|mine|personal)\b`)
 )
 
@@ -54,6 +58,11 @@ func (s *Service) ReadCard(ctx context.Context, q db.Q, hh, me int64, text, merc
 	f := Fill{Heard: text, Understood: []string{}}
 	t := normalise(text)
 	if t == "" {
+		return f, nil
+	}
+	if cashRe.MatchString(t) {
+		f.Cash = true
+		f.Understood = append(f.Understood, "cash, from or to your wallet")
 		return f, nil
 	}
 	if selfRe.MatchString(t) {

@@ -10,6 +10,7 @@ import (
 	"github.com/kairavsheth/money-agent/backend/capture"
 	"github.com/kairavsheth/money-agent/backend/db"
 	"github.com/kairavsheth/money-agent/backend/dictation"
+	"github.com/kairavsheth/money-agent/backend/household"
 	"github.com/kairavsheth/money-agent/backend/staff"
 )
 
@@ -180,4 +181,89 @@ func TestATMWithdrawalToWallet(t *testing.T) {
 		t.Fatalf("suggested %s", name)
 	}
 	_ = pgx.ErrNoRows
+}
+
+func TestCashDepositFromWallet(t *testing.T) {
+	e := setup(t)
+	on := e.now.Add(-time.Hour)
+	var pid int64
+	var acct household.Account
+	e.must(db.AsMember(e.ctx, e.d.App, e.hh, e.kairav, func(tx pgx.Tx) (err error) {
+		acct, err = household.CreateAccount(e.ctx, tx, e.hh, e.kairav, household.Account{Kind: "bank", Institution: "Synthetic Bank", Last4: str("9260")})
+		return
+	}))
+	e.must(db.InTx(e.ctx, e.d.Sys, func(tx pgx.Tx) error {
+		var ev int64
+		if err := tx.QueryRow(e.ctx, `INSERT INTO raw_event (household_id, member_id, source, source_ref, received_at, sender, body_redacted, content_sha256)
+			VALUES ($1, $2, 'sms', 'cdm1', $3, 'AX-SYNBNK', 'Rs.7000 credited to A/c XX9260 by CASH DEP at CDM SYN0042', 'cdm1') RETURNING id`, e.hh, e.kairav, on).Scan(&ev); err != nil {
+			return err
+		}
+		res, err := capture.Propose(e.ctx, tx, e.caller(e.kairav), capture.Source{RawEventID: ev, Sender: "AX-SYNBNK", ReceivedAt: on, Channel: "sms", RegistryID: &acct.ID},
+			capture.Parsed{AmountPaise: 700000, Direction: "credit", OccurredAt: &on}, 1, on)
+		if err != nil {
+			return err
+		}
+		if res.ProposalID == nil {
+			return fmt.Errorf("no proposal: %+v", res)
+		}
+		pid = *res.ProposalID
+		r, err := staff.Run(e.ctx, tx, e.hh, e.now)
+		if err == nil && r.CashIn != 1 {
+			err = fmt.Errorf("cash deposit: %+v", r)
+		}
+		return err
+	}))
+	var name string
+	e.must(e.d.Sys.QueryRow(e.ctx, `SELECT a.name FROM txn_proposal p JOIN account a ON a.id = p.suggested_account_id WHERE p.id = $1`, pid).Scan(&name))
+	if name != "Assets:Cash:Kairav" {
+		t.Fatalf("suggested %s", name)
+	}
+	// Said in words on the card: filed against the wallet, which goes down by the deposit.
+	e.must(db.InTx(e.ctx, e.d.Sys, func(tx pgx.Tx) error {
+		dir, err := capture.FileAsCash(e.ctx, tx, e.caller(e.kairav), pid, e.kairav, "", e.now)
+		if err == nil && dir != "credit" {
+			err = fmt.Errorf("direction %s", dir)
+		}
+		return err
+	}))
+	var wallet int64
+	e.must(e.d.Sys.QueryRow(e.ctx, `SELECT COALESCE(sum(p.amount_paise), 0) FROM posting p JOIN account a ON a.id = p.account_id
+		WHERE a.household_id = $1 AND a.name = 'Assets:Cash:Kairav'`, e.hh).Scan(&wallet))
+	if wallet != -700000 {
+		t.Fatalf("wallet moved %d, want -700000", wallet)
+	}
+}
+
+func TestCashWordsOnCard(t *testing.T) {
+	e := setup(t)
+	for text, want := range map[string]bool{
+		"cash deposit":                         true,
+		"I deposited cash":                     true,
+		"transfer from cash to a/c":            true,
+		"from my cash to my account":           true,
+		"took out cash":                        true,
+		"self transfer":                        false,
+		"paid in cash for groceries":           false,
+		"salary":                               false,
+		"cash I deposited at the branch today": true,
+	} {
+		f, err := e.svc.ReadCard(e.ctx, e.d.Sys, e.hh, e.kairav, text, "", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if f.Cash != want {
+			t.Errorf("%q: cash %v, want %v", text, f.Cash, want)
+		}
+	}
+	for text, want := range map[string]bool{
+		"Rs.7000 credited to A/c XX9260 by CASH DEP at CDM SYN0042": true,
+		"INR 5,000.00 Cash Deposit in A/c XX9260":                   true,
+		"Rs 5000 deposited BY CASH in your a/c XX9260":              true,
+		"Rs 5000 credited to A/c XX9260 by NEFT from SYNTH CORP":    false,
+		"Cashback of Rs 50 credited":                                false,
+	} {
+		if capture.IsCashDeposit(text) != want {
+			t.Errorf("IsCashDeposit(%q) != %v", text, want)
+		}
+	}
 }

@@ -577,6 +577,19 @@ func (s *Server) replyToCard(ctx context.Context, tx pgx.Tx, c capture.Caller, r
 		return 0, nil, err
 	}
 	out := Reply{Fill: f}
+	if f.Cash {
+		// Cash paid into (or drawn from) the account: the other side is the speaker's wallet, so
+		// it is neither income nor spending (Kairav 2026-12-17).
+		dir, err := capture.FileAsCash(ctx, tx, c, p.ID, c.MemberID, "", s.now())
+		if err != nil {
+			return 0, nil, err
+		}
+		out.Filed, out.Done = true, "Filed as a cash deposit: it came from your cash wallet"
+		if dir == "debit" {
+			out.Done = "Filed as a cash withdrawal: it went to your cash wallet"
+		}
+		return 200, out, nil
+	}
 	if f.SelfTransfer {
 		if p.Status == "rejected" {
 			return 0, nil, bad("this payment was left out")

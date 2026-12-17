@@ -25,6 +25,8 @@ type Result struct {
 	Payday    int `json:"payday_cards"`
 	Bonus     int `json:"bonus_cards"`
 	CashDrawn int `json:"atm_to_wallet"`
+	// CashIn: cash deposits suggested as money from the owner's wallet.
+	CashIn int `json:"cash_deposit_from_wallet"`
 }
 
 // Run is the staff and cash job (the family job, every 15 minutes): link new payments to staff,
@@ -47,6 +49,9 @@ func Run(ctx context.Context, q db.Q, hh int64, now time.Time) (Result, error) {
 	}
 	if r.CashDrawn, err = atmToWallet(ctx, q, hh, now); err != nil {
 		return r, fmt.Errorf("atm: %w", err)
+	}
+	if r.CashIn, err = depositFromWallet(ctx, q, hh, now); err != nil {
+		return r, fmt.Errorf("cash deposit: %w", err)
 	}
 	return r, nil
 }
@@ -451,6 +456,49 @@ func atmToWallet(ctx context.Context, q db.Q, hh int64, now time.Time) (int, err
 		}
 		if _, err := q.Exec(ctx, `UPDATE txn_proposal SET suggested_account_id = (SELECT account_id FROM account_registry WHERE id = $2),
 			counterparty = COALESCE(counterparty, 'ATM cash'), note = COALESCE(note, 'Cash withdrawal: to your cash wallet')
+			WHERE id = $1`, h.id, reg); err != nil {
+			return 0, err
+		}
+	}
+	return len(hits), nil
+}
+
+// depositFromWallet: a cash deposit (counter or cash deposit machine) is cash moving from the
+// account owner's wallet into the account, not income. Like an ATM withdrawal it is only
+// suggested; the member confirms it (Kairav 2026-12-17).
+func depositFromWallet(ctx context.Context, q db.Q, hh int64, now time.Time) (int, error) {
+	rows, err := q.Query(ctx, `SELECT p.id, COALESCE(g.legal_owner_member_id, p.member_id), r.body_redacted
+		FROM txn_proposal p JOIN raw_event r ON r.id = p.raw_event_id JOIN account_registry g ON g.id = p.registry_id
+		WHERE p.household_id = $1 AND p.direction = 'credit' AND p.status = 'pending' AND p.suggested_account_id IS NULL
+		  AND r.source IN ('sms','notification','gmail','email') AND g.kind = 'bank'
+		  AND p.occurred_on >= $2::date - 20`, hh, day(now))
+	if err != nil {
+		return 0, err
+	}
+	type hit struct{ id, owner int64 }
+	var hits []hit
+	for rows.Next() {
+		var h hit
+		var body string
+		if err := rows.Scan(&h.id, &h.owner, &body); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		if capture.IsCashDeposit(body) {
+			hits = append(hits, h)
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	for _, h := range hits {
+		reg, err := floats.Wallet(ctx, q, hh, h.owner)
+		if err != nil {
+			return 0, err
+		}
+		if _, err := q.Exec(ctx, `UPDATE txn_proposal SET suggested_account_id = (SELECT account_id FROM account_registry WHERE id = $2),
+			counterparty = COALESCE(counterparty, 'Cash deposit'), note = COALESCE(note, 'Cash deposit: from your cash wallet')
 			WHERE id = $1`, h.id, reg); err != nil {
 			return 0, err
 		}

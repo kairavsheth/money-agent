@@ -394,7 +394,7 @@ func (s *Server) replyToGroup(ctx context.Context, tx pgx.Tx, c capture.Caller, 
 	if err != nil {
 		return 0, nil, err
 	}
-	if f.SelfTransfer || f.NotPayment {
+	if f.SelfTransfer || f.NotPayment || f.Cash {
 		return 200, Reply{Fill: f, Question: "Say that on each payment: open them one at a time."}, nil
 	}
 	fills := home.Fills{}
