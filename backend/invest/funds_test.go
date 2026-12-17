@@ -2,6 +2,7 @@ package invest_test
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -420,5 +421,55 @@ func TestIPOAndFundOrdersAreNotFunds(t *testing.T) {
 	}
 	if n := f.scalar(`SELECT count(*) FROM journal_entry WHERE reverses_id = $1`, reclass); n != 1 {
 		t.Fatal("reclassification not reversed")
+	}
+}
+
+// An open funds card follows the books on every booking run, not only on the daily report: its
+// figures update, and it closes once the books agree (Kairav, 2026-12-17: "This card is still there").
+func TestFundsCardFollowsTheBooks(t *testing.T) {
+	f := setup(t)
+	bank := f.bank("2210")
+	f.bankEntry(bank, "2026-11-01", "UPI/synthbroker.zz1234@axis/ADD FUNDS", -2000000)
+	f.importNotes("a.xml", note("CN-1", "2026-11-02", "buy", 10, 100000, 2000, 1000))
+	f.funds("2026-11-30")
+	reg := f.scalar(`SELECT registry_id FROM broker_funds`)
+	f.must(db.InTx(f.ctx, f.d.Sys, func(tx pgx.Tx) error {
+		_, err := invest.ImportFundsStatement(f.ctx, tx, invest.FundsStatementRequest{HouseholdID: f.hh, ImporterID: f.asha,
+			FundsRegistryID: reg, FileName: "nov.pdf", Data: []byte("nov"), AsOf: date("2026-11-30"), ClosingPaise: 1000000})
+		return err
+	}))
+	if got := f.title("funds_mismatch"); len(got) != 1 {
+		t.Fatalf("cards %q", got)
+	}
+	book := func(paise int64) {
+		f.must(db.InTx(f.ctx, f.d.Sys, func(tx pgx.Tx) error {
+			acc := f.scalar(`SELECT r.account_id FROM broker_funds b JOIN account_registry r ON r.id = b.registry_id`)
+			inc, err := ledger.EnsureAccount(f.ctx, tx, f.hh, "Expenses:Fees", "expense", nil)
+			if err != nil {
+				return err
+			}
+			_, err = ledger.Post(f.ctx, tx, ledger.Entry{HouseholdID: f.hh, Date: date("2026-11-20"), Narration: "charges",
+				CreatedBy: "system", Postings: []ledger.Posting{{AccountID: acc, Paise: paise}, {AccountID: inc, Paise: -paise}}})
+			return err
+		}))
+	}
+	bookFunds := func() *invest.FundsResult {
+		var r *invest.FundsResult
+		f.must(db.InTx(f.ctx, f.d.Sys, func(tx pgx.Tx) (err error) {
+			r, err = invest.BookFunds(f.ctx, tx, f.hh, date("2026-12-01"))
+			return
+		}))
+		return r
+	}
+	before := f.title("funds_mismatch")[0]
+	gap := f.scalar(`SELECT (payload->>'difference_paise')::bigint FROM inbox_item WHERE kind = 'funds_mismatch'`)
+	book(gap / 2)
+	bookFunds()
+	if got := f.title("funds_mismatch"); len(got) != 1 || got[0] == before || !strings.Contains(got[0], "apart") {
+		t.Fatalf("not retitled: %q (was %q)", got, before)
+	}
+	book(gap - gap/2)
+	if r := bookFunds(); r.Resolved != 1 {
+		t.Fatalf("not resolved: %+v", r)
 	}
 }
