@@ -161,3 +161,73 @@ func TestSyncOpeningsAndVoids(t *testing.T) {
 	}
 	check(0)
 }
+
+func creditCSV(from, to, opening, date, narr, amt, closing string) []byte {
+	return []byte(strings.Join([]string{
+		"Synthetic Bank Ltd",
+		"Statement of account for XXXXXXXX2210",
+		fmt.Sprintf("Period: %s to %s", from, to),
+		"",
+		"Date,Narration,Chq./Ref.No.,Value Dt,Withdrawal Amt.,Deposit Amt.,Closing Balance",
+		fmt.Sprintf("%s,%s,,%s,,\"%s\",\"%s\"", date, narr, date, amt, closing),
+		"",
+		"Opening Balance,Dr Count,Cr Count,Debits,Credits,Closing Bal",
+		fmt.Sprintf("\"%s\",0,1,0.00,\"%s\",\"%s\"", opening, amt, closing),
+		"",
+	}, "\n"))
+}
+
+// July's statement came first (its opening, ₹4,849, already counts June's interest valued 30 Jun),
+// then June's, whose interest line is dated 1 Jul. July's opening sits inside June's period, so
+// June's own balances decide that day: no gap.
+func TestOpeningInsideOlderStatement(t *testing.T) {
+	d := testdb.New(t)
+	ctx := context.Background()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	var hh, dad, kairav int64
+	must(db.InTx(ctx, d.Sys, func(tx pgx.Tx) (err error) {
+		if hh, dad, err = household.Create(ctx, tx, "Sheth", "Dad"); err != nil {
+			return err
+		}
+		code, err := household.CreateInvite(ctx, tx, hh, &dad, household.InviteRequest{DisplayName: "Kairav"})
+		if err != nil {
+			return err
+		}
+		dev, err := household.RegisterDevice(ctx, tx, code, make32(), "phone", nil)
+		kairav = dev.MemberID
+		return err
+	}))
+	var bank household.Account
+	must(db.AsMember(ctx, d.App, hh, kairav, func(tx pgx.Tx) (err error) {
+		bank, err = household.CreateAccount(ctx, tx, hh, kairav, household.Account{Kind: "bank", Institution: "Synthetic Bank", Last4: str("2210")})
+		return
+	}))
+	imp := func(name string, data []byte) {
+		t.Helper()
+		must(db.AsMember(ctx, d.App, hh, kairav, func(tx pgx.Tx) error {
+			_, err := ingest.ImportStatement(ctx, tx, ingest.ImportRequest{HouseholdID: hh, MemberID: kairav,
+				RegistryID: bank.ID, FileName: name, Data: data})
+			return err
+		}))
+	}
+	imp("jul.csv", creditCSV("01/07/2026", "31/07/2026", "4,849.00", "25/07/2026", "UPI/Nimesh", "500.00", "5,349.00"))
+	imp("jun.csv", creditCSV("01/06/2026", "01/07/2026", "4,823.00", "01/07/2026", "Interest paid till 30-JUN-2026", "26.00", "4,849.00"))
+	must(db.InTx(ctx, d.Sys, func(tx pgx.Tx) error {
+		if _, err := ingest.SyncOpenings(ctx, tx, hh); err != nil {
+			return err
+		}
+		gaps, err := ledger.CheckAssertions(ctx, tx, hh)
+		if err != nil {
+			return err
+		}
+		if len(gaps) != 0 {
+			t.Fatalf("gaps: %+v", gaps)
+		}
+		return nil
+	}))
+}

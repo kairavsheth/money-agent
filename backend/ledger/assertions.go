@@ -48,6 +48,11 @@ func CheckAssertions(ctx context.Context, q db.Q, householdID int64) ([]Gap, err
 		  -- Two statements that disagree about one day's balance (overlapping periods) prove nothing.
 		  AND NOT EXISTS (SELECT 1 FROM balance_assertion o WHERE o.account_id = b.account_id AND o.as_of = b.as_of
 		      AND o.balance_paise <> b.balance_paise)
+		  -- A statement's opening balance dated inside an older statement's period: the older one's
+		  -- own lines and balances decide that day (a line valued across the edge counts on both).
+		  AND NOT EXISTS (SELECT 1 FROM statement_import si JOIN statement_import o ON o.registry_id = si.registry_id AND o.id <> si.id
+		      WHERE si.raw_event_id = b.raw_event_id AND b.as_of = si.period_from - 1
+		        AND b.as_of BETWEEN o.period_from AND o.period_to)
 		ORDER BY a.name, b.as_of, b.id`, householdID)
 	if err != nil {
 		return nil, err
