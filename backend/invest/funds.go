@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
@@ -117,7 +118,7 @@ type wallet struct {
 // brokerAliases are what known brokers are called in bank narrations and UPI handles, by slug.
 var brokerAliases = map[string][]string{
 	"zerodha": {"zerodha"},
-	"groww":   {"groww", "nextbillion"},
+	"groww":   {"groww", "gr0ww", "nextbillion"},
 	"upstox":  {"upstox", "rksv"},
 	"angel":   {"angelone", "angel one", "angel broking"},
 	"dhan":    {"dhan", "raise securities"},
@@ -132,6 +133,13 @@ var brokerAliases = map[string][]string{
 // mandateWords mark a debit taken on a mandate (ACH, NACH, e-mandate): a SIP or a fund house, never
 // a pay-in to a broker's funds account.
 var mandateWords = regexp.MustCompile(`(?i)\b(?:n?ach\s*d|nach|umrn|ecs)\b`)
+
+// notFundsWords mark money that goes through a broker's name without touching its funds account: an
+// IPO application or its refund (blocked and debited by the exchange: "IPO JPLGROWW...", "NSE INDIA
+// LIMITED ... Application No. NSEGROWW..."), and mutual-fund orders settled by the clearing house
+// ("groww.ncl", "MUTUAL FUNDS NCL"). Groww 2063, 2026-12-17: four such debits made the funds account
+// ₹51,000 richer than Groww's statement.
+var notFundsWords = regexp.MustCompile(`(?i)\bipo\b|application\s*no|\basba\b|nse\s*india\s*limited|\bnse[a-z]*groww|\.ncl\b|\bncl\b|mutual\s*funds?`)
 
 // genericBrokerWords don't identify a broker on their own.
 var genericBrokerWords = map[string]bool{"broking": true, "brokers": true, "broker": true, "securities": true, "capital": true,
@@ -386,6 +394,95 @@ func undoReversedLines(ctx context.Context, q db.Q, hh int64) (int, error) {
 	return len(list), nil
 }
 
+// undoNotFunds takes back name-matched broker transfers whose bank line is an IPO application or a
+// mutual-fund order (notFundsWords). A statement line's reclassification is reversed; a payment posted
+// straight to the funds account is moved to Uncategorized and asked about again; a repeat already
+// left out only loses its transfer row. Idempotent.
+func undoNotFunds(ctx context.Context, q db.Q, hh int64) (int, error) {
+	rows, err := q.Query(ctx, `SELECT t.entry_id, t.reclass_entry_id, t.funds_registry_id, t.amount_paise,
+			concat_ws(' ', e.narration, re.body_redacted), p.id, COALESCE(p.status, ''), e.entry_date
+		FROM broker_transfer t JOIN journal_entry e ON e.id = t.entry_id
+		LEFT JOIN raw_event re ON re.id = e.raw_event_id
+		LEFT JOIN txn_proposal p ON p.entry_id = t.entry_id
+		WHERE t.household_id = $1 AND t.matched_by = 'name'`, hh)
+	if err != nil {
+		return 0, err
+	}
+	type bad struct {
+		entry    int64
+		reclass  *int64
+		funds    int64
+		paise    int64
+		text     string
+		proposal *int64
+		status   string
+		day      time.Time
+	}
+	var list []bad
+	var b bad
+	if _, err := pgx.ForEachRow(rows, []any{&b.entry, &b.reclass, &b.funds, &b.paise, &b.text, &b.proposal, &b.status, &b.day}, func() error {
+		if notFundsWords.MatchString(b.text) {
+			list = append(list, b)
+		}
+		return nil
+	}); err != nil {
+		return 0, err
+	}
+	const why = "Not money into the broker's funds account: an IPO application or a mutual-fund order"
+	for _, b := range list {
+		if _, err := q.Exec(ctx, `DELETE FROM broker_transfer WHERE entry_id = $1`, b.entry); err != nil {
+			return 0, err
+		}
+		switch {
+		case b.reclass != nil:
+			var reversed bool
+			if err := q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM journal_entry WHERE reverses_id = $1)`, *b.reclass).Scan(&reversed); err != nil {
+				return 0, err
+			}
+			if !reversed {
+				if _, err := ledger.Reverse(ctx, q, hh, *b.reclass, "Undone: "+why, "system"); err != nil {
+					return 0, err
+				}
+			}
+		case b.proposal != nil && b.status != "rejected":
+			// Posted straight to the funds account: move it to Uncategorized and ask about it again.
+			var fundsAcc int64
+			if err := q.QueryRow(ctx, `SELECT account_id FROM account_registry WHERE id = $1`, b.funds).Scan(&fundsAcc); err != nil {
+				return 0, err
+			}
+			key := ledger.KeyUncategorizedExpense
+			if b.paise > 0 {
+				key = ledger.KeyUncategorizedIncome
+			}
+			uncat, err := ledger.SystemAccount(ctx, q, hh, key)
+			if err != nil {
+				return 0, err
+			}
+			// The bank side moved -paise; the funds account holds +(-paise). Move that to Uncategorized.
+			if _, err := ledger.Post(ctx, q, ledger.Entry{HouseholdID: hh, Date: b.day, Narration: "Undone: " + why,
+				RawEventID: rawOf(ctx, q, b.entry), CreatedBy: "system",
+				Postings: []ledger.Posting{{AccountID: fundsAcc, Paise: b.paise}, {AccountID: uncat, Paise: -b.paise}}}); err != nil {
+				return 0, err
+			}
+			if _, err := q.Exec(ctx, `UPDATE txn_proposal SET status = 'pending', decided_by = NULL, decided_at = NULL,
+				category_account_id = $2 WHERE id = $1`, *b.proposal, uncat); err != nil {
+				return 0, err
+			}
+			if _, err := q.Exec(ctx, `UPDATE nudge SET status = 'pending', answered_at = NULL, answer = NULL
+				WHERE proposal_id = $1 AND status = 'answered' AND answer->>'household_transfer' = 'true'`, *b.proposal); err != nil {
+				return 0, err
+			}
+		}
+	}
+	return len(list), nil
+}
+
+func rawOf(ctx context.Context, q db.Q, entry int64) *int64 {
+	var raw *int64
+	_ = q.QueryRow(ctx, `SELECT raw_event_id FROM journal_entry WHERE id = $1`, entry).Scan(&raw)
+	return raw
+}
+
 // reclassify moves a bank line's other side (Uncategorized, usually) into account, and returns the
 // bank entry and the reclassifying entry (nil for a proposal, which is placed straight there).
 func reclassify(ctx context.Context, q db.Q, hh int64, b bankLine, account int64, narration string, now time.Time) (entry int64, reclass *int64, err error) {
@@ -449,6 +546,7 @@ type FundsResult struct {
 	Resolved        int `json:"items_resolved"`
 	Undone          int `json:"market_mail_transfers_undone"`
 	ReversedLines   int `json:"reversed_line_transfers_undone"`
+	NotFunds        int `json:"not_funds_transfers_undone"`
 }
 
 // ReconcileFunds books the household's bank entries with brokers as transfers with their funds
@@ -477,6 +575,9 @@ func reconcileFunds(ctx context.Context, q db.Q, hh int64, now time.Time, report
 	if res.ReversedLines, err = undoReversedLines(ctx, q, hh); err != nil {
 		return nil, err
 	}
+	if res.NotFunds, err = undoNotFunds(ctx, q, hh); err != nil {
+		return nil, err
+	}
 	lines, err := openBankLines(ctx, q, hh, today.Add(-fundsLookback))
 	if err != nil {
 		return nil, err
@@ -494,7 +595,7 @@ func reconcileFunds(ctx context.Context, q db.Q, hh int64, now time.Time, report
 		if used[b.key()] {
 			continue
 		}
-		if b.paise < 0 && mandateWords.MatchString(b.text) {
+		if b.paise < 0 && mandateWords.MatchString(b.text) || notFundsWords.MatchString(b.text) {
 			continue
 		}
 		var hits []wallet
@@ -1015,13 +1116,26 @@ func checkFundsStatements(ctx context.Context, q db.Q, hh int64, since time.Time
 			continue
 		}
 		o := s.owner
+		title := fmt.Sprintf("%s (%s) says your funds were %s on %s; the books say %s, %s apart", s.inst, s.code,
+			signedRupees(s.closing), s.asOf.Format("2 Jan 2006"), signedRupees(ours), rupeesText(s.closing-ours))
+		payload := map[string]any{"funds_statement_id": s.id, "funds_registry_id": s.reg, "as_of": s.asOf.Format("2006-01-02"),
+			"statement_paise": s.closing, "books_paise": ours, "difference_paise": s.closing - ours}
 		ok, err := inbox.Open(ctx, q, inbox.Item{HouseholdID: hh, MemberID: &o, Kind: "funds_mismatch", DedupeKey: key,
-			Title: fmt.Sprintf("%s (%s) says your funds were %s on %s; the books say %s, %s apart", s.inst, s.code,
-				signedRupees(s.closing), s.asOf.Format("2 Jan 2006"), signedRupees(ours), rupeesText(s.closing-ours)),
-			Payload: map[string]any{"funds_statement_id": s.id, "funds_registry_id": s.reg, "as_of": s.asOf.Format("2006-01-02"),
-				"statement_paise": s.closing, "books_paise": ours, "difference_paise": s.closing - ours}})
+			Title: title, Payload: payload})
 		if err != nil {
 			return 0, err
+		}
+		if !ok {
+			// Already asked: the books may have moved since (a fix, a late contract note), so the card
+			// shows today's figures, not the ones from when it opened.
+			pj, err := json.Marshal(payload)
+			if err != nil {
+				return 0, err
+			}
+			if _, err := q.Exec(ctx, `UPDATE inbox_item SET title = $3, payload = $4
+				WHERE household_id = $1 AND dedupe_key = $2 AND status = 'open' AND title <> $3`, hh, key, title, pj); err != nil {
+				return 0, err
+			}
 		}
 		if ok {
 			opened++

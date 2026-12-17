@@ -371,3 +371,54 @@ func TestReversedBankLineLeavesFundsAccount(t *testing.T) {
 		t.Fatal("undone twice")
 	}
 }
+
+// An IPO application or a mutual-fund order paid through a broker's name never goes to its funds
+// account, and one booked there before is taken back (Groww 2063, 2026-12-17).
+func TestIPOAndFundOrdersAreNotFunds(t *testing.T) {
+	f := setup(t)
+	bank := f.bank("2210")
+	f.importNotes("a.xml", note("CN-1", "2026-11-02", "buy", 10, 100000, 2000, 1000))
+	f.bankEntry(bank, "2026-11-03", "IPO JPLSYNTHBROKER59ea151ccf4 SYNTH BROKER", -2685600)
+	f.bankEntry(bank, "2026-11-04", "UPI-SYNTH BROKER-synthbroker.ncl@axis MUTUAL FUNDS NCL", -500000)
+	ok := f.bankEntry(bank, "2026-11-05", "NEFT to SYNTH BROKER funds", -4500000)
+	if r := f.funds("2026-11-30"); r.BrokerTransfers != 1 {
+		t.Fatalf("booked %+v", r)
+	}
+	if n := f.scalar(`SELECT count(*) FROM broker_transfer WHERE entry_id = $1`, ok); n != 1 {
+		t.Fatal("the real pay-in wasn't booked")
+	}
+
+	// One booked before the rule: its reclassification is reversed.
+	ipo := f.bankEntry(bank, "2026-11-06", "HDFC: debited towards NSE INDIA LIMITED Application No. NSESYNTH9f97", -1428000)
+	var reclass int64
+	f.must(db.InTx(f.ctx, f.d.Sys, func(tx pgx.Tx) error {
+		var funds, uncat int64
+		if err := tx.QueryRow(f.ctx, `SELECT b.registry_id, r.account_id FROM broker_funds b JOIN account_registry r ON r.id = b.registry_id`).
+			Scan(&funds, new(int64)); err != nil {
+			return err
+		}
+		var fundsAcc int64
+		if err := tx.QueryRow(f.ctx, `SELECT account_id FROM account_registry WHERE id = $1`, funds).Scan(&fundsAcc); err != nil {
+			return err
+		}
+		if err := tx.QueryRow(f.ctx, `SELECT id FROM account WHERE name = 'Expenses:Uncategorised' AND household_id = $1`, f.hh).Scan(&uncat); err != nil {
+			return err
+		}
+		var err error
+		reclass, err = ledger.Post(f.ctx, tx, ledger.Entry{HouseholdID: f.hh, Date: date("2026-11-06"), Narration: "Pay-in", CreatedBy: "system",
+			Postings: []ledger.Posting{{AccountID: fundsAcc, Paise: 1428000}, {AccountID: uncat, Paise: -1428000}}})
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(f.ctx, `INSERT INTO broker_transfer (entry_id, household_id, owner_member_id, funds_registry_id, bank_registry_id,
+			amount_paise, reclass_entry_id, matched_by) VALUES ($1, $2, $3, $4, $5, -1428000, $6, 'name')`, ipo, f.hh, f.asha, funds, bank.ID, reclass)
+		return err
+	}))
+	r := f.funds("2026-12-01")
+	if r.NotFunds != 1 || f.scalar(`SELECT count(*) FROM broker_transfer WHERE entry_id = $1`, ipo) != 0 {
+		t.Fatalf("not undone: %+v", r)
+	}
+	if n := f.scalar(`SELECT count(*) FROM journal_entry WHERE reverses_id = $1`, reclass); n != 1 {
+		t.Fatal("reclassification not reversed")
+	}
+}
