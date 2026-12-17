@@ -201,7 +201,7 @@ func (e *env) inbox(kind string) []map[string]any {
 	return out
 }
 
-const failedSMS = "Your UPI txn of Rs.500.00 to ACME STORES failed. If amount is debited from a/c XX2210, it will be reversed within 3-5 days. UPI Ref 412345678901"
+const failedSMS = "Your UPI txn of Rs.500.00 to ACME STORES failed. Amount debited from a/c XX2210 will be reversed within 3-5 days. UPI Ref 412345678901"
 
 func TestRefundOpenedBySMSThenMatchedAndClosed(t *testing.T) {
 	e := setup(t)

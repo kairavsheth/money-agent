@@ -7,6 +7,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/kairavsheth/money-agent/backend/capture"
+	"github.com/kairavsheth/money-agent/backend/db"
 	"github.com/kairavsheth/money-agent/backend/household"
 	"github.com/kairavsheth/money-agent/backend/ledger"
 	"github.com/kairavsheth/money-agent/backend/settle"
@@ -220,6 +221,24 @@ func TestUnpair(t *testing.T) {
 			b := e.balances()
 			if b[clearingName] != 0 || b["Expenses:Uncategorized"] != 120000 || b["Income:Uncategorized"] != -120000 {
 				t.Fatalf("balances: %v", b)
+			}
+			// The entry that undid the pair posts only to shared accounts, yet it belongs to Priya's
+			// private credit: only she sees it (prod showed "Not a transfer: …" of Prachi's card to Kairav).
+			if how == "member" {
+				var undo int64
+				e.sys(func(tx pgx.Tx) error {
+					return tx.QueryRow(e.ctx, `SELECT u.id FROM txn_proposal p JOIN journal_entry o ON o.id = p.entry_id
+						JOIN journal_entry u ON u.raw_event_id = o.raw_event_id AND u.id > o.id WHERE p.id = $1`, *in.ProposalID).Scan(&undo)
+				})
+				for member, want := range map[int64]int{e.kairav: 0, e.dad: 0, e.priya: 1} {
+					var n int
+					e.must(db.AsMember(e.ctx, e.d.App, e.hh, member, func(tx pgx.Tx) error {
+						return tx.QueryRow(e.ctx, `SELECT count(*) FROM journal_entry WHERE id = $1`, undo).Scan(&n)
+					}))
+					if n != want {
+						t.Fatalf("member %d sees the undo entry %d times, want %d", member, n, want)
+					}
+				}
 			}
 			// Filing the debit now moves it out of Uncategorized.
 			var cat int64

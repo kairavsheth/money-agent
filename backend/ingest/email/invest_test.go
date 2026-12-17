@@ -95,9 +95,9 @@ func TestInvestmentDocumentsFromEmail(t *testing.T) {
 	if len(res.Attachments) != 1 || res.Attachments[0].Status != "imported" {
 		t.Fatalf("cas: %+v", res.Attachments)
 	}
-	// The trades leave -10 JUBLPHARMA (no purchase on record), the statement 3: a mismatch. SUMICHEM
-	// is -40 against 0: another.
-	if n := w.count(`SELECT count(*) FROM inbox_item WHERE kind = 'holdings_mismatch' AND status = 'open'`); n != 2 {
+	// The first statement is where the records start: nothing to compare it with yet (the sale with
+	// no purchase on record is the missing_acquisition item's question, not this one).
+	if n := w.count(`SELECT count(*) FROM inbox_item WHERE kind = 'holdings_mismatch' AND status = 'open'`); n != 0 {
 		t.Fatalf("mismatches %d", n)
 	}
 

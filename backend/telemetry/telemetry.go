@@ -16,6 +16,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -175,12 +176,36 @@ func (c *Client) send(ctx context.Context) {
 		req, err := http.NewRequestWithContext(ctx, "POST", c.Host+"/batch/", bytes.NewReader(body))
 		if err == nil {
 			req.Header.Set("Content-Type", "application/json")
-			if resp, err := c.HTTP.Do(req); err == nil {
+			resp, err := c.HTTP.Do(req)
+			switch {
+			case err != nil:
+				c.warn("send", err.Error())
+			case resp.StatusCode >= 300:
+				b, _ := io.ReadAll(io.LimitReader(resp.Body, 300))
+				resp.Body.Close()
+				c.warn("send", fmt.Sprintf("HTTP %d: %s", resp.StatusCode, b))
+			default:
 				resp.Body.Close()
 			}
 		}
 		cancel()
 	}
+}
+
+// warn logs a failed send at Warn, which the slog handler never forwards, so a broken PostHog
+// shows in Cloud Run's logs without looping back into the queue.
+func (c *Client) warn(what, msg string) {
+	slog.Default().Warn("posthog "+what+" failed", "err", msg)
+}
+
+// Pending reports whether events are waiting to be sent.
+func (c *Client) Pending() bool {
+	if c == nil {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.queue) > 0
 }
 
 // Capture queues an event on the default client.
@@ -220,15 +245,45 @@ type AICall struct {
 	LatencyMS   int
 	Outcome     string
 	Error       string
+	Subject     string // what the call was about ("raw_event:42"): ids only
+	SpanID      string // this generation's id, so tool spans can name it as their parent; made when empty
+	Kind        string // json, asr, decide, embed, tools
+	MaxTokens   int
+	HTTPStatus  int      // the provider's HTTP status on a failed call
+	Tools       []string // tools the model could call (tool loops)
+	ToolCalls   []string // tools it asked for on this step
+	Step        int      // the step of a tool loop, from 1
+	// Content, only sent when ContentFor allows it: the redacted input and the answer.
+	Conversation bool
+	System       string
+	Input        string
+	Output       string
 }
 
-// AI sends a model call as PostHog's $ai_generation event. No prompt or answer goes with it.
-func AI(c AICall) {
+// AI sends a model call as PostHog's $ai_generation event, grouped under the trace ctx carries
+// (or a trace of its own). Prompts and answers go only when POSTHOG_AI_CONTENT allows it.
+func AI(ctx context.Context, c AICall) {
 	cl := Default()
 	if cl == nil {
 		return
 	}
+	tr := TraceFrom(ctx)
+	traceID := ""
+	if tr != nil {
+		tr.ai.Add(1)
+		if c.Outcome != "ok" && !c.Shadow {
+			tr.failed.Store(true)
+		}
+		traceID = tr.ID
+	} else {
+		traceID = uuid4()
+	}
+	if c.SpanID == "" {
+		c.SpanID = uuid4()
+	}
 	props := map[string]any{
+		"$ai_trace_id":       traceID,
+		"$ai_span_id":        c.SpanID,
 		"$ai_model":          c.Model,
 		"$ai_provider":       c.Provider,
 		"$ai_input_tokens":   c.TokensIn,
@@ -249,7 +304,50 @@ func AI(c AICall) {
 	if c.Error != "" {
 		props["$ai_error"] = Scrub(c.Error)
 	}
-	cl.Capture(Household(c.HouseholdID), "$ai_generation", props)
+	if c.Subject != "" {
+		props["subject"] = Scrub(c.Subject)
+	}
+	if c.Kind != "" {
+		props["kind"] = c.Kind
+	}
+	if c.MaxTokens > 0 {
+		props["$ai_model_parameters"] = map[string]any{"max_tokens": c.MaxTokens}
+	}
+	if c.HTTPStatus != 0 {
+		props["$ai_http_status"] = c.HTTPStatus
+	}
+	if len(c.Tools) > 0 {
+		tools := make([]map[string]any, len(c.Tools))
+		for i, n := range c.Tools {
+			tools[i] = map[string]any{"type": "function", "function": map[string]any{"name": n}}
+		}
+		props["$ai_tools"] = tools
+	}
+	if c.Step > 0 {
+		props["step"] = c.Step
+		if len(c.ToolCalls) > 0 {
+			props["$ai_stop_reason"] = "tool_use"
+			props["tool_calls"] = c.ToolCalls
+		} else if c.Outcome == "ok" {
+			props["$ai_stop_reason"] = "end_turn"
+		}
+	}
+	if ContentFor(c.Task, c.Conversation) {
+		var in []map[string]any
+		if c.System != "" {
+			in = append(in, map[string]any{"role": "system", "content": clipText(c.System, 20000)})
+		}
+		if c.Input != "" {
+			in = append(in, map[string]any{"role": "user", "content": clipText(c.Input, 20000)})
+		}
+		if in != nil {
+			props["$ai_input"] = in
+		}
+		if c.Output != "" {
+			props["$ai_output_choices"] = []map[string]any{{"role": "assistant", "content": clipText(c.Output, 20000)}}
+		}
+	}
+	cl.Capture(tr.distinct(c.HouseholdID), "$ai_generation", props)
 }
 
 // ---- Errors ----
@@ -427,16 +525,26 @@ func (h *handler) WithGroup(name string) slog.Handler {
 
 // ---- HTTP ----
 
-// Middleware recovers panics and reports server errors (5xx) with the route, as $exception.
+// Middleware recovers panics and reports failed requests with the route, as $exception: server
+// errors (5xx) as errors, and client errors (4xx) on a known route as warnings, since a 404 or 400
+// the app caused is a bug too. 409 (an expected conflict) and requests no route matched (scanners
+// on the public URL) are left out. Each request carries a trace for its model calls. Whatever the
+// request queued is sent before it returns: Cloud Run throttles the CPU once a response is done,
+// so a send left for later can wait until the next request, or be lost when the instance stops.
 // A handler can attach the error and the member through Note.
 func Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		sw := &statusWriter{ResponseWriter: w}
+		ctx, endTrace := StartTrace(r.Context(), r.Method+" "+r.URL.Path, 0)
+		r = r.WithContext(ctx)
+		sw := &statusWriter{ResponseWriter: w, trace: TraceFrom(ctx)}
 		defer func() {
+			defer flushNow()
 			if v := recover(); v != nil {
 				if v == http.ErrAbortHandler {
 					panic(v)
 				}
+				sw.trace.SetName(route(r))
+				endTrace(fmt.Errorf("panic"))
 				Panic(sw.distinct(), v, map[string]any{"route": route(r)})
 				slog.Default().Error("panic", "route", route(r), "err", fmt.Sprint(v), NoCapture.Key, true)
 				if !sw.wrote {
@@ -444,20 +552,54 @@ func Middleware(next http.Handler) http.Handler {
 				}
 				return
 			}
-			if sw.status >= 500 && Enabled() {
-				err := sw.err
-				if err == nil {
-					err = fmt.Errorf("HTTP %d", sw.status)
-				}
-				Default().exception(sw.distinct(), "request failed: "+route(r), err.Error(),
-					map[string]any{"route": route(r), "status": sw.status}, sw.frames, "")
+			sw.trace.SetName(route(r))
+			var failed error
+			if sw.status >= 500 {
+				failed = fmt.Errorf("HTTP %d", sw.status)
 			}
+			endTrace(failed)
+			if !Enabled() || !reportable(sw.status, r) {
+				return
+			}
+			err := sw.err
+			if err == nil {
+				err = fmt.Errorf("HTTP %d", sw.status)
+			}
+			props := map[string]any{"route": route(r), "status": sw.status}
+			kind := "request failed: " + route(r)
+			if sw.status < 500 {
+				props["$exception_level"] = "warning"
+				kind = fmt.Sprintf("HTTP %d: %s", sw.status, route(r))
+			}
+			Default().exception(sw.distinct(), kind, err.Error(), props, sw.frames, "")
 		}()
 		next.ServeHTTP(sw, r)
 	})
 }
 
-// Note attaches the error behind a 5xx response, and the member who made the request, so the
+// reportable: server errors, and client errors on a route the mux knows (but not conflicts).
+func reportable(status int, r *http.Request) bool {
+	switch {
+	case status >= 500:
+		return true
+	case status >= 400:
+		return r.Pattern != "" && status != http.StatusConflict
+	}
+	return false
+}
+
+// flushNow sends what is queued, waiting at most a few seconds.
+func flushNow() {
+	c := Default()
+	if !c.Pending() {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	c.Flush(ctx)
+}
+
+// Note attaches the error behind a failed response, and the member who made the request, so the
 // middleware can report them. It does nothing outside Middleware.
 func Note(w http.ResponseWriter, memberID int64, err error) {
 	sw, ok := w.(*statusWriter)
@@ -466,6 +608,7 @@ func Note(w http.ResponseWriter, memberID int64, err error) {
 	}
 	if memberID != 0 {
 		sw.member = memberID
+		sw.trace.SetMember(memberID)
 	}
 	if err != nil {
 		sw.err = err
@@ -487,6 +630,7 @@ type statusWriter struct {
 	member int64
 	err    error
 	frames []map[string]any
+	trace  *Trace
 }
 
 func (w *statusWriter) distinct() string {

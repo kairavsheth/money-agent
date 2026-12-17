@@ -26,6 +26,8 @@ data class TxnSources(
     val entries: List<TxnEntry> = emptyList(),
     /** The full trail behind it, oldest first: every entry as written, with a plain label. */
     val changes: List<TxnChange> = emptyList(),
+    /** Another member's payment, opened to look at: nothing on it can be changed. */
+    @SerialName("read_only") val readOnly: Boolean = false,
 )
 
 @Serializable

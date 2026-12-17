@@ -21,20 +21,21 @@ func (s *Server) sourceRoutes(mux *http.ServeMux) {
 }
 
 // entrySources: everything a posted transaction was read from. The member must see the entry
-// (row-level security); the sources are then read for the household.
+// (row-level security), else it opens read-only to the family (openIfFamily); the sources are then
+// read for the household.
 func (s *Server) entrySources(ctx context.Context, tx pgx.Tx, c auth.Caller, r *http.Request) (int, any, error) {
 	id, err := pathID(r)
 	if err != nil {
 		return 0, nil, err
 	}
-	var ok bool
-	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM journal_entry WHERE id = $1)`, id).Scan(&ok); err != nil {
+	readOnly, err := openIfFamily(ctx, tx, func() error { return canSee(ctx, tx, s, c.HouseholdID, id, false) })
+	if err != nil {
 		return 0, nil, err
 	}
-	if !ok {
-		return 0, nil, apiErr{404, "not found"}
-	}
 	d, err := sources.ForEntry(ctx, s.Sys, c.HouseholdID, id)
+	if d != nil {
+		d.ReadOnly = readOnly
+	}
 	return sourcesResult(d, err)
 }
 
@@ -44,23 +45,14 @@ func (s *Server) proposalSources(ctx context.Context, tx pgx.Tx, c auth.Caller, 
 	if err != nil {
 		return 0, nil, err
 	}
-	var entry *int64
-	err = s.Sys.QueryRow(ctx, `SELECT entry_id FROM txn_proposal WHERE id = $1 AND household_id = $2`, id, c.HouseholdID).Scan(&entry)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return 0, nil, apiErr{404, "not found"}
-	}
+	readOnly, err := openIfFamily(ctx, tx, func() error { return canSee(ctx, tx, s, c.HouseholdID, id, true) })
 	if err != nil {
 		return 0, nil, err
 	}
-	var ok bool
-	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM txn_proposal WHERE id = $1)
-		OR EXISTS (SELECT 1 FROM journal_entry WHERE id = $2)`, id, entry).Scan(&ok); err != nil {
-		return 0, nil, err
-	}
-	if !ok {
-		return 0, nil, apiErr{404, "not found"}
-	}
 	d, err := sources.ForProposal(ctx, s.Sys, c.HouseholdID, id)
+	if d != nil {
+		d.ReadOnly = readOnly
+	}
 	return sourcesResult(d, err)
 }
 

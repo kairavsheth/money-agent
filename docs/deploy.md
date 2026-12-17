@@ -403,9 +403,16 @@ Whisper stay Workers AI only.
 ## PostHog (usage, errors, AI calls)
 
 Optional; nothing is sent until `POSTHOG_API_KEY` is in `BACKEND_ENV`. The backend sends
-`$exception` for 5xx responses (with route and member), panics, Error logs and failed /tick jobs;
-`job_run` per job; and `$ai_generation` per model call (model, provider, task, tokens, cost,
-latency, outcome; never the prompt or the answer). Phones fetch the key from `GET /telemetry` after a
+`$exception` for 5xx responses (with route and member), 4xx responses on a known route as warnings
+(`$exception_level` warning; 409 and unmatched paths left out), panics, Error logs and failed /tick
+jobs; `job_run` per job; and LLM analytics: every model call is an `$ai_generation` (model,
+provider, task, tokens, cost, latency, outcome, HTTP status, tools offered and called, stop reason),
+grouped by `$ai_trace_id` under one `$ai_trace` per request (`POST /ask`), tick job (`job:gmail_sync`)
+or lone router call (`task:...`), with each tool the agent ran as an `$ai_span`. Prompts and answers
+are not sent unless `POSTHOG_AI_CONTENT` is `chat` (Ask and other tool conversations only) or `all`;
+what goes is the router's redacted input and the model's answer. Events queued during a request are
+sent before it returns (Cloud Run throttles the CPU after a response), and a failed send is logged
+at Warn as `posthog send failed`. Phones fetch the key from `GET /telemetry` after a
 sync, then send screens (`$screen`), card events (`card_shown`, `card_tap`, `card_chip`, ...: kind
 and time to act only), `ask_sent`, `dictation_sent` and crashes. No amounts, payees, SMS, mail or
 typed words leave either side; error text passes through a scrubber (`telemetry.Scrub`,

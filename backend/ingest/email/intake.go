@@ -474,6 +474,23 @@ func (in *Intake) process(ctx context.Context, a attachment, hint string, opt Op
 		// The text layer's figures don't add up; docling may read it properly. Leave it for /tick.
 		return in.setStatus(ctx, a, "pending", map[string]any{"reason": "waiting for docling"}, nil, nil)
 	}
+	if err == nil && useDocling && len(st.Parts) == 0 {
+		if problems := statement.Check(st); len(problems) > 0 {
+			// Neither the text layer nor docling reads it so that its figures add up. A reading like
+			// that drops or misplaces lines, and its balances then open "missing payment" cards for
+			// money that was never missing: never import it. The backfill processor reads it instead;
+			// only when its reading fails too does the member hear about the file.
+			queued, err := in.askReader(ctx, a, data, ropt.Passwords)
+			if err != nil {
+				return err
+			}
+			if queued {
+				return in.setStatus(ctx, a, "pending", map[string]any{"reason": "waiting for the backfill processor",
+					"why": strings.Join(problems, "; ")}, nil, nil)
+			}
+			return in.fail(ctx, a, "unreadable", "its figures don't add up however it is read: "+strings.Join(problems, "; "), "")
+		}
+	}
 	if err != nil {
 		switch {
 		case errors.Is(err, statement.ErrLocked):
@@ -782,6 +799,23 @@ func (in *Intake) fail(ctx context.Context, a attachment, status, reason, hint s
 		payload["candidates"] = cands
 	}
 	m := a.member
+	// The file's card for another state (locked, then opened but unmatched) is out of date.
+	if _, err := in.Sys.Exec(ctx, `UPDATE inbox_item SET status = 'resolved', resolved_at = now()
+		WHERE household_id = $1 AND status = 'open' AND dedupe_key LIKE $2 AND dedupe_key <> $3`,
+		a.household, fmt.Sprintf("email_att:%d:%%", a.id), fmt.Sprintf("email_att:%d:%s", a.id, status)); err != nil {
+		return err
+	}
+	// One locked card per sender: the details or password that open one statement from a sender open
+	// the rest, and every locked file is tried again once they are saved (ProcessPending). Prod
+	// 2026-12-16 had a card per monthly statement (51 for about ten senders).
+	if status == "locked" && a.headerFrom != "" {
+		var asked bool
+		if err := in.Sys.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM inbox_item WHERE household_id = $1 AND member_id = $2
+			AND kind = 'statement_locked' AND status = 'open' AND lower(payload->>'from') = lower($3))`,
+			a.household, m, a.headerFrom).Scan(&asked); err != nil || asked {
+			return err
+		}
+	}
 	_, err := inbox.Open(ctx, in.Sys, inbox.Item{HouseholdID: a.household, MemberID: &m, Kind: inboxKind[status],
 		DedupeKey: fmt.Sprintf("email_att:%d:%s", a.id, status), Title: title, Payload: payload})
 	return err
@@ -859,6 +893,16 @@ func (in *Intake) remember(ctx context.Context, a attachment, password string) (
 // since the last attempt. The least recently tried go first, so a file that keeps failing can't
 // starve the others. It stops at the deadline.
 func (in *Intake) ProcessPending(ctx context.Context, deadline time.Time) (int, error) {
+	// A statement card whose file has moved on (opened, imported, waiting for a reader, failed
+	// another way) no longer asks the right question.
+	if _, err := in.Sys.Exec(ctx, `UPDATE inbox_item i SET status = 'resolved', resolved_at = now()
+		FROM email_attachment a
+		WHERE i.status = 'open' AND i.kind IN ('statement_locked', 'statement_unmatched', 'statement_unreadable')
+		  AND a.id = (i.payload->>'attachment_id')::bigint AND a.household_id = i.household_id
+		  AND a.status <> CASE i.kind WHEN 'statement_locked' THEN 'locked' WHEN 'statement_unmatched' THEN 'unmatched'
+		                              ELSE 'unreadable' END`); err != nil {
+		return 0, err
+	}
 	atts, err := in.loadAttachments(ctx, `a.status = 'pending' OR (a.status = 'locked' AND (EXISTS (
 		SELECT 1 FROM member_secret s WHERE s.household_id = a.household_id AND s.updated_at > a.last_attempt_at)
 		OR EXISTS (SELECT 1 FROM account_holder h WHERE h.household_id = a.household_id AND h.updated_at > a.last_attempt_at)

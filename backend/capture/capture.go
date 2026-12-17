@@ -28,6 +28,7 @@ import (
 	"github.com/kairavsheth/money-agent/backend/classify"
 	"github.com/kairavsheth/money-agent/backend/contexts"
 	"github.com/kairavsheth/money-agent/backend/db"
+	"github.com/kairavsheth/money-agent/backend/debitcard"
 	"github.com/kairavsheth/money-agent/backend/gate"
 	"github.com/kairavsheth/money-agent/backend/ingest"
 	"github.com/kairavsheth/money-agent/backend/oblig"
@@ -320,7 +321,7 @@ func DocKind(p Parsed) string { return docKind(p) }
 
 func docKind(p Parsed) string {
 	switch p.AccountKind {
-	case "card":
+	case "card", "debit_card":
 		return "card_txn"
 	case "upi":
 		return "upi"
@@ -345,14 +346,58 @@ func Propose(ctx context.Context, q db.Q, c Caller, src Source, p Parsed, confid
 
 	var regID, accID *int64
 	var err error
+	var text string
+	if evID != 0 {
+		if err := q.QueryRow(ctx, `SELECT body_redacted FROM raw_event WHERE id = $1`, evID).Scan(&text); err != nil {
+			return res, err
+		}
+	}
+	// What the message itself calls the digits wins over the parser's guess ("Account Number XX9260"
+	// is a bank account, "RuPay Credit Card XX4250" a card), and a card the message calls a debit
+	// card ("Debit Card ending 0162", "BLOCK DC 0162") is one.
+	parserKind := p.AccountKind
+	p.AccountKind = namedKind(text, p)
+	var cardReg *int64
 	if src.RegistryID != nil {
 		regID = src.RegistryID
 		if err := q.QueryRow(ctx, `SELECT account_id FROM account_registry WHERE id = $1 AND household_id = $2`,
 			*regID, c.HouseholdID).Scan(&accID); err != nil {
 			return res, fmt.Errorf("registry account %d: %w", *regID, err)
 		}
+	} else if p.AccountKind == "debit_card" && keptLast4(p.AccountLast4) != "" {
+		// A debit card holds no money: book it to the account it drew on (see debitcard).
+		var card int64
+		if card, err = ensureDebitCard(ctx, q, autoAccount{HouseholdID: c.HouseholdID, MemberID: c.MemberID,
+			Sender: src.Sender, Last4: p.AccountLast4, Kind: "debit_card"}); err != nil {
+			return res, fmt.Errorf("register debit card: %w", err)
+		}
+		cardReg = &card
+		var named *int64
+		if l := debitcard.BankNamed(text, p.AccountLast4); l != "" {
+			r, _, err := ensureRegistry(ctx, q, autoAccount{HouseholdID: c.HouseholdID, MemberID: c.MemberID,
+				Sender: src.Sender, Last4: l, Kind: "bank"})
+			if err != nil {
+				return res, err
+			}
+			named = &r
+		}
+		reg, err := debitcard.PaidFrom(ctx, q, c.HouseholdID, card, named, now)
+		if err != nil {
+			return res, err
+		}
+		regID = &reg
+		if err := q.QueryRow(ctx, `SELECT account_id FROM account_registry WHERE id = $1`, reg).Scan(&accID); err != nil {
+			return res, err
+		}
 	} else if regID, accID, err = findRegistry(ctx, q, c.HouseholdID, src.Sender, p); err != nil {
 		return res, err
+	} else if regID == nil && parserKind != p.AccountKind {
+		// The household may have set the account's kind themselves: what they said stands.
+		alt := p
+		alt.AccountKind = parserKind
+		if regID, accID, err = findRegistry(ctx, q, c.HouseholdID, src.Sender, alt); err != nil {
+			return res, err
+		}
 	}
 	if last4 := keptLast4(p.AccountLast4); regID == nil && last4 != "" {
 		// An account the registry doesn't have yet is registered from the message (with a prompt to
@@ -384,6 +429,13 @@ func Propose(ctx context.Context, q db.Q, c Caller, src Source, p Parsed, confid
 		fmt.Sprintf("capture:%d:%d:%s", c.HouseholdID, p.AmountPaise, p.Direction)); err != nil {
 		return res, err
 	}
+	// A debit card payment still held on the card and the bank's own alert for it are one payment.
+	var same []int64
+	if regID != nil {
+		if same, err = debitcard.Siblings(ctx, q, *regID); err != nil {
+			return res, err
+		}
+	}
 	var dup *int64
 	// Without a reference on both sides, a near match is the same payment only when it was seen
 	// another way (SMS against notification, or another phone): two ₹150 coffees on one card within
@@ -391,12 +443,13 @@ func Propose(ctx context.Context, q db.Q, c Caller, src Source, p Parsed, confid
 	err = q.QueryRow(ctx, `SELECT p.id FROM txn_proposal p JOIN raw_event r ON r.id = p.raw_event_id
 		WHERE p.household_id = $1 AND p.amount_paise = $2 AND p.direction = $3
 		  AND ((p.reference IS NOT NULL AND p.reference = $4)
-		       OR (p.registry_id IS NOT DISTINCT FROM $5 AND p.occurred_at BETWEEN $6 AND $7
+		       OR ((p.registry_id IS NOT DISTINCT FROM $5 OR p.registry_id = ANY($10::bigint[]))
+		           AND p.occurred_at BETWEEN $6 AND $7
 		           AND (p.reference IS NULL OR $4 = '')
-		           AND (r.source <> $8 OR p.device_id IS DISTINCT FROM $9)))
+		           AND (r.source <> $8 OR p.device_id IS DISTINCT FROM $9 OR p.registry_id IS DISTINCT FROM $5)))
 		ORDER BY p.id LIMIT 1`,
 		c.HouseholdID, p.AmountPaise, p.Direction, ref, regID, occurred.Add(-dupWindow), occurred.Add(dupWindow),
-		src.Channel, src.DeviceID).Scan(&dup)
+		src.Channel, src.DeviceID, same).Scan(&dup)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return res, err
 	}
@@ -405,17 +458,23 @@ func Propose(ctx context.Context, q db.Q, c Caller, src Source, p Parsed, confid
 		if err := noteSource(ctx, q, c.HouseholdID, evID, *dup); err != nil {
 			return res, err
 		}
+		if regID != nil {
+			// The bank's alert names the account a payment held on its debit card came from.
+			if _, err := debitcard.Settle(ctx, q, c.HouseholdID, *dup, *regID, "debit_card", now); err != nil {
+				return res, err
+			}
+		}
+		if cardReg != nil {
+			if _, err := q.Exec(ctx, `UPDATE txn_proposal SET card_registry_id = COALESCE(card_registry_id, $2) WHERE id = $1`,
+				*dup, *cardReg); err != nil {
+				return res, err
+			}
+		}
 		return res, suggestJoint(ctx, q, c.HouseholdID, regID, c.MemberID)
 	}
 
 	// A payment into a credit card is money moved from a household account, never income; the bank
 	// tells it twice (when made, and a day later when processed), so a second message is the same one.
-	var text string
-	if evID != 0 {
-		if err := q.QueryRow(ctx, `SELECT body_redacted FROM raw_event WHERE id = $1`, evID).Scan(&text); err != nil {
-			return res, err
-		}
-	}
 	cardPay, err := IsCardPayment(ctx, q, regID, p.Direction, counterparty(p), text)
 	if err != nil {
 		return res, err
@@ -462,12 +521,12 @@ func Propose(ctx context.Context, q db.Q, c Caller, src Source, p Parsed, confid
 	var pid int64
 	err = q.QueryRow(ctx, `INSERT INTO txn_proposal (household_id, member_id, raw_event_id, dedupe_key, occurred_on, occurred_at,
 		amount_paise, direction, counterparty, merchant_key, suggested_account_id, confidence, registry_id, reference, device_id, place_id,
-		parser_id, drafted_template_id, context_id, account_last4, account_kind)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$16,$12,$13,$14,$15,$17,$18,$19,NULLIF($20, ''),NULLIF($21, ''))
+		parser_id, drafted_template_id, context_id, account_last4, account_kind, card_registry_id)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$16,$12,$13,$14,$15,$17,$18,$19,NULLIF($20, ''),NULLIF($21, ''),$22)
 		ON CONFLICT (household_id, dedupe_key) DO NOTHING RETURNING id`,
 		c.HouseholdID, c.MemberID, evID, key, occurred.In(IST).Format("2006-01-02"), occurred, p.AmountPaise, p.Direction,
 		cpArg, mkArg, suggested, regID, refArg, src.DeviceID, src.PlaceID, confidence,
-		src.ParserID, src.DraftedTemplateID, src.ContextID, keptLast4(p.AccountLast4), keptKind(p.AccountKind)).Scan(&pid)
+		src.ParserID, src.DraftedTemplateID, src.ContextID, keptLast4(p.AccountLast4), keptKind(p.AccountKind), cardReg).Scan(&pid)
 	if errors.Is(err, pgx.ErrNoRows) {
 		res.Status = "duplicate"
 		q.QueryRow(ctx, `SELECT id FROM txn_proposal WHERE household_id = $1 AND dedupe_key = $2`, c.HouseholdID, key).Scan(&res.ProposalID)
@@ -490,12 +549,23 @@ func Propose(ctx context.Context, q db.Q, c Caller, src Source, p Parsed, confid
 	if accID != nil {
 		if _, err := q.Exec(ctx, `UPDATE txn_proposal SET entry_id = (
 			SELECT e.id FROM journal_entry e JOIN posting po ON po.entry_id = e.id
-			JOIN raw_event r ON r.id = e.raw_event_id AND r.source = 'csv'
+			JOIN raw_event r ON r.id = e.raw_event_id AND r.source = 'csv' AND r.source_ref LIKE 'stmt:%'
 			WHERE e.household_id = $2 AND po.account_id = $3 AND po.amount_paise = $4
-			  AND e.entry_date BETWEEN $5::date - 3 AND $5::date + 3
+			  AND e.entry_date BETWEEN $5::date - 3 AND $5::date + 3 AND e.reverses_id IS NULL
+			  AND NOT EXISTS (SELECT 1 FROM journal_entry x WHERE x.reverses_id = e.id)
 			  AND NOT EXISTS (SELECT 1 FROM txn_proposal x WHERE x.entry_id = e.id)
 			ORDER BY abs(e.entry_date - $5::date), e.id LIMIT 1)
 			WHERE id = $1`, pid, c.HouseholdID, *accID, signed(p), occurred.In(IST).Format("2006-01-02")); err != nil {
+			return res, err
+		}
+	}
+
+	if regID != nil && cardReg != nil && *regID == *cardReg {
+		// Held on the debit card: its bank statement may already show which account paid it.
+		if _, err := debitcard.SettleFromStatement(ctx, q, c.HouseholdID, pid, now); err != nil {
+			return res, err
+		}
+		if err := q.QueryRow(ctx, `SELECT registry_id FROM txn_proposal WHERE id = $1`, pid).Scan(&regID); err != nil {
 			return res, err
 		}
 	}
@@ -687,7 +757,8 @@ func findRegistry(ctx context.Context, q db.Q, hh int64, sender string, p Parsed
 		WHERE household_id = $1
 		  AND (($2 <> '' AND last4 = $2) OR ($2 = '' AND $4 <> '' AND lower(vpa) = lower($4)))
 		  AND ($3 = '' OR kind = $3 OR ($3 = 'upi' AND kind = 'bank'))
-		ORDER BY (upper($5) = ANY (SELECT upper(s) FROM unnest(sender_ids) s)) DESC, id
+		  AND (kind <> 'debit_card' OR $3 = 'debit_card')
+		ORDER BY archived_at IS NOT NULL, (upper($5) = ANY (SELECT upper(s) FROM unnest(sender_ids) s)) DESC, id
 		LIMIT 1`, hh, p.AccountLast4, p.AccountKind, p.VPA, normSender(sender)).Scan(&regID, &accID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil, nil

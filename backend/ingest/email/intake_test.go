@@ -621,3 +621,52 @@ func TestCombinedStatementImportsEachAccount(t *testing.T) {
 		}
 	}
 }
+
+// A statement whose reading doesn't add up (a line dropped: the running balance jumps) is never
+// imported, even with no backfill run open: the processor reads it, and its reading is imported.
+func TestStatementThatDoesNotAddUpGoesToProcessor(t *testing.T) {
+	w := setup(t, true)
+	w.accounts(true, false)
+	ctx := context.Background()
+	head := "Synthetic Bank Ltd\n\nStatement of account for XXXXXXXX2210\n\nPeriod: 01/11/2026 to 30/11/2026\n\n" +
+		"| Date | Narration | Chq./Ref.No. | Value Dt | Withdrawal Amt. | Deposit Amt. | Closing Balance |\n" +
+		"|---|---|---|---|---|---|---|\n" +
+		"| 01/11/2026 | NEFT-ACME PAYROLL-NOV | N305260001 | 01/11/2026 | | 85,000.00 | 1,35,000.00 |\n"
+	sweep := "| 01/11/2026 | SWEEP-IN CREDIT | | 01/11/2026 | | 5,000.00 | 1,40,000.00 |\n"
+	tail := "| 02/11/2026 | UPI/Swiggy | 402912345678 | 02/11/2026 | 450.00 | | 1,39,550.00 |\n"
+	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(rw).Encode(map[string]any{"document": map[string]any{"md_content": head + tail}})
+	}))
+	defer srv.Close()
+	w.in.Docling = &statement.Docling{URL: srv.URL}
+	raw := buildMail("estatement@synthbank.example", "Your e-statement", textPart("attached"),
+		filePart("estatement.pdf", "application/pdf", fixture(t, "../contractnotes/nj_note.pdf")))
+	w.receive("kairav@mail.example.in", raw)
+	if _, err := w.in.ProcessPending(ctx, farFuture()); err != nil {
+		t.Fatal(err)
+	}
+	if n := w.count(`SELECT count(*) FROM email_attachment WHERE status = 'pending'`); n != 1 {
+		var det string
+		w.must(w.d.Sys.QueryRow(ctx, `SELECT status || ' ' || detail::text FROM email_attachment`).Scan(&det))
+		t.Fatalf("a reading that doesn't add up must wait for the processor: %s", det)
+	}
+	if n := w.count(`SELECT count(*) FROM journal_entry`); n != 0 {
+		t.Fatal("nothing imported")
+	}
+	items, err := external.Pending(ctx, w.d.Sys, w.hh, external.KindPDF, 10)
+	if err != nil || len(items) != 1 {
+		t.Fatalf("queued: %+v %v", items, err)
+	}
+	ans, _ := json.Marshal(PDFAnswer{Markdown: head + sweep + tail})
+	if _, err := ApplyPDF(ctx, w.d.Sys, items[0], ans, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.in.ProcessPending(ctx, farFuture()); err != nil {
+		t.Fatal(err)
+	}
+	if n := w.count(`SELECT count(*) FROM email_attachment WHERE status = 'imported'`); n != 1 {
+		var det string
+		w.must(w.d.Sys.QueryRow(ctx, `SELECT status || ' ' || detail::text FROM email_attachment`).Scan(&det))
+		t.Fatalf("imported from the processor's reading: %s", det)
+	}
+}

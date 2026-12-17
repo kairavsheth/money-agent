@@ -59,5 +59,5 @@ data class AccountPatch(
 )
 
 object AccountKinds {
-    val ALL = listOf("bank" to "Bank account", "card" to "Credit card", "upi" to "UPI", "wallet" to "Wallet", "cash" to "Cash", "loan" to "Loan", "other" to "Other")
+    val ALL = listOf("bank" to "Bank account", "card" to "Credit card", "debit_card" to "Debit card", "upi" to "UPI", "wallet" to "Wallet", "cash" to "Cash", "loan" to "Loan", "other" to "Other")
 }

@@ -83,6 +83,13 @@ var (
 
 	nameLabelRE = regexp.MustCompile(`(?i)^\s*(?:(?:primary|first)\s+holder|(?:investor|account\s+holder|holder)\s+name|name\s+of\s+the\s+(?:account\s+)?holder|name)\s*[:\-]\s*(.+)`)
 
+	// The transaction part of a "_TXN" statement lists each ISIN again with dated debits and credits
+	// (and opening/closing balances, transaction ids); only the holding part says what is held.
+	txnSectionRE  = regexp.MustCompile(`(?i)statement\s+of\s+transactions?|transactions?\s+(?:details|statement)|transactions?\s+for\s+the\s+period`)
+	holdSectionRE = regexp.MustCompile(`(?i)holding\s+statement|statement\s+of\s+holdings?|holdings?\s+(?:as\s+on|details|summary)|balance\s+as\s+on`)
+	rowDateRE     = regexp.MustCompile(`(?i)\b\d{1,2}[-/](?:\d{1,2}|[a-z]{3})[-/]\d{2,4}\b`)
+	txnWordRE     = regexp.MustCompile(`(?i)\b(?:opening|closing)\s+balance\b|\b(?:by|to)\s+(?:cdsl|nsdl)\b|\btxn\b|\bsettlement\b|\bpay[\s-]?(?:in|out)\b`)
+
 	noHoldingRE = regexp.MustCompile(`(?i)\b(?:no|nil)\s+holdings?\b|\bsummary\b|holding\s+statement`)
 	furnitureRE = regexp.MustCompile(`(?i)\bpage\s+\d|\bstatement\b|\bportfolio\b|\bISIN\b|\bfolio\b|\bDP\s*(?:id|name)\b|\bBO\s*ID\b|\bclient\b|\bmutual\s+fund\b|\bPAN\b|^\s*\*`)
 )
@@ -244,7 +251,7 @@ func Parse(text []byte) (*Statement, error) {
 	// Walk lines attaching holdings.
 	acctIdx := map[string]int{} // BOID -> index in st.Accounts
 	cur := -1
-	inMF := false
+	inMF, inTxn := false, false
 	for i := 0; i < len(lines); i++ {
 		l := lines[i]
 		if hi, ok := headAt[i]; ok {
@@ -270,11 +277,24 @@ func Parse(text []byte) (*Statement, error) {
 			inMF = true
 			continue
 		}
-		if cur < 0 || inMF || totalRE.MatchString(l) {
+		if txnSectionRE.MatchString(l) && !isinRE.MatchString(l) {
+			inTxn = true
+			continue
+		}
+		if holdSectionRE.MatchString(l) && !isinRE.MatchString(l) {
+			inTxn = false
+			continue
+		}
+		if cur < 0 || inMF || inTxn || totalRE.MatchString(l) {
 			continue
 		}
 		loc := isinRE.FindStringIndex(l)
 		if loc == nil {
+			continue
+		}
+		// A dated row or one that names a balance or a transfer is a transaction, never a holding
+		// (prod 2026-12-16: CDSL _TXN statements gave HDFC Bank 6,76,262 units).
+		if rowDateRE.MatchString(l) || txnWordRE.MatchString(l) {
 			continue
 		}
 		hd, ok := parseHolding(l, loc)
@@ -373,8 +393,57 @@ func parseHolding(l string, loc []int) (Holding, bool) {
 	h.Qty = qty
 	if len(nums) >= 3 {
 		h.ValuePaise = parsePaise(nums[len(nums)-1])
+		// Units × price = value: the column that satisfies it is the balance, whatever comes first
+		// (a serial number, a transaction id). A valued row none satisfies is not read.
+		price, value := ratOf(nums[len(nums)-2]), ratOf(nums[len(nums)-1])
+		if price != nil && value != nil && price.Sign() > 0 && value.Sign() > 0 {
+			best := ""
+			for _, n := range nums[:len(nums)-2] {
+				q := ratOf(n)
+				if q == nil || q.Sign() < 0 {
+					continue
+				}
+				if near(new(big.Rat).Mul(q, price), value) {
+					best = n
+					break
+				}
+			}
+			if best == "" {
+				return h, false
+			}
+			h.Qty, _ = normQty(best)
+		}
+	}
+	// Shares and bonds (ISIN INE…) are held in whole units; a fraction there is a price or an
+	// amount read as the quantity.
+	if strings.HasPrefix(h.ISIN, "INE") {
+		if q := ratOf(h.Qty); q == nil || !q.IsInt() {
+			return h, false
+		}
 	}
 	return h, true
+}
+
+func ratOf(s string) *big.Rat {
+	s = strings.ReplaceAll(s, ",", "")
+	if strings.ContainsAny(s, "()-") {
+		return nil
+	}
+	r, ok := new(big.Rat).SetString(s)
+	if !ok {
+		return nil
+	}
+	return r
+}
+
+// near: within 1% (prices print rounded) or one rupee.
+func near(a, b *big.Rat) bool {
+	d := new(big.Rat).Sub(a, b)
+	d.Abs(d)
+	if d.Cmp(big.NewRat(1, 1)) <= 0 {
+		return true
+	}
+	return d.Mul(d, big.NewRat(100, 1)).Cmp(b) <= 0
 }
 
 func normQty(s string) (string, bool) {
@@ -416,6 +485,15 @@ func addHolding(st *Statement, a *Account, h Holding) {
 		e := &a.Holdings[i]
 		if e.ISIN != h.ISIN {
 			continue
+		}
+		// One line with a market value is the holding; one without is something else that names the
+		// ISIN (a pledge, a transaction): keep the valued one rather than add them up.
+		if (e.ValuePaise > 0) != (h.ValuePaise > 0) {
+			if h.ValuePaise > 0 {
+				*e = h
+			}
+			st.Warnings = append(st.Warnings, fmt.Sprintf("account %s: ISIN %s listed more than once; kept the line with a value", a.BOID, h.ISIN))
+			return
 		}
 		x, _ := new(big.Rat).SetString(e.Qty)
 		y, _ := new(big.Rat).SetString(h.Qty)

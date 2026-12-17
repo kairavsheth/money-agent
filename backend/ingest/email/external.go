@@ -124,6 +124,36 @@ func (in *Intake) converter(ctx context.Context, a attachment, data []byte, pass
 	return nil, true, nil
 }
 
+// askReader hands a statement whose readings don't add up to the backfill processor, whether or not
+// a backfill run is open. It reports false when the processor has already answered (its reading
+// was the one tried) or handed the file back: nothing is left to try.
+func (in *Intake) askReader(ctx context.Context, a attachment, data []byte, passwords []string) (bool, error) {
+	it, err := external.BySubject(ctx, in.Sys, a.household, external.KindPDF, PDFSubject(a.id))
+	if err != nil {
+		return false, err
+	}
+	if it != nil && it.State != external.StatePending {
+		return false, nil
+	}
+	text, _, err := in.Tools.PDFText(ctx, data, passwords)
+	if err != nil {
+		if errors.Is(err, statement.ErrLocked) {
+			return false, nil
+		}
+		return false, err
+	}
+	lane, err := external.Open(ctx, in.Sys, a.household)
+	if err != nil {
+		return false, err
+	}
+	item := PDFItem{Document: "statement", From: a.headerFrom, Subject: a.subject, FileName: a.fileName, Date: a.sentAt,
+		Text: ingest.RedactNumbers(string(text))}
+	if a.doc != "" {
+		item.Document = a.doc
+	}
+	return true, external.Enqueue(ctx, in.Sys, a.household, lane, external.KindPDF, PDFSubject(a.id), item, external.Hash(item))
+}
+
 // ApplyPDF files the processor's answer: the attachment goes to the front of the queue and the next
 // /tick reads it with the answer. A give-up hands the file back to docling.
 func ApplyPDF(ctx context.Context, q db.Q, it external.Item, raw json.RawMessage, now time.Time) (string, error) {

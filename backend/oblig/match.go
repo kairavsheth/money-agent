@@ -221,6 +221,12 @@ func charged(ctx context.Context, q db.Q, hh int64, o row, e Entry) (bool, error
 		WHERE id = $1`, o.id, next, got); err != nil {
 		return false, err
 	}
+	// The charge came: a "no charge seen" question about this subscription is answered.
+	if _, err := q.Exec(ctx, `UPDATE inbox_item SET status = 'resolved', resolved_at = now()
+		WHERE household_id = $1 AND kind = $2 AND status = 'open' AND payload->>'alert' = 'missed'
+		  AND (payload->>'obligation_id')::bigint = $3`, hh, KindSubscriptionAlert, o.id); err != nil {
+		return false, err
+	}
 	if err := afterCharge(ctx, q, hh, o, e, got, changed); err != nil {
 		return false, err
 	}

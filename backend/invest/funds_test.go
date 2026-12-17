@@ -248,23 +248,25 @@ func TestDematHoldings(t *testing.T) {
 		}))
 		return r
 	}
-	// 10 units agree; a security with no trades here is a mismatch.
+	// The first statement is where the records start: nothing to compare it with (OTHER CO, bought
+	// before any record here, is simply held).
 	r := hold("nov.pdf", "2026-11-30", invest.DematHolding{ISIN: isin, Name: "SYNTHETIC CO LTD", Qty: "10"},
 		invest.DematHolding{ISIN: "INE000Z01025", Name: "OTHER CO LTD", Qty: "7"})
-	if r.Holdings != 2 || r.Mismatches != 1 {
+	if r.Holdings != 2 || r.Mismatches != 0 {
 		t.Fatalf("%+v", r)
 	}
 	if r := hold("nov.pdf", "2026-11-30"); !r.AlreadyDone {
 		t.Fatalf("again %+v", r)
 	}
-	// A statement that no longer lists the shares the trades say are held.
+	// A statement that no longer lists the shares the trades say are held: asked for the traded
+	// security only (OTHER CO, never traded on record, left the account by means the records don't see).
 	r = hold("dec.pdf", "2026-12-31")
 	if r.Mismatches != 1 {
 		t.Fatalf("dec %+v", r)
 	}
 	var title string
 	f.must(f.d.Sys.QueryRow(f.ctx, `SELECT title FROM inbox_item WHERE kind = 'holdings_mismatch' AND payload->>'as_of' = '2026-12-31'`).Scan(&title))
-	if title != "Synth Broker demat 1234: the statement shows 0 units of SYNTHCO on 31 Dec 2026, the records 10" {
+	if title != "Synth Broker demat 1234: the statement shows 0 units of SYNTHCO on 31 Dec 2026; the 10 on 30 Nov and the trades since make it 10" {
 		t.Fatalf("title %q", title)
 	}
 }

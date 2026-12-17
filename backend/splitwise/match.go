@@ -203,16 +203,18 @@ func candidates(ctx context.Context, q db.Q, hh int64, l pending) ([]candidate, 
 		  EXISTS (SELECT 1 FROM txn_proposal tp WHERE tp.entry_id = e.id AND (tp.spent_for = 'shared' OR cardinality(tp.split_with) > 0
 		          OR tp.split_group_id IS NOT NULL)),
 		  EXISTS (SELECT 1 FROM txn_proposal tp WHERE tp.entry_id = e.id AND (tp.split_group_id = $8
-		          OR (tp.split_shares->>'me')::bigint = $9))
+		          OR (tp.split_shares->>'me')::bigint = $9)),
+		  r.legal_owner_member_id = $2 OR EXISTS (SELECT 1 FROM txn_proposal tp WHERE tp.entry_id = e.id AND tp.member_id = $2)
 		FROM posting p
 		JOIN account_registry r ON r.account_id = p.account_id
 		JOIN journal_entry e ON e.id = p.entry_id
 		WHERE e.household_id = $1 AND r.household_id = $1
 		  AND (r.legal_owner_member_id = $2 OR EXISTS (SELECT 1 FROM account_access a
-		       WHERE a.registry_id = r.id AND a.member_id = $2 AND a.role IN ('manager','user')))
-		  AND e.entry_date BETWEEN $3 AND $4
+		       WHERE a.registry_id = r.id AND a.member_id = $2 AND a.role IN ('manager','user'))
+		       OR EXISTS (SELECT 1 FROM txn_proposal tp WHERE tp.entry_id = e.id AND tp.member_id = $2))
+		  AND ((e.entry_date BETWEEN $3 AND $4 AND abs(p.amount_paise) BETWEEN $6 AND $7)
+		       OR (e.entry_date BETWEEN $10 AND $4 AND abs(p.amount_paise) = $11))
 		  AND sign(p.amount_paise) = $5
-		  AND abs(p.amount_paise) BETWEEN $6 AND $7
 		  AND e.reverses_id IS NULL
 		  AND NOT EXISTS (SELECT 1 FROM journal_entry rv WHERE rv.reverses_id = e.id)
 		  AND NOT EXISTS (SELECT 1 FROM splitwise_match m WHERE m.bank_entry_id = e.id)
@@ -222,19 +224,27 @@ func candidates(ctx context.Context, q db.Q, hh int64, l pending) ([]candidate, 
 		  AND (SELECT count(*) FROM posting p3 JOIN account_registry r3 ON r3.account_id = p3.account_id
 		       WHERE p3.entry_id = e.id) = 1
 		ORDER BY e.entry_date, e.id`,
-		hh, l.member, from, to, l.direction(), want-tol, want+tol, l.group, l.share)
+		hh, l.member, from, to, l.direction(), want-tol, want+tol, l.group, l.share, l.date.AddDate(0, 0, -lateDays), want)
 	if err != nil {
 		return nil, err
 	}
 	var out []candidate
 	var c candidate
 	var cp string
-	var saidSplit, sameGroup bool
-	_, err = pgx.ForEachRow(rows, []any{&c.EntryID, &c.date, &c.Narration, &c.account, &c.Paise, &cp, &saidSplit, &sameGroup}, func() error {
+	var saidSplit, sameGroup, own bool
+	_, err = pgx.ForEachRow(rows, []any{&c.EntryID, &c.date, &c.Narration, &c.account, &c.Paise, &cp, &saidSplit, &sameGroup, &own}, func() error {
 		c.text = strings.TrimSpace(c.Narration + " " + cp)
 		c.Date = c.date.Format("2006-01-02")
-		c.Score = match.Score(match.Candidate{WantPaise: want, GotPaise: c.Paise, WantDate: l.date, GotDate: c.date,
+		c.Score = match.Score(match.Candidate{WantPaise: l.scoreWant(c.Paise), GotPaise: c.Paise, WantDate: l.date, GotDate: c.date,
 			WantText: l.desc, GotText: c.text})
+		// People often add an expense to Splitwise days after paying. An entry of the exact amount
+		// in the weeks before is shown as a choice, never linked on its own.
+		if c.Score == 0 && c.date.Before(from) {
+			c.Score = lateScore
+			if own {
+				c.Score += 0.05 // the member's own account before one they only use
+			}
+		}
 		// The member said on its card that this payment was split: it is the likelier one.
 		if saidSplit && c.Score > 0 {
 			c.Score = min(1, c.Score+splitBonus)
@@ -251,6 +261,31 @@ func candidates(ctx context.Context, q db.Q, hh int64, l pending) ([]candidate, 
 	sortCandidates(out)
 	return out, err
 }
+
+// scoreWant is the amount a candidate is scored against. A settle-up is usually paid rounded to
+// the rupee (₹206.66 owed, ₹207 sent by UPI), so for settle-ups a difference under ₹1 counts as
+// the exact amount.
+func (l pending) scoreWant(got int64) int64 {
+	want := l.amount()
+	if g := abs64(got); l.payment && abs64(g-want) < 100 {
+		return g
+	}
+	return want
+}
+
+func abs64(v int64) int64 {
+	if v < 0 {
+		return -v
+	}
+	return v
+}
+
+// lateDays is how far before a Splitwise item an exact-amount payment is still offered as a choice;
+// lateScore keeps such a payment under match.AutoThreshold.
+const (
+	lateDays  = 21
+	lateScore = 0.4
+)
 
 // sortCandidates orders best first, stable on date and id.
 func sortCandidates(out []candidate) {
@@ -304,7 +339,7 @@ func proposalCandidates(ctx context.Context, q db.Q, hh int64, l pending) ([]can
 		c.Paise = amt * l.direction()
 		c.text = c.Narration
 		c.Date = c.date.Format("2006-01-02")
-		c.Score = match.Score(match.Candidate{WantPaise: want, GotPaise: amt, WantDate: l.date, GotDate: c.date,
+		c.Score = match.Score(match.Candidate{WantPaise: l.scoreWant(amt), GotPaise: amt, WantDate: l.date, GotDate: c.date,
 			WantText: l.desc, GotText: c.text})
 		if c.Score > 0 {
 			out = append(out, c)
@@ -363,8 +398,18 @@ func reclass(ctx context.Context, q db.Q, hh int64, l pending, entryID int64) (*
 	if l.payment {
 		narr = fmt.Sprintf("Splitwise settle-up: %s", l.desc)
 	}
+	postings := []ledger.Posting{{AccountID: from, Paise: -s * m}, {AccountID: to, Paise: s * m}}
+	// A settle-up paid rounded to the rupee: the paise between the bank amount and Splitwise's go to
+	// Expenses:Splitwise, so neither the category nor the clearing account keeps a remainder.
+	if full := abs64(regAmt); l.payment && full != m && abs64(full-m) < 100 {
+		sw, err := ledger.SystemAccount(ctx, q, hh, ledger.KeySplitwiseExpense)
+		if err != nil {
+			return nil, 0, err
+		}
+		postings = []ledger.Posting{{AccountID: from, Paise: -s * full}, {AccountID: to, Paise: s * m}, {AccountID: sw, Paise: s * (full - m)}}
+	}
 	id, err := ledger.Post(ctx, q, ledger.Entry{HouseholdID: hh, Date: date, Narration: narr, RawEventID: l.rawEvent,
-		CreatedBy: "system", Postings: []ledger.Posting{{AccountID: from, Paise: -s * m}, {AccountID: to, Paise: s * m}}})
+		CreatedBy: "system", Postings: postings})
 	if err != nil {
 		return nil, 0, err
 	}
@@ -392,6 +437,11 @@ func unmatchedKey(linkID int64) string { return fmt.Sprintf("sw-unmatched:%d", l
 func openUnmatched(ctx context.Context, q db.Q, hh int64, l pending, cands []candidate) error {
 	var title string
 	switch {
+	case !l.payment && len(cands) > 0 && (cands[0].Score > lateScore+0.05 || match.TextScore(l.desc, cands[0].text) > 0):
+		title = fmt.Sprintf("%s %s on Splitwise: is it the payment to %s on %s?", Rupees(l.amount()), strings.TrimSpace(l.desc),
+			shortText(cands[0].Narration), cands[0].date.Format("2 Jan"))
+	case !l.payment && len(cands) > 0:
+		title = fmt.Sprintf("%s %s on Splitwise: which payment was it?", Rupees(l.amount()), strings.TrimSpace(l.desc))
 	case !l.payment:
 		title = fmt.Sprintf("%s %s on Splitwise has no matching payment", Rupees(l.amount()), l.desc)
 	case l.paid > 0:
@@ -560,4 +610,13 @@ func Unpaired(ctx context.Context, q db.Q, hh, member, entryID int64) (int64, []
 		cands = cands[:5]
 	}
 	return l.id, cands, nil
+}
+
+// shortText is a narration cut to a card title's length.
+func shortText(s string) string {
+	s = strings.Join(strings.Fields(s), " ")
+	if r := []rune(s); len(r) > 32 {
+		return string(r[:32]) + "…"
+	}
+	return s
 }

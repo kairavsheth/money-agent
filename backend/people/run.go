@@ -187,7 +187,11 @@ func discover(ctx context.Context, q db.Q, hh int64, now time.Time) (int, error)
 		WHERE c.household_id = $1 AND c.direction = 'credit' AND c.status = 'pending' AND c.member_id IS NOT NULL
 		  AND c.amount_paise >= $4 AND c.merchant_key IS NOT NULL AND c.merchant_key <> ''
 		  AND c.occurred_at > $2::timestamptz - interval '30 days'
-		  AND NOT EXISTS (SELECT 1 FROM splitwise_match s WHERE s.bank_entry_id = c.entry_id)`,
+		  AND NOT EXISTS (SELECT 1 FROM splitwise_match s WHERE s.bank_entry_id = c.entry_id)
+		  -- Money back on a credit card is the merchant's refund or reversal, never a person repaying
+		  -- (prod 2026-12-16: "Nook And Kettle sent you ₹728" was a café's reversal on card 8605).
+		  AND c.account_kind IS DISTINCT FROM 'card'
+		  AND NOT EXISTS (SELECT 1 FROM account_registry r WHERE r.id = c.registry_id AND r.kind = 'card')`,
 		hh, now, FoundWindow, FoundMin)
 	if err != nil {
 		return 0, err

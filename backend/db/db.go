@@ -52,6 +52,15 @@ func AsMember(ctx context.Context, pool *pgxpool.Pool, householdID, memberID int
 	})
 }
 
+// OpenFamily lets the rest of an AsMember transaction read every payment in the household
+// (migration 450: permissive SELECT policies keyed on app.open_family). Writes keep the member's
+// own policies. Only the payment page, its sources and History's Family view use it: the other
+// screens rely on row-level security to mean "mine" (Kairav, 2026-12-16: open, but no clutter).
+func OpenFamily(ctx context.Context, tx pgx.Tx) error {
+	_, err := tx.Exec(ctx, `SELECT set_config('app.open_family', 'on', true)`)
+	return err
+}
+
 // NextID reserves an id from a table's sequence. Inserts under RLS use it instead of RETURNING,
 // because a row that is visible only through a policy helper is not visible to that helper inside
 // the same statement.

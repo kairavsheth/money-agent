@@ -614,6 +614,11 @@ func (in *Intake) importFunds(ctx context.Context, a attachment, data []byte, pa
 	return in.checkFunds(ctx, a, data, *f, nil)
 }
 
+var nseFileRe = regexp.MustCompile(`(?i)^[A-Z0-9]+_(\d{4,6})\.pdf$`)
+
+// nseMembers maps NSE trading member codes to broker slugs (NJ: SEBI registration INB231360539).
+var nseMembers = map[string]string{"13605": "nj"}
+
 // checkFunds records a funds balance (read by code or a model) against the funds account it is for.
 // doc, when the balance came from a document reading, is saved with the outcome.
 func (in *Intake) checkFunds(ctx context.Context, a attachment, data []byte, f brokermail.Funds, doc *docread.Doc) error {
@@ -655,6 +660,17 @@ func (in *Intake) checkFunds(ctx context.Context, a attachment, data []byte, f b
 		for _, x := range accts {
 			if x.broker != "" && strings.Contains(names, x.broker) {
 				pick = append(pick, x)
+			}
+		}
+	}
+	if len(pick) == 0 {
+		// NSE's weekly balance mail names its file <client code>_<trading member code>.pdf; the member
+		// code says which broker it is.
+		if m := nseFileRe.FindStringSubmatch(a.fileName); m != nil && nseMembers[m[1]] != "" {
+			for _, x := range accts {
+				if x.broker == nseMembers[m[1]] {
+					pick = append(pick, x)
+				}
 			}
 		}
 	}

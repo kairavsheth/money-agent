@@ -72,7 +72,11 @@ func Export(ctx context.Context, q db.Q, householdID int64, title string) ([]byt
 	}
 	var asserts []assertion
 	rows, err = q.Query(ctx, `SELECT a.name, b.as_of, b.balance_paise FROM balance_assertion b
-		JOIN account a ON a.id = b.account_id WHERE b.household_id = $1
+		JOIN account a ON a.id = b.account_id WHERE b.household_id = $1 AND NOT EXISTS (SELECT 1 FROM balance_assertion o WHERE o.account_id = b.account_id AND o.as_of = b.as_of
+		  AND o.balance_paise <> b.balance_paise)
+		  AND NOT EXISTS (SELECT 1 FROM statement_import si JOIN statement_import o ON o.registry_id = si.registry_id AND o.id <> si.id
+		      WHERE si.raw_event_id = b.raw_event_id AND b.as_of = si.period_from - 1
+		        AND b.as_of BETWEEN o.period_from AND o.period_to)
 		ORDER BY a.name, b.as_of, b.balance_paise`, householdID)
 	if err != nil {
 		return nil, nil, err

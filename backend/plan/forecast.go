@@ -60,6 +60,11 @@ type AccountBalance struct {
 	// AsOf is the date of the last balance a statement or alert stated, the books carried on from
 	// there; empty: from the books alone.
 	AsOf string `json:"as_of,omitempty"`
+	// Unknown: no statement or alert ever stated this account's balance, so it is left out of the
+	// start (books alone only hold what was read since history began, not the money already there).
+	Unknown bool `json:"unknown,omitempty"`
+	// Active: the account moved money in the last 60 days.
+	Active bool `json:"-"`
 }
 
 // Point is the balance at the end of a day that has movements.
@@ -91,6 +96,9 @@ type Forecast struct {
 	FreePaise      int64    `json:"free_paise"`
 	Notes          []string `json:"notes,omitempty"`
 	WhatIfIncluded bool     `json:"what_if_included,omitempty"`
+	// Unanchored: an account in use has no stated balance, so a shortfall can't be told apart from
+	// money the books never saw arrive (no shortfall card then).
+	Unanchored bool `json:"unanchored,omitempty"`
 }
 
 // WhatIf is a spend the member is thinking about ("can I afford a ₹40,000 phone on the 20th?").
@@ -117,6 +125,12 @@ func Compute(ctx context.Context, q db.Q, hh, member int64, now time.Time, days 
 	}
 	for _, a := range f.Accounts {
 		f.StartPaise += a.BalancePaise
+		if a.Unknown && a.Active {
+			f.Unanchored = true
+		}
+	}
+	if f.Unanchored {
+		f.Notes = append(f.Notes, "Some of your accounts have no balance from a statement or bank alert yet, so they start from zero.")
 	}
 	if len(f.Accounts) == 0 {
 		f.Notes = append(f.Notes, "No bank account of yours is on file yet, so the forecast starts from zero.")
@@ -197,7 +211,9 @@ func balances(ctx context.Context, q db.Q, hh, member int64) ([]AccountBalance, 
 	rows, err := q.Query(ctx, `SELECT a.id, COALESCE(NULLIF(r.nickname, ''), a.name), r.kind,
 			b.balance_paise, to_char(b.as_of, 'YYYY-MM-DD'),
 			COALESCE((SELECT SUM(p.amount_paise) FROM posting p JOIN journal_entry e ON e.id = p.entry_id
-			  WHERE p.account_id = a.id AND (b.as_of IS NULL OR e.entry_date > b.as_of)), 0)
+			  WHERE p.account_id = a.id AND (b.as_of IS NULL OR e.entry_date > b.as_of)), 0),
+			EXISTS (SELECT 1 FROM posting p JOIN journal_entry e ON e.id = p.entry_id
+			  WHERE p.account_id = a.id AND e.entry_date > now()::date - 60)
 		FROM account_registry r JOIN account a ON a.id = r.account_id
 		LEFT JOIN LATERAL (SELECT balance_paise, as_of FROM balance_assertion x WHERE x.account_id = a.id
 		  ORDER BY as_of DESC, id DESC LIMIT 1) b ON true
@@ -214,14 +230,17 @@ func balances(ctx context.Context, q db.Q, hh, member int64) ([]AccountBalance, 
 		var stated *int64
 		var asOf *string
 		var since int64
-		if err := rows.Scan(&a.AccountID, &a.Name, &a.Kind, &stated, &asOf, &since); err != nil {
+		if err := rows.Scan(&a.AccountID, &a.Name, &a.Kind, &stated, &asOf, &since, &a.Active); err != nil {
 			return nil, err
 		}
 		a.Name = short(a.Name)
-		a.BalancePaise = since
+		// History read from a date on holds no opening balance: books alone said -₹6,42,316 for a
+		// bank account with lakhs in it (prod 2026-12-16). Without a stated balance, start from zero.
 		if stated != nil {
-			a.BalancePaise += *stated
+			a.BalancePaise = *stated + since
 			a.AsOf = *asOf
+		} else {
+			a.Unknown = true
 		}
 		out = append(out, a)
 	}

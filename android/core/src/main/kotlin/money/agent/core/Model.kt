@@ -11,7 +11,9 @@ enum class Direction { @SerialName("debit") DEBIT, @SerialName("credit") CREDIT 
 
 @Serializable
 enum class AccountKind {
-    @SerialName("bank") BANK, @SerialName("card") CARD, @SerialName("upi") UPI, @SerialName("wallet") WALLET
+    @SerialName("bank") BANK, @SerialName("card") CARD, @SerialName("upi") UPI, @SerialName("wallet") WALLET,
+    /** A debit card: its own number, money from a linked bank account (the server books it there). */
+    @SerialName("debit_card") DEBIT_CARD,
 }
 
 /** What a sender template reads from the unredacted text. Field names follow docs/api.md. */

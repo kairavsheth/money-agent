@@ -85,12 +85,14 @@ fun HistoryScreen(
     var searching by rememberSaveable { mutableStateOf(focusSearch) }
     var ctx by rememberSaveable { mutableStateOf(contextId) }
     var kind by rememberSaveable { mutableStateOf<String?>(null) }
+    // Family: everyone's payments (the family is open), off by default so History stays yours.
+    var family by rememberSaveable { mutableStateOf(false) }
     val focus = remember { FocusRequester() }
     val list = rememberLazyListState()
     BackHandler(onBack = { if (searching && text.isEmpty()) searching = false else onClose() })
-    LaunchedEffect(Unit) { vm.search("", ctx, kind) }
+    LaunchedEffect(Unit) { vm.search("", ctx, kind, family) }
     LaunchedEffect(searching) { if (searching) runCatching { focus.requestFocus() } }
-    fun reload() = vm.search(text, ctx, kind)
+    fun reload() = vm.search(text, ctx, kind, family)
 
     // Older pages load as the end comes into view.
     val nearEnd by remember { derivedStateOf { list.layoutInfo.visibleItemsInfo.lastOrNull()?.index?.let { it >= list.layoutInfo.totalItemsCount - 6 } ?: false } }
@@ -108,7 +110,7 @@ fun HistoryScreen(
                     text = text,
                     onText = { text = it },
                     onSearch = { if (looksLikeQuestion(text)) onAsk(text.trim()) else reload() },
-                    onClear = { text = ""; searching = false; vm.search("", ctx, kind) },
+                    onClear = { text = ""; searching = false; vm.search("", ctx, kind, family) },
                     modifier = Modifier.weight(1f).focusRequester(focus),
                 )
             }
@@ -118,6 +120,7 @@ fun HistoryScreen(
             item { SmallChip("Spent", kind == "spend") { kind = if (kind == "spend") null else "spend"; reload() } }
             item { SmallChip("In", kind == "income") { kind = if (kind == "income") null else "income"; reload() } }
             item { SmallChip("Split", kind == "split") { kind = if (kind == "split") null else "split"; reload() } }
+            item { SmallChip("Family", family) { family = !family; reload() } }
             items(contexts.filter { it.status == MoneyContext.ACTIVE }, key = { it.id }) { c ->
                 SmallChip(c.name, ctx == c.id) { ctx = if (ctx == c.id) null else c.id; reload() }
             }

@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/kairavsheth/money-agent/backend/db"
+	"github.com/kairavsheth/money-agent/backend/debitcard"
 )
 
 // AccountPatch changes an account from the phone. Nil fields stay as they are.
@@ -34,6 +35,15 @@ type AccountPatch struct {
 	Managers *[]int64 `json:"managers,omitempty"`
 	// Verified: the owner checked an account that was registered from a message.
 	Verified *bool `json:"verified,omitempty"`
+	// AddDrawsFrom: for a debit card, bank accounts (registry ids) it takes money from.
+	AddDrawsFrom []int64 `json:"add_draws_from,omitempty"`
+	// RemoveDrawsFrom: bank accounts it no longer takes money from.
+	RemoveDrawsFrom []int64 `json:"remove_draws_from,omitempty"`
+}
+
+// CanManage says whether member me may change account id (its legal owner, a manager or the admin).
+func CanManage(ctx context.Context, q db.Q, hh, me, id int64) error {
+	return canManage(ctx, q, hh, me, id)
 }
 
 // canManage: the legal owner, a manager, or the household admin may change an account.
@@ -223,7 +233,26 @@ func UpdateAccount(ctx context.Context, q db.Q, hh, me, id int64, p AccountPatch
 			return err
 		}
 	}
-	if (p.Verified != nil && *p.Verified) || p.LegalOwnerMemberID != nil || p.Users != nil || p.AddUsers != nil || p.Managers != nil {
+	for _, b := range p.AddDrawsFrom {
+		if err := debitcard.Link(ctx, q, hh, id, b); err != nil {
+			if errors.Is(err, debitcard.ErrNotBank) {
+				return fmt.Errorf("%w: %v", ErrInvalid, err)
+			}
+			return err
+		}
+	}
+	if len(p.AddDrawsFrom) > 0 {
+		// Held payments go to the card's account once it has only one; with several they wait for proof.
+		if _, err := debitcard.SettleSingle(ctx, q, hh, id, now); err != nil {
+			return err
+		}
+	}
+	for _, b := range p.RemoveDrawsFrom {
+		if _, err := q.Exec(ctx, `DELETE FROM debit_card_link WHERE card_registry_id = $1 AND bank_registry_id = $2`, id, b); err != nil {
+			return err
+		}
+	}
+	if (p.Verified != nil && *p.Verified) || len(p.AddDrawsFrom) > 0 || p.LegalOwnerMemberID != nil || p.Users != nil || p.AddUsers != nil || p.Managers != nil {
 		return closePrompts(ctx, q, hh, id, now)
 	}
 	return nil

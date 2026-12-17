@@ -26,6 +26,15 @@ type DigestItem struct {
 // Digest rolls each member's unanswered nudges into one evening item (AGENTS.md: unanswered nudges
 // go to the evening digest and are never re-sent). It returns how many members got a digest.
 func Digest(ctx context.Context, q db.Q, hh int64, now time.Time) (int, error) {
+	// An earlier day's digest is replaced by today's, and one whose payments are all answered is done.
+	if _, err := q.Exec(ctx, `UPDATE inbox_item i SET status = 'resolved', resolved_at = now()
+		WHERE i.household_id = $1 AND i.kind = 'digest' AND i.status = 'open'
+		  AND (i.dedupe_key < 'digest:' || i.member_id || ':' || $2
+		       OR NOT EXISTS (SELECT 1 FROM jsonb_array_elements(COALESCE(i.payload->'items', '[]'::jsonb)) it
+		                      JOIN txn_proposal p ON p.id = (it->>'proposal_id')::bigint AND p.status = 'pending'))`,
+		hh, now.In(IST).Format("2006-01-02")); err != nil {
+		return 0, err
+	}
 	rows, err := q.Query(ctx, `UPDATE nudge n SET status = 'digested'
 		FROM txn_proposal p
 		WHERE n.proposal_id = p.id AND n.household_id = $1 AND n.status = 'pending' AND n.kind = 'details'

@@ -319,11 +319,13 @@ func (r *Runner) Run(ctx context.Context) ([]JobResult, error) {
 		}
 		res := JobResult{Kind: c.kind, HouseholdID: c.hh, Scope: c.scope}
 		started := time.Now()
-		detail, err := r.runOne(ctx, c)
 		var hh int64
 		if c.hh != nil {
 			hh = *c.hh
 		}
+		jctx, endTrace := telemetry.StartTrace(ctx, "job:"+c.kind, hh)
+		detail, err := r.runOne(jctx, c)
+		endTrace(err)
 		telemetry.Capture(telemetry.Household(hh), "job_run", map[string]any{
 			"job": c.kind, "ok": err == nil, "ms": time.Since(started).Milliseconds(), "household_id": hh})
 		if err != nil {
@@ -420,6 +422,9 @@ func (r *Runner) runOne(ctx context.Context, c *claimed) (any, error) {
 		var gaps []ledger.Gap
 		var reps []books.Report
 		err := db.InTx(ctx, r.Sys, func(tx pgx.Tx) (err error) {
+			if _, err = ingest.SyncOpenings(ctx, tx, hh); err != nil {
+				return err
+			}
 			if gaps, err = ledger.CheckAssertions(ctx, tx, hh); err != nil {
 				return err
 			}
@@ -544,11 +549,23 @@ func (r *Runner) runOne(ctx context.Context, c *claimed) (any, error) {
 	case KindPeople:
 		// Transfers first (with brokers and fund houses too), so a transfer is never attributed as
 		// spending.
-		var paired, attributed, suggested, cardPaid, mailRepeats int
+		var paired, attributed, suggested, cardPaid, mailRepeats, undone, openings int
 		var funds *invest.FundsResult
+		var stmts capture.StatementResult
 		err := db.InTx(ctx, r.Sys, func(tx pgx.Tx) (err error) {
 			// Mail payments a backfill misdated (migration 360): the SMS of the same payment wins.
 			if mailRepeats, err = capture.DropEmailRepeats(ctx, tx, *c.hh, r.now()); err != nil {
+				return
+			}
+			// Statement lines next: a statement reading taken back is undone, and every line meets
+			// the alerts of its payment (any member's) before anything books those alerts again.
+			if undone, err = ingest.ReverseVoided(ctx, tx, *c.hh); err != nil {
+				return
+			}
+			if stmts, err = capture.ReconcileStatements(ctx, tx, *c.hh, r.now()); err != nil {
+				return
+			}
+			if openings, err = ingest.SyncOpenings(ctx, tx, *c.hh); err != nil {
 				return
 			}
 			if funds, err = invest.BookFunds(ctx, tx, *c.hh, r.now()); err != nil {
@@ -568,7 +585,8 @@ func (r *Runner) runOne(ctx context.Context, c *claimed) (any, error) {
 			return
 		})
 		return map[string]any{"transfers_paired": paired, "card_payments_filed": cardPaid, "investment_settlements": funds, "entries_attributed": attributed,
-			"settle_ups": suggested, "mail_repeats_left_out": mailRepeats}, err
+			"settle_ups": suggested, "mail_repeats_left_out": mailRepeats, "statement_lines": stmts,
+			"statement_lines_undone": undone, "openings": openings}, err
 
 	case KindOblig:
 		// Subscriptions detected, entries matched, card bills opened, then escalations.
@@ -619,6 +637,7 @@ func (r *Runner) runOne(ctx context.Context, c *claimed) (any, error) {
 		var st staff.Result
 		var pl people.Result
 		var md medical.Result
+		var dc capture.DebitCardResult
 		err := db.InTx(ctx, r.Sys, func(tx pgx.Tx) (err error) {
 			// Pocket money due, requests paid, pocket-money budgets.
 			if al, err = allow.Run(ctx, tx, *c.hh, r.now()); err != nil {
@@ -641,6 +660,11 @@ func (r *Runner) runOne(ctx context.Context, c *claimed) (any, error) {
 			if d, err = deadlines.Run(ctx, tx, *c.hh, r.now()); err != nil {
 				return
 			}
+			// Debit card payments booked to the bank account they came from, before ATM cash is
+			// moved to the wallet.
+			if dc, err = capture.DebitCards(ctx, tx, *c.hh, r.now()); err != nil {
+				return
+			}
 			// Staff pay found from payments, pay-day and bonus cards, ATM cash to the wallet.
 			if st, err = staff.Run(ctx, tx, *c.hh, r.now()); err != nil {
 				return
@@ -649,7 +673,7 @@ func (r *Runner) runOne(ctx context.Context, c *claimed) (any, error) {
 			pl, err = people.Run(ctx, tx, *c.hh, r.now())
 			return
 		})
-		return map[string]any{"floats_low": low, "found": f, "bills": b, "deadlines": d, "allowances": al, "staff": st, "people": pl, "medical": md}, err
+		return map[string]any{"floats_low": low, "found": f, "bills": b, "deadlines": d, "allowances": al, "staff": st, "people": pl, "medical": md, "debit_cards": dc}, err
 
 	case KindPlan:
 		var res plan.Result

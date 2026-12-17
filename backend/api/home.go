@@ -364,6 +364,12 @@ func (s *Server) timeline(ctx context.Context, tx pgx.Tx, c auth.Caller, r *http
 	if len(hq.Words) > 100 {
 		return 0, nil, bad("q is too long")
 	}
+	// family=1: everyone's payments, not only the member's (shares and day totals stay theirs).
+	if q.Get("family") == "1" {
+		if err := db.OpenFamily(ctx, tx); err != nil {
+			return 0, nil, err
+		}
+	}
 	page, err := home.History(ctx, tx, hq)
 	if err != nil {
 		return 0, nil, err
@@ -697,6 +703,8 @@ var (
 
 // replyToAccount: the member said something about an account card in their own words: whose it
 // is ("Dad's"), that it isn't theirs ("not ours"), or a name for it ("salary account").
+var fourDigitsRe = regexp.MustCompile(`\b[0-9]{4}\b`)
+
 func (s *Server) replyToAccount(ctx context.Context, tx pgx.Tx, c capture.Caller, r *http.Request) (int, any, error) {
 	id, err := pathID(r)
 	if err != nil {
@@ -725,6 +733,43 @@ func (s *Server) replyToAccount(ctx context.Context, tx pgx.Tx, c capture.Caller
 			return 0, nil, err
 		}
 		return 200, Reply{Question: "Stop tracking " + a.Label + "? Tap Not ours to confirm. Its payments stay until you do."}, nil
+	}
+	// A debit card: "9260 and 1492" names the bank accounts it takes money from.
+	if digits := fourDigitsRe.FindAllString(text, -1); len(digits) > 0 {
+		var kind string
+		if err := tx.QueryRow(ctx, `SELECT kind FROM account_registry WHERE id = $1 AND household_id = $2`, id, c.HouseholdID).
+			Scan(&kind); err != nil {
+			return 0, nil, err
+		}
+		if kind == "debit_card" {
+			rows, err := tx.Query(ctx, `SELECT id, COALESCE(nickname, institution || ' a/c ··' || last4) FROM account_registry
+				WHERE household_id = $1 AND kind = 'bank' AND archived_at IS NULL AND last4 = ANY($2) ORDER BY id`, c.HouseholdID, digits)
+			if err != nil {
+				return 0, nil, err
+			}
+			var ids []int64
+			var names []string
+			for rows.Next() {
+				var b int64
+				var n string
+				if err := rows.Scan(&b, &n); err != nil {
+					rows.Close()
+					return 0, nil, err
+				}
+				ids, names = append(ids, b), append(names, n)
+			}
+			rows.Close()
+			if len(ids) == 0 {
+				return 200, Reply{Question: "I don't know a bank account ending " + strings.Join(digits, " or ") +
+					" yet. Add it under Accounts and cards, or wait for its first alert."}, nil
+			}
+			yes := true
+			if err := household.UpdateAccount(ctx, tx, c.HouseholdID, c.MemberID, id,
+				household.AccountPatch{Verified: &yes, AddDrawsFrom: ids}, now); err != nil {
+				return 0, nil, err
+			}
+			return 200, Reply{Filed: true, Done: "Takes money from " + strings.Join(names, " and ")}, nil
+		}
 	}
 	members, err := householdMembers(ctx, tx, c.HouseholdID, c.MemberID)
 	if err != nil {

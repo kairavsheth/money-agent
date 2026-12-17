@@ -30,10 +30,13 @@ func (s *Server) txnPage(proposal bool) func(ctx context.Context, tx pgx.Tx, c a
 		if err != nil {
 			return 0, nil, err
 		}
-		if err := canSee(ctx, tx, s, c.HouseholdID, id, proposal); err != nil {
+		// Someone else's payment opens too, to look at (Kairav, 2026-12-16: the family is open).
+		readOnly, err := openIfFamily(ctx, tx, func() error { return canSee(ctx, tx, s, c.HouseholdID, id, proposal) })
+		if err != nil {
 			return 0, nil, err
 		}
 		var f home.PageFacts
+		f.ReadOnly = readOnly
 		if proposal {
 			f.ProposalID = id
 			var entry *int64
@@ -101,6 +104,19 @@ func (s *Server) txnPage(proposal bool) func(ctx context.Context, tx pgx.Tx, c a
 				}
 			}
 		}
+		if f.ReadOnly && f.EntryID > 0 {
+			// Whose it is: who spent it, else who owns the account it touched.
+			if err := s.Sys.QueryRow(ctx, `SELECT COALESCE(
+				(SELECT m.display_name FROM journal_entry e JOIN journal_entry o
+				   ON o.id = e.id OR (e.raw_event_id IS NOT NULL AND o.raw_event_id = e.raw_event_id)
+				 JOIN txn_attribution t ON t.entry_id = o.id JOIN member m ON m.id = t.spent_by_member_id
+				 WHERE e.id = $2 AND e.household_id = $1 ORDER BY o.id LIMIT 1),
+				(SELECT m.display_name FROM posting p JOIN account_registry r ON r.account_id = p.account_id
+				 JOIN member m ON m.id = r.legal_owner_member_id WHERE p.entry_id = $2 ORDER BY p.id LIMIT 1), '')`,
+				c.HouseholdID, f.EntryID).Scan(&f.Owner); err != nil {
+				return 0, nil, err
+			}
+		}
 		if f.ProposalID > 0 {
 			// The association graph orders the editors that aren't urgent (System 1, no model call).
 			var merchant *string
@@ -115,7 +131,10 @@ func (s *Server) txnPage(proposal bool) func(ctx context.Context, tx pgx.Tx, c a
 			}
 		}
 		out := map[string]any{"entry_id": f.EntryID, "proposal_id": f.ProposalID, "blocks": home.TxnPage(f)}
-		if f.Row != nil {
+		if f.ReadOnly {
+			out["read_only"] = true
+		}
+		if f.Row != nil && !f.ReadOnly {
 			// What the page opens with, worked out like the History row (the sources' own amount is
 			// the ledger's, which for a Splitwise item is only what moved to people).
 			out["amount_paise"], out["name"] = home.PageHead(*f.Row)

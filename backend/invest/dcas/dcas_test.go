@@ -75,6 +75,41 @@ func TestNSDL(t *testing.T) {
 	}
 }
 
+// A CDSL "_TXN" statement lists each ISIN in its transaction part too: those rows are not holdings
+// (prod 2026-12-16: summing them gave HDFC Bank 6,76,262 units).
+func TestCDSLTransactionPartIgnored(t *testing.T) {
+	txt := `
+ CDSL
+ Central Depository Services (India) Limited
+ CONSOLIDATED ACCOUNT STATEMENT (CAS) FOR THE PERIOD FROM 01-10-2026 TO 31-10-2026
+ PAN : ABCDE1234F
+
+ STATEMENT OF TRANSACTIONS FOR THE PERIOD FROM 01-10-2026 TO 31-10-2026
+ BO ID : 1208 1600 12345678
+ DP Name : ZERODHA BROKING LIMITED
+ INE040A01034  HDFC BANK LTD
+ Opening Balance                                     20
+ 08-10-2026  676242  BY CDSL SETTLEMENT     10        30
+ 09-10-2026  INE040A01034  711057 TO CDSL   10        20
+ Closing Balance                                     20
+
+ HOLDING STATEMENT AS ON 31-10-2026
+ BO ID : 1208 1600 12345678
+ INE040A01034  HDFC BANK LTD   20   0   0   20   1,650.00   33,000.00
+ Total                                                    33,000.00
+`
+	st, err := Parse([]byte(txt))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(st.Accounts) != 1 || len(st.Accounts[0].Holdings) != 1 {
+		t.Fatalf("accounts: %+v", st.Accounts)
+	}
+	if h := st.Accounts[0].Holdings[0]; h.ISIN != "INE040A01034" || h.Qty != "20" || h.ValuePaise != 3300000 {
+		t.Fatalf("holding: %+v", h)
+	}
+}
+
 func TestCDSLEmptyAccount(t *testing.T) {
 	txt := `
  CDSL
@@ -120,14 +155,14 @@ func TestDuplicateISIN(t *testing.T) {
  as on 30-Nov-2026
  DP ID:IN300123 Client ID:12345678
  INE000Z01017 TEST ALPHA LTD (FREE)  100  10.00  1,000.00
- INE000Z01017 TEST ALPHA LTD (PLEDGED)  50.50  10.00  505.00
+ INE000Z01017 TEST ALPHA LTD (PLEDGED)  50  10.00  500.00
 `
 	st, err := Parse([]byte(txt))
 	if err != nil {
 		t.Fatal(err)
 	}
 	hs := st.Accounts[0].Holdings
-	if len(hs) != 1 || hs[0].Qty != "150.5" || hs[0].ValuePaise != 150500 {
+	if len(hs) != 1 || hs[0].Qty != "150" || hs[0].ValuePaise != 150000 {
 		t.Fatalf("%+v", hs)
 	}
 	if len(st.Warnings) != 1 || !strings.Contains(st.Warnings[0], "INE000Z01017") {
@@ -162,5 +197,22 @@ func TestRead(t *testing.T) {
 	st, pw, err := Read(context.Background(), []byte(nsdlText), nil, statement.PDFTools{})
 	if err != nil || pw != "" || len(st.Accounts) != 2 {
 		t.Fatalf("%v %q %+v", err, pw, st)
+	}
+}
+
+func TestFractionalShareQtyRejected(t *testing.T) {
+	txt := `NSDL
+ as on 31-Oct-2026
+ DP ID:IN300123 Client ID:12345678
+ INE000Z01017 TEST ALPHA LTD  1431.2  1.00  1,431.20
+ INE000Z01025 TEST GAMMA LTD  40  100.00  4,000.00
+`
+	st, err := Parse([]byte(txt))
+	if err != nil {
+		t.Fatal(err)
+	}
+	hs := st.Accounts[0].Holdings
+	if len(hs) != 1 || hs[0].ISIN != "INE000Z01025" {
+		t.Fatalf("a fractional share quantity should not be read: %+v", hs)
 	}
 }

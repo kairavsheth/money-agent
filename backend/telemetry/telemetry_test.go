@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 func TestScrub(t *testing.T) {
@@ -87,7 +88,7 @@ func props(ev map[string]any) map[string]any { return ev["properties"].(map[stri
 
 func TestAIEvent(t *testing.T) {
 	f, c := setup(t)
-	AI(AICall{HouseholdID: 1, Task: "sms_parse", Model: "gemma", Provider: "workers_ai", TokensIn: 100, TokensOut: 20,
+	AI(context.Background(), AICall{HouseholdID: 1, Task: "sms_parse", Model: "gemma", Provider: "workers_ai", TokensIn: 100, TokensOut: 20,
 		CostNanoUSD: 1500, LatencyMS: 2500, Outcome: "invalid", Error: `bad amount "₹4,999"`})
 	evs := f.take(c)
 	if len(evs) != 1 || evs[0]["event"] != "$ai_generation" {
@@ -171,7 +172,7 @@ func TestSlogHandler(t *testing.T) {
 
 func TestOff(t *testing.T) {
 	Init(nil)
-	AI(AICall{Task: "x"})
+	AI(context.Background(), AICall{Task: "x"})
 	Capture("a", "b", nil)
 	Exception("a", "b", errors.New("c"), nil, 0)
 	rec := httptest.NewRecorder()
@@ -179,5 +180,83 @@ func TestOff(t *testing.T) {
 		ServeHTTP(rec, httptest.NewRequest("GET", "/", nil))
 	if k, _ := PublicConfig(); k != "" {
 		t.Error("key while off")
+	}
+}
+
+func TestMiddlewareClientErrors(t *testing.T) {
+	f, c := setup(t)
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /txn/{id}", func(w http.ResponseWriter, r *http.Request) {
+		Note(w, 3, errors.New("no rows in result set"))
+		w.WriteHeader(404)
+	})
+	mux.HandleFunc("POST /busy", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(409) })
+	h := Middleware(mux)
+	for _, req := range []*http.Request{httptest.NewRequest("GET", "/txn/42", nil),
+		httptest.NewRequest("POST", "/busy", nil), httptest.NewRequest("GET", "/wp-login.php", nil)} {
+		h.ServeHTTP(httptest.NewRecorder(), req)
+	}
+	evs := f.take(c)
+	if len(evs) != 1 {
+		t.Fatalf("want only the known route's 404, got %v", evs)
+	}
+	p := props(evs[0])
+	ex := p["$exception_list"].([]any)[0].(map[string]any)
+	if p["$exception_level"] != "warning" || p["route"] != "GET /txn/{id}" || p["distinct_id"] != "member:3" ||
+		ex["type"] != "HTTP 404: GET /txn/{id}" || ex["value"] != "no rows in result set" {
+		t.Errorf("404 %v", p)
+	}
+}
+
+func TestTrace(t *testing.T) {
+	f, c := setup(t)
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /ask", func(w http.ResponseWriter, r *http.Request) {
+		Note(w, 5, nil)
+		gen := NewID()
+		AI(r.Context(), AICall{HouseholdID: 1, Task: "chat", Model: "haiku", Outcome: "ok", SpanID: gen, Step: 1,
+			Tools: []string{"list_txns"}, ToolCalls: []string{"list_txns"}, Conversation: true, Input: "what did I spend"})
+		ToolSpan(r.Context(), 1, "list_txns", gen, time.Now(), nil)
+		AI(r.Context(), AICall{HouseholdID: 1, Task: "chat", Model: "haiku", Outcome: "ok", Step: 2, Conversation: true})
+		w.Write([]byte("{}"))
+	})
+	Middleware(mux).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("POST", "/ask", nil))
+	evs := f.take(c)
+	if len(evs) != 4 {
+		t.Fatalf("want 2 generations, a span and a trace, got %d: %v", len(evs), evs)
+	}
+	byName := map[string][]map[string]any{}
+	for _, e := range evs {
+		byName[e["event"].(string)] = append(byName[e["event"].(string)], props(e))
+	}
+	tr := byName["$ai_trace"][0]
+	id := tr["$ai_trace_id"]
+	if tr["$ai_span_name"] != "POST /ask" || tr["ai_calls"] != float64(2) || tr["distinct_id"] != "member:5" {
+		t.Errorf("trace %v", tr)
+	}
+	g := byName["$ai_generation"][0]
+	if g["$ai_trace_id"] != id || g["$ai_stop_reason"] != "tool_use" || g["distinct_id"] != "member:5" {
+		t.Errorf("generation %v", g)
+	}
+	if _, ok := g["$ai_input"]; ok {
+		t.Error("content sent while POSTHOG_AI_CONTENT is unset")
+	}
+	sp := byName["$ai_span"][0]
+	if sp["$ai_trace_id"] != id || sp["$ai_parent_id"] != g["$ai_span_id"] || sp["$ai_span_name"] != "list_txns" {
+		t.Errorf("span %v", sp)
+	}
+}
+
+func TestAIContent(t *testing.T) {
+	f, c := setup(t)
+	t.Setenv("POSTHOG_AI_CONTENT", "chat")
+	AI(context.Background(), AICall{Task: "chat", Outcome: "ok", Conversation: true, Input: "hi", Output: `{"answer":"x"}`})
+	AI(context.Background(), AICall{Task: "sms_parse", Outcome: "ok", Input: "debited", Output: "{}"})
+	evs := f.take(c)
+	if _, ok := props(evs[0])["$ai_input"]; !ok {
+		t.Error("chat content missing")
+	}
+	if _, ok := props(evs[1])["$ai_input"]; ok {
+		t.Error("sms content sent under chat")
 	}
 }
