@@ -48,6 +48,7 @@ func TestReconcileOtherMembersCapture(t *testing.T) {
 	if res := e.reconcile(); res != (capture.StatementResult{}) {
 		t.Fatalf("second run: %+v", res)
 	}
+
 }
 
 // The alert was booked after the statement posted the line (the funds job filed it, or the member
@@ -75,6 +76,27 @@ func TestReconcilePostedCapture(t *testing.T) {
 	}
 	if res := e.reconcile(); res != (capture.StatementResult{}) {
 		t.Fatalf("second run: %+v", res)
+	}
+	// The statement is taken back and read again: the line posts again on its raw event, and is
+	// the capture's repeat again.
+	e.sys(func(tx pgx.Tx) error {
+		_, err := tx.Exec(e.ctx, `WITH line AS (SELECT l.id, l.raw_event_id, l.entry_date, l.narration FROM journal_entry l
+			JOIN raw_event_entry k ON k.raw_event_id = l.raw_event_id AND k.kind = 'statement_line'
+			WHERE l.household_id = $1 AND l.reverses_id IS NULL AND l.id <> k.entry_id),
+		e AS (INSERT INTO journal_entry (household_id, entry_date, narration, raw_event_id, created_by)
+			SELECT $1, entry_date, narration, raw_event_id, 'system' FROM line RETURNING id)
+		INSERT INTO posting (entry_id, account_id, amount_paise)
+			SELECT e.id, p.account_id, p.amount_paise FROM e, line JOIN posting p ON p.entry_id = line.id`, e.hh)
+		return err
+	})
+	if b := e.balances(); b[bankName] != 4910000 {
+		t.Fatalf("expected the line back: %v", b)
+	}
+	if res := e.reconcile(); res.Merged != 1 {
+		t.Fatalf("re-read line: %+v", res)
+	}
+	if b := e.balances(); b[bankName] != 4955000 || b["Expenses:Uncategorized"] != 0 {
+		t.Fatalf("balances after the re-read: %v", b)
 	}
 }
 

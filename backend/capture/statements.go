@@ -55,6 +55,30 @@ type stmtCapture struct {
 // Pairs go by reference, then the nearest date, then the closest wording.
 func ReconcileStatements(ctx context.Context, q db.Q, hh int64, now time.Time) (StatementResult, error) {
 	var res StatementResult
+	// A line already found to confirm a capture's entry that comes back on its raw event (its
+	// statement was taken back and read again) is that capture's repeat again.
+	ar, err := q.Query(ctx, `SELECT e.id FROM journal_entry e
+		JOIN raw_event r ON r.id = e.raw_event_id AND r.source = 'csv' AND r.source_ref LIKE 'stmt:%'
+		WHERE e.household_id = $1 AND e.reverses_id IS NULL
+		  AND NOT EXISTS (SELECT 1 FROM journal_entry x WHERE x.reverses_id = e.id)
+		  AND NOT EXISTS (SELECT 1 FROM txn_proposal p WHERE p.entry_id = e.id)
+		  AND EXISTS (SELECT 1 FROM raw_event_entry k JOIN journal_entry c ON c.id = k.entry_id
+		      WHERE k.raw_event_id = e.raw_event_id AND k.kind = 'statement_line' AND c.id <> e.id AND c.reverses_id IS NULL
+		        AND NOT EXISTS (SELECT 1 FROM journal_entry y WHERE y.reverses_id = c.id))
+		ORDER BY e.id`, hh)
+	if err != nil {
+		return res, err
+	}
+	again, err := pgx.CollectRows(ar, pgx.RowTo[int64])
+	if err != nil {
+		return res, err
+	}
+	for _, id := range again {
+		if _, err := ledger.Reverse(ctx, q, hh, id, "Statement line of a payment already in the books", "system"); err != nil {
+			return res, err
+		}
+		res.Merged++
+	}
 	lr, err := q.Query(ctx, `SELECT e.id, r.id, reg.id, e.entry_date, po.amount_paise, COALESCE(r.body_redacted, '')
 		FROM journal_entry e
 		JOIN raw_event r ON r.id = e.raw_event_id AND r.source = 'csv' AND r.source_ref LIKE 'stmt:%'

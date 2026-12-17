@@ -39,6 +39,9 @@ type Statement struct {
 	// Parts are the other accounts of a combined statement (one file, several accounts), each read
 	// on its own; this statement is the first.
 	Parts []*Statement
+	// Accounts is how many different accounts the file's headers name, when more than one; Check
+	// refuses a reading that leaves some of them out.
+	Accounts int
 }
 
 // ErrNotAStatement is returned (wrapped) when no transaction table can be found.
