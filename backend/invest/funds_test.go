@@ -343,3 +343,31 @@ func TestMarketMailIsNotABankLine(t *testing.T) {
 		t.Fatal("undone twice")
 	}
 }
+
+// A bank line taken back after it was booked to the funds account (its SMS copy is the one kept)
+// takes its booking with it: the funds account doesn't hold the money twice (NJ 3530, 2026-12-17).
+func TestReversedBankLineLeavesFundsAccount(t *testing.T) {
+	f := setup(t)
+	bank := f.bank("2210")
+	f.importNotes("a.xml", note("CN-1", "2026-11-02", "buy", 10, 100000, 2000, 1000))
+	entry := f.bankEntry(bank, "2026-11-01", "NEFT to SYNTH BROKER funds", -4500000)
+	if r := f.funds("2026-11-30"); r.BrokerTransfers != 1 {
+		t.Fatalf("not booked: %+v", r)
+	}
+	funds := f.scalar(`SELECT r.account_id FROM broker_funds b JOIN account_registry r ON r.id = b.registry_id`)
+	before := f.scalar(`SELECT COALESCE(sum(amount_paise), 0) FROM posting WHERE account_id = $1`, funds)
+	f.must(db.InTx(f.ctx, f.d.Sys, func(tx pgx.Tx) error {
+		_, err := ledger.Reverse(f.ctx, tx, f.hh, entry, "Statement line of a payment already in the books", "system")
+		return err
+	}))
+	r := f.funds("2026-12-01")
+	if r.ReversedLines != 1 || f.scalar(`SELECT count(*) FROM broker_transfer`) != 0 {
+		t.Fatalf("not undone: %+v", r)
+	}
+	if after := f.scalar(`SELECT COALESCE(sum(amount_paise), 0) FROM posting WHERE account_id = $1`, funds); after != before-4500000 {
+		t.Fatalf("funds account %d, want %d", after, before-4500000)
+	}
+	if r := f.funds("2026-12-02"); r.ReversedLines != 0 {
+		t.Fatal("undone twice")
+	}
+}
