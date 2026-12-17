@@ -406,3 +406,30 @@ func TestImportCAS(t *testing.T) {
 		t.Fatalf("other PAN: %v", err)
 	}
 }
+
+// A note's separately billed DP charges move from the funds account to DP-Charges, once, even when
+// the same file comes back later (an older reader skipped the page).
+func TestContractNoteDPChargesPage(t *testing.T) {
+	f := setup(t)
+	sell := note("CN-010", "2024-09-10", "sell", 5, 15000, 2000, 2250)
+	f.importNotes("plain.pdf", sell)
+	funds := func() int64 {
+		return f.scalar(`SELECT COALESCE(sum(p.amount_paise), 0) FROM posting p JOIN account a ON a.id = p.account_id
+			WHERE a.household_id = $1 AND a.name LIKE 'Assets:Broker:%:Funds'`, f.hh)
+	}
+	before := funds()
+	sell.Billed = []contractnote.Charge{{Kind: "dp", Name: "CDSL DP Charges", Paise: 826}, {Kind: "dp", Name: "Groww DP Charges", Paise: 3894}}
+	for i := 0; i < 2; i++ {
+		r := f.importNotes("plain.pdf", sell) // the same file, read again with its DP page
+		if !r.AlreadyDone || r.BilledNew != 1-i {
+			t.Fatalf("pass %d: %+v", i, r)
+		}
+	}
+	if got := before - funds(); got != 4720 {
+		t.Fatalf("funds moved by %d, want 4720", got)
+	}
+	if got := f.scalar(`SELECT COALESCE(sum(p.amount_paise), 0) FROM posting p JOIN account a ON a.id = p.account_id
+		WHERE a.household_id = $1 AND a.name LIKE 'Expenses:Investments:%:DP-Charges'`, f.hh); got != 4720 {
+		t.Fatalf("DP charges booked %d", got)
+	}
+}

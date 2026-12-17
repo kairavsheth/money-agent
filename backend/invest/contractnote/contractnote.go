@@ -74,6 +74,9 @@ type Note struct {
 	ContractNo string
 	Trades     []Trade
 	Charges    []Charge
+	// Billed are charges on a page of their own (Groww's DP charges invoice), outside the net
+	// amount: the broker takes them from the funds account separately.
+	Billed []Charge
 	// NetObligation is the net receivable (+) or payable (-) as printed, in paise.
 	NetObligation *int64
 	// Obligation is the pay-in/pay-out obligation as printed: sells minus buys before levies, in

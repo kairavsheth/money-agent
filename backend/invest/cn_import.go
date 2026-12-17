@@ -29,6 +29,8 @@ type ContractNoteRequest struct {
 }
 
 type ContractNoteResult struct {
+	// BilledNew counts notes whose separately billed DP charges were booked by this call.
+	BilledNew   int      `json:"dp_charges_booked,omitempty"`
 	Account     string   `json:"account"`
 	AlreadyDone bool     `json:"already_imported"`
 	Notes       int      `json:"notes"`
@@ -108,10 +110,8 @@ func ImportContractNotes(ctx context.Context, q db.Q, req ContractNoteRequest) (
 	if err != nil {
 		return nil, err
 	}
-	if fileEvent == 0 {
-		res.AlreadyDone = true
-		return res, nil
-	}
+	// A file read before still gets its DP charges page booked (an older reader skipped it).
+	res.AlreadyDone = fileEvent == 0
 	owner, err := ownerComponent(ctx, q, req.HouseholdID, ownerID)
 	if err != nil {
 		return nil, err
@@ -140,6 +140,14 @@ func ImportContractNotes(ctx context.Context, q db.Q, req ContractNoteRequest) (
 		return id, err
 	}
 	touched := map[key]bool{}
+	for _, n := range f.Notes {
+		if err := bookBilled(ctx, q, req, broker, owner, ownerID, pool.ClearingID, source, n, res); err != nil {
+			return nil, err
+		}
+	}
+	if res.AlreadyDone {
+		return res, nil
+	}
 	for _, n := range f.Notes {
 		res.Notes++
 		var exists bool
@@ -347,4 +355,35 @@ func digitsOf(s string) string {
 		}
 	}
 	return b.String()
+}
+
+// bookBilled books a note's separately billed charges (Groww's DP charges page): the broker takes
+// them from the funds account outside the note's net, so they move from the funds account to
+// Expenses:Investments:<owner>:DP-Charges. Once per broker and contract number, whichever file
+// brings the page.
+func bookBilled(ctx context.Context, q db.Q, req ContractNoteRequest, broker, owner string, ownerID, funds int64, source string,
+	n contractnote.Note, res *ContractNoteResult) error {
+	var total int64
+	for _, c := range n.Billed {
+		total += c.Paise
+	}
+	if total == 0 {
+		return nil
+	}
+	ev, err := insertEvent(ctx, q, req.HouseholdID, req.ImporterID, source, "contract-note-dp:"+broker+":"+n.ContractNo,
+		fmt.Sprintf("DP charges on contract note %s (%s)", n.ContractNo, broker), "")
+	if err != nil || ev == 0 {
+		return err
+	}
+	acc, err := ownerAccount(ctx, q, req.HouseholdID, ownerID, "Expenses:Investments:"+owner+":DP-Charges", "expense")
+	if err != nil {
+		return err
+	}
+	if _, err := ledger.Post(ctx, q, ledger.Entry{HouseholdID: req.HouseholdID, Date: n.TradeDate, RawEventID: &ev, CreatedBy: "system",
+		Narration: fmt.Sprintf("DP charges, contract note %s (%s)", n.ContractNo, broker),
+		Postings:  []ledger.Posting{{AccountID: acc, Paise: total, Memo: "DP charges"}, {AccountID: funds, Paise: -total}}}); err != nil {
+		return fmt.Errorf("DP charges on contract note %s: %w", n.ContractNo, err)
+	}
+	res.BilledNew++
+	return nil
 }
