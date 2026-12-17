@@ -316,6 +316,33 @@ func payoutAmount(re *regexp.Regexp, text string) (int64, bool) {
 	return p, err == nil && p > 0
 }
 
+// payoutNear: how far from a payout word an amount may be for the generic reader.
+const payoutNear = 160
+
+// nearPayoutWords is payoutAmount for the generic reader: the first amount within payoutNear
+// characters of a payout word. A broker's newsletter that says "withdrawal" somewhere and prints share
+// prices elsewhere is not a payout (Groww Digest, 2026-12-02: Trent at "Rs 3,450.00" became a payout).
+func nearPayoutWords(re *regexp.Regexp, text string) (int64, bool) {
+	words := rePayoutWords.FindAllStringIndex(text, -1)
+	for _, m := range re.FindAllStringSubmatchIndex(text, -1) {
+		near := false
+		for _, w := range words {
+			if w[0] < m[1]+payoutNear && m[0] < w[1]+payoutNear {
+				near = true
+				break
+			}
+		}
+		if !near {
+			continue
+		}
+		p, err := money.ParsePaise(strings.TrimRight(text[m[2]:m[3]], ","))
+		if err == nil && p > 0 {
+			return p, true
+		}
+	}
+	return 0, false
+}
+
 // ParsePayout reads amount, date, bank last four and client code with a per-broker template (zerodha,
 // groww) and then a generic one. from is the From header, text the subject plus body. It returns
 // ErrNotPayout when the mail is not a payout and an error wrapping ErrUnreadable when no amount can be
@@ -359,8 +386,8 @@ func parsePayout(from, text string) (*Payout, error) {
 	}
 	if !ok {
 		p.Template = "generic"
-		if amt, ok = payoutAmount(reCurrency, text); !ok {
-			amt, ok = payoutAmount(reAmountOf, text)
+		if amt, ok = nearPayoutWords(reCurrency, text); !ok {
+			amt, ok = nearPayoutWords(reAmountOf, text)
 		}
 	}
 	if !ok {
