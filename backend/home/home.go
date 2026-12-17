@@ -453,6 +453,8 @@ func inboxCards(it InboxItem, env Env) []Card {
 		}
 		c.Actions = append(c.Actions, dismiss(it.ID, "Got it", len(c.Actions) == 0))
 		return []Card{c}
+	case "digest":
+		return []Card{digestCard(c, it.ID, p)}
 	case "card_bill_due":
 		// The warning before paying only the minimum, or after it (oblig.MinimumWarning).
 		c.Body, _ = p["warning"].(string)
@@ -1087,4 +1089,69 @@ func plainReason(r string) string {
 		r += "."
 	}
 	return r
+}
+
+// digestCard: the day's roll-up of payments still waiting for a category. They can be from any day
+// (a late alert, a mailbox read again), so the card names each with its date and opens it.
+func digestCard(c Card, id int64, p map[string]any) Card {
+	items, _ := p["items"].([]any)
+	type item struct {
+		pid, paise int64
+		label      string
+	}
+	var all []item
+	var total int64
+	for _, x := range items {
+		m, _ := x.(map[string]any)
+		pid := int64(num(m["proposal_id"]))
+		if pid == 0 {
+			continue
+		}
+		amt := int64(num(m["amount_paise"]))
+		if d, _ := m["direction"].(string); d == "debit" {
+			total += amt
+		}
+		label := Rupees(amt)
+		if cp, _ := m["counterparty"].(string); strings.TrimSpace(cp) != "" {
+			label += " at " + strings.TrimSpace(cp)
+		}
+		if at, _ := m["occurred_at"].(string); at != "" {
+			if t, err := time.Parse(time.RFC3339, at); err == nil {
+				label += " on " + t.In(istZone).Format("2 Jan 2006")
+			}
+		}
+		all = append(all, item{pid, amt, label})
+	}
+	c.Actions = nil
+	switch len(all) {
+	case 0:
+		c.Actions = []Action{dismiss(id, "Got it", true)}
+		return c
+	case 1:
+		c.Title = "Still needs a category: " + all[0].label
+		c.Body = "Open it to pick one, or reply on its own card with what it was."
+	default:
+		c.Title = fmt.Sprintf("%d payments still need a category (%s spent)", len(all), Rupees(total))
+		var lines []string
+		for i, it := range all {
+			if i == 5 {
+				lines = append(lines, fmt.Sprintf("and %d more", len(all)-5))
+				break
+			}
+			lines = append(lines, "• "+it.label)
+		}
+		c.Body = strings.Join(lines, "\n") + "\n\nEach is also a card of its own. Open one to pick a category."
+	}
+	for i, it := range all {
+		if i == 3 {
+			break
+		}
+		label := "Open it"
+		if len(all) > 1 {
+			label = "Open " + Rupees(it.paise)
+		}
+		c.Actions = append(c.Actions, Action{Label: label, Primary: i == 0, Type: Open, Page: "payment", ProposalID: it.pid})
+	}
+	c.Actions = append(c.Actions, dismiss(id, "Got it", false))
+	return c
 }

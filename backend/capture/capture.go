@@ -316,6 +316,12 @@ func OccurredAt(received time.Time, p Parsed) time.Time {
 	return day.Add(12 * time.Hour)
 }
 
+// DayOnly: a time that is only a stated day (its start, or noon from OccurredAt), not when it happened.
+func DayOnly(t time.Time) bool {
+	l := t.In(IST)
+	return l.Nanosecond() == 0 && l.Second() == 0 && l.Minute() == 0 && (l.Hour() == 0 || l.Hour() == 12)
+}
+
 // DocKind is the parser_template kind of a parsed transaction.
 func DocKind(p Parsed) string { return docKind(p) }
 
@@ -439,17 +445,23 @@ func Propose(ctx context.Context, q db.Q, c Caller, src Source, p Parsed, confid
 	var dup *int64
 	// Without a reference on both sides, a near match is the same payment only when it was seen
 	// another way (SMS against notification, or another phone): two ₹150 coffees on one card within
-	// minutes, both by SMS on the same phone, are two payments.
+	// minutes, both by SMS on the same phone, are two payments. A side that knows only the day (a
+	// late SMS that states the date, kept as the day's start or noon) matches any time that day:
+	// HDFC's SMS for a ₹5,539 Swiggy spend came the next morning and its e-mail alert at 23:48 became
+	// a second payment (2026-12-17).
 	err = q.QueryRow(ctx, `SELECT p.id FROM txn_proposal p JOIN raw_event r ON r.id = p.raw_event_id
 		WHERE p.household_id = $1 AND p.amount_paise = $2 AND p.direction = $3
 		  AND ((p.reference IS NOT NULL AND p.reference = $4)
 		       OR ((p.registry_id IS NOT DISTINCT FROM $5 OR p.registry_id = ANY($10::bigint[]))
-		           AND p.occurred_at BETWEEN $6 AND $7
+		           AND (p.occurred_at BETWEEN $6 AND $7
+		                OR (p.occurred_on = $12::date AND ($11 OR p.occurred_at IN (
+		                    p.occurred_on::timestamp AT TIME ZONE 'Asia/Kolkata',
+		                    (p.occurred_on::timestamp + interval '12 hours') AT TIME ZONE 'Asia/Kolkata'))))
 		           AND (p.reference IS NULL OR $4 = '')
 		           AND (r.source <> $8 OR p.device_id IS DISTINCT FROM $9 OR p.registry_id IS DISTINCT FROM $5)))
 		ORDER BY p.id LIMIT 1`,
 		c.HouseholdID, p.AmountPaise, p.Direction, ref, regID, occurred.Add(-dupWindow), occurred.Add(dupWindow),
-		src.Channel, src.DeviceID, same).Scan(&dup)
+		src.Channel, src.DeviceID, same, DayOnly(occurred), occurred.In(IST).Format("2006-01-02")).Scan(&dup)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return res, err
 	}
@@ -457,6 +469,15 @@ func Propose(ctx context.Context, q db.Q, c Caller, src Source, p Parsed, confid
 		res.Status, res.ProposalID = "duplicate", dup
 		if err := noteSource(ctx, q, c.HouseholdID, evID, *dup); err != nil {
 			return res, err
+		}
+		if !DayOnly(occurred) {
+			// The first report knew only the day; this one says when.
+			if _, err := q.Exec(ctx, `UPDATE txn_proposal SET occurred_at = $2 WHERE id = $1
+				AND occurred_on = ($2 AT TIME ZONE 'Asia/Kolkata')::date AND occurred_at IN (
+				    occurred_on::timestamp AT TIME ZONE 'Asia/Kolkata',
+				    (occurred_on::timestamp + interval '12 hours') AT TIME ZONE 'Asia/Kolkata')`, *dup, occurred); err != nil {
+				return res, err
+			}
 		}
 		if regID != nil {
 			// The bank's alert names the account a payment held on its debit card came from.

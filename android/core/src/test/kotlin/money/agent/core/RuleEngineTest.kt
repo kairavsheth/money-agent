@@ -43,6 +43,19 @@ class RuleEngineTest {
         assertEquals("2026-12-02", p.occurredAt!!.take(10))
     }
 
+    @Test fun lateSmsKeepsTheStatedTime() {
+        // Came the next morning; the bank's e-mail for it said 23:47 the day before.
+        val p = txn("JX-HDFCBK-S", "Spent Rs.5539 On HDFC Bank Card 1102 At CAS*Swiggy On 2026-12-02:23:47:58.Not You? To Block+Reissue Call 18002586161")
+        assertEquals("2026-12-02T23:47:58+05:30", p.occurredAt)
+    }
+
+    @Test fun statedTimeOnlyFromATimeAtTheEnd() {
+        assertEquals(java.time.LocalTime.of(23, 47, 58), RuleEngine.statedTime("2026-04-14:23:47:58"))
+        assertEquals(java.time.LocalTime.of(9, 5), RuleEngine.statedTime("14-04-26 09:05"))
+        assertNull(RuleEngine.statedTime("03-12"))
+        assertNull(RuleEngine.statedTime("2026-04-14"))
+    }
+
     @Test fun otpIsIgnoredAndUnknownSenderIsUnknown() {
         assertEquals(RuleEngine.Reading.Ignore, engine.read("VM-HDFCBK", "OTP is 482913 for txn of INR 1,299.00 at AMAZON on HDFC Bank card ending 4417. Do not share OTP.", at))
         assertEquals(RuleEngine.Reading.Unknown, engine.read("AX-NJGRUP-S", "Dear Client, Your 1 SIP transaction(s) of Rs. 5000 has been processed on 25.11.26. NJ", at))
