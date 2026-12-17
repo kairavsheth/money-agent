@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"net/mail"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -120,4 +121,39 @@ func (s *Syncer) setAside(ctx context.Context, household, raw int64) (int64, err
 		return err
 	})
 	return n, err
+}
+
+// fillSentTo reads the address that mail stored before email_message.sent_to existed was sent to,
+// from the stored raw mail, 50 a sync (each is an R2 read inside the sync's time) (migration 505; statement cards show it).
+func (s *Syncer) fillSentTo(ctx context.Context, c conn) error {
+	rows, err := s.Sys.Query(ctx, `SELECT raw_event_id, object_key FROM email_message
+		WHERE gmail_connection_id = $1 AND sent_to IS NULL ORDER BY raw_event_id DESC LIMIT 50`, c.id)
+	if err != nil {
+		return err
+	}
+	type msg struct {
+		raw int64
+		key string
+	}
+	msgs, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (msg, error) {
+		var m msg
+		return m, r.Scan(&m.raw, &m.key)
+	})
+	if err != nil || len(msgs) == 0 {
+		return err
+	}
+	aliases, err := s.aliases(ctx, c.id)
+	if err != nil {
+		return err
+	}
+	for _, m := range msgs {
+		to := strings.ToLower(c.address)
+		if data, _, err := s.Intake.Store.Get(ctx, m.key); err == nil {
+			to = SentTo(aliases, recipients(data), c.address)
+		}
+		if _, err := s.Sys.Exec(ctx, `UPDATE email_message SET sent_to = $2 WHERE raw_event_id = $1`, m.raw, to); err != nil {
+			return err
+		}
+	}
+	return nil
 }

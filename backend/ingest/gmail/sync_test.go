@@ -274,6 +274,27 @@ func TestSharedMailboxWithAliases(t *testing.T) {
 	if m, sh := who("a3"); m != w.me || !sh {
 		t.Fatalf("household mail: %d %v", m, sh)
 	}
+	// Each mail keeps the address it came to: the alias, else the first address it names.
+	sentTo := func(id string) string {
+		var to *string
+		w.must(w.d.Sys.QueryRow(ctx, `SELECT sent_to FROM email_message WHERE gmail_id = $1`, id).Scan(&to))
+		if to == nil {
+			return ""
+		}
+		return *to
+	}
+	if a1, a2, a3 := sentTo("a1"), sentTo("a2"), sentTo("a3"); a1 != "dad.bank@family.example" ||
+		a2 != "kairav.bank@family.example" || a3 != "subs@family.example" {
+		t.Fatalf("sent to: %q %q %q", a1, a2, a3)
+	}
+	// Mail stored before sent_to existed is filled from its raw copy on the next sync.
+	_, err = w.d.Sys.Exec(ctx, `UPDATE email_message SET sent_to = NULL WHERE gmail_id = 'a1'`)
+	w.must(err)
+	_, err = w.sync.Sync(ctx, mb.ID, far())
+	w.must(err)
+	if a1 := sentTo("a1"); a1 != "dad.bank@family.example" {
+		t.Fatalf("filled sent to: %q", a1)
+	}
 	// Dad sees the household's mail and his own, not Kairav's.
 	var n int
 	w.must(db.AsMember(ctx, w.d.App, w.hh, w.dad, func(tx pgx.Tx) error {

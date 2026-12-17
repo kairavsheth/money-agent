@@ -312,8 +312,18 @@ func householdMembers(ctx context.Context, tx pgx.Tx, hh, me int64) ([]home.Memb
 }
 
 func openInbox(ctx context.Context, tx pgx.Tx) ([]home.InboxItem, error) {
-	rows, err := tx.Query(ctx, `SELECT id, kind, title, payload, created_at FROM inbox_item
-		WHERE status = 'open' ORDER BY created_at DESC, id DESC LIMIT 500`)
+	// Statement cards also say when their mail came and to which address (sent_to: the alias).
+	rows, err := tx.Query(ctx, `SELECT i.id, i.kind, i.title,
+		  CASE WHEN m.raw_event_id IS NULL THEN i.payload ELSE i.payload || jsonb_strip_nulls(jsonb_build_object(
+		    'mail_sent_at', to_char(m.sent_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
+		    'mail_to', m.sent_to, 'mailbox', g.address)) END,
+		  i.created_at
+		FROM inbox_item i
+		LEFT JOIN email_attachment a ON i.kind LIKE 'statement\_%' AND i.payload->>'attachment_id' ~ '^[0-9]+$'
+		  AND a.id = (i.payload->>'attachment_id')::bigint
+		LEFT JOIN email_message m ON m.raw_event_id = a.raw_event_id
+		LEFT JOIN gmail_connection g ON g.id = m.gmail_connection_id
+		WHERE i.status = 'open' ORDER BY i.created_at DESC, i.id DESC LIMIT 500`)
 	if err != nil {
 		return nil, err
 	}

@@ -149,3 +149,32 @@ data class RuleCitation(
     val ref: String,
     val passage: String,
 )
+
+/** GET /funds/{registry_id}: a broker funds account line by line, and what the broker reported. */
+@kotlinx.serialization.Serializable
+data class FundsView(
+    @kotlinx.serialization.SerialName("registry_id") val registryId: Long,
+    val title: String = "",
+    @kotlinx.serialization.SerialName("balance_paise") val balancePaise: Long = 0,
+    val reports: List<FundsReport> = emptyList(),
+    /** Newest first; [FundsLine.balancePaise] is the balance after that line. */
+    val lines: List<FundsLine> = emptyList(),
+)
+
+@kotlinx.serialization.Serializable
+data class FundsReport(
+    val date: String,
+    @kotlinx.serialization.SerialName("broker_paise") val brokerPaise: Long = 0,
+    @kotlinx.serialization.SerialName("books_paise") val booksPaise: Long = 0,
+    /** Broker minus books. */
+    @kotlinx.serialization.SerialName("gap_paise") val gapPaise: Long = 0,
+)
+
+@kotlinx.serialization.Serializable
+data class FundsLine(
+    @kotlinx.serialization.SerialName("entry_id") val entryId: Long,
+    val date: String,
+    val text: String = "",
+    @kotlinx.serialization.SerialName("amount_paise") val amountPaise: Long = 0,
+    @kotlinx.serialization.SerialName("balance_paise") val balancePaise: Long = 0,
+)

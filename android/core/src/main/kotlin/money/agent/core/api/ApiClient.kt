@@ -323,6 +323,9 @@ class ApiClient(
     /** A Coming up row's detail, by its [DueItem.ref]. */
     fun dueDetail(ref: String): DueDetail = call("GET", "/due/$ref", null, null, DueDetail.serializer())
 
+    /** A broker funds account line by line (a funds card's "See the lines"). */
+    fun fundsView(registryId: Long): FundsView = call("GET", "/funds/$registryId", null, null, FundsView.serializer())
+
     /** Audio dictation (the server transcribes it); [transcript] is the phone's own reading, if any. */
     fun dictateAudio(clientId: String, recordedAt: String, audio: ByteArray, mime: String, transcript: String? = null): DictationCard {
         val m = Multipart().field("client_id", clientId).field("recorded_at", recordedAt)

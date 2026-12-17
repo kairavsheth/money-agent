@@ -525,6 +525,13 @@ func inboxCards(it InboxItem, env Env) []Card {
 		}
 	case "statement_locked", "statement_unmatched", "statement_unreadable":
 		return []Card{statementCard(c, it, p)}
+	case "funds_mismatch":
+		// The funds account line by line, next to what the broker reported (Kairav 2026-12-17).
+		if reg := int64(num(p["funds_registry_id"])); reg > 0 {
+			c.Actions = []Action{{Label: "See the lines", Primary: true, Type: Open, Page: "funds", AccountID: reg},
+				dismiss(it.ID, "Got it", false)}
+			return []Card{c}
+		}
 	case "notice_unmatched":
 		c.Body, _ = p["body"].(string)
 		c.Actions = []Action{dismiss(it.ID, "Got it", true)}
@@ -956,6 +963,33 @@ func splitCaps(c string) string {
 	return strings.ReplaceAll(categorize.Words(strings.ReplaceAll(c, "-", "\x00")), "\x00", "-")
 }
 
+var istZone = time.FixedZone("IST", 5*3600+1800)
+
+// mailLine says when the mail came and to which address (Kairav 2026-12-17): "Received 4 Dec 2026,
+// 9:28 PM on kns@example.com (inv@example.com mailbox)". The fields are added by the home query
+// from the mail itself (mail_sent_at, mail_to, mailbox).
+func mailLine(p map[string]any) string {
+	at, _ := p["mail_sent_at"].(string)
+	to, _ := p["mail_to"].(string)
+	box, _ := p["mailbox"].(string)
+	line := "Received"
+	if t, err := time.Parse(time.RFC3339Nano, at); err == nil && !t.IsZero() {
+		line += " " + t.In(istZone).Format("2 Jan 2006, 3:04 PM")
+	}
+	switch {
+	case to != "" && box != "" && !strings.EqualFold(to, box):
+		line += " on " + to + " (" + box + " mailbox)"
+	case to != "":
+		line += " on " + to
+	case box != "":
+		line += " on " + box
+	}
+	if line == "Received" {
+		return ""
+	}
+	return line
+}
+
 // statementCard: an emailed statement, CAS, contract note or funds statement the intake couldn't
 // import on its own. The body says which mail it was (sender, subject, file) and why. A locked one
 // takes the password in the reply box (or "Add my details" builds it); an unmatched one offers one
@@ -978,6 +1012,9 @@ func statementCard(c Card, it InboxItem, p map[string]any) Card {
 		lines = append(lines, "File: "+file)
 	}
 	head := strings.Join(lines, " · ")
+	if mail := mailLine(p); mail != "" {
+		head += "\n" + mail
+	}
 	path := fmt.Sprintf("/email/attachments/%d/import", id)
 	switch it.Kind {
 	case "statement_locked":
