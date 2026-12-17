@@ -233,7 +233,9 @@ func ImportStatement(ctx context.Context, q db.Q, req ImportRequest) (ImportResu
 	res.PeriodFrom, res.PeriodTo = &first, &last
 
 	// Opening balance, only for an account with no history yet: from the first running balance, else
-	// the summary's opening balance, else the closing balance less every line.
+	// the summary's opening balance, else the closing balance less every line. For an account with
+	// history, SyncOpenings keeps the opening right at its earliest balance as alerts and older
+	// statements come in.
 	var hasHistory bool
 	if err := q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM posting WHERE account_id = $1)`, accID).Scan(&hasHistory); err != nil {
 		return res, err
@@ -423,7 +425,8 @@ func insertEvent(ctx context.Context, q db.Q, req ImportRequest, sourceRef, cont
 		return 0, err
 	}
 	if tag.RowsAffected() == 0 {
-		return 0, nil
+		// Taken back from a reading that didn't add up: this reading posts it again.
+		return reuseVoided(ctx, q, req.HouseholdID, sourceRef)
 	}
 	return id, nil
 }
@@ -545,7 +548,7 @@ func linkCaptured(ctx context.Context, q db.Q, req ImportRequest, accID int64, r
 		JOIN journal_entry e ON e.id = p.entry_id
 		WHERE p.household_id = $1 AND p.registry_id = $2 AND p.status IN ('confirmed','edited','auto_posted')
 		  AND p.occurred_on BETWEEN $5::date - 3 AND $5::date + 3
-		  AND e.raw_event_id = p.raw_event_id
+		  AND e.raw_event_id = p.raw_event_id AND NOT EXISTS (SELECT 1 FROM journal_entry x WHERE x.reverses_id = e.id)
 		  -- On the account now: posted there, or moved there later (a debit card payment booked to
 		  -- its bank account once known) in an entry of the same raw event.
 		  AND (SELECT COALESCE(sum(po.amount_paise), 0) FROM posting po JOIN journal_entry x ON x.id = po.entry_id

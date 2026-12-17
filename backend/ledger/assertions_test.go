@@ -83,3 +83,53 @@ func TestGapsOpenOneCardPerChange(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// A payment the books date two days off the statement opens a gap that closes again: no card.
+func TestTimingDifferenceOpensNoCard(t *testing.T) {
+	ctx := context.Background()
+	d := testdb.New(t)
+	err := db.InTx(ctx, d.Sys, func(tx pgx.Tx) error {
+		var hh int64
+		if err := tx.QueryRow(ctx, `INSERT INTO household (name) VALUES ('Test') RETURNING id`).Scan(&hh); err != nil {
+			return err
+		}
+		bank, err := ledger.EnsureAccount(ctx, tx, hh, "Assets:Bank:B", "asset", nil)
+		if err != nil {
+			return err
+		}
+		inc, err := ledger.EnsureAccount(ctx, tx, hh, "Income:Pocket", "income", nil)
+		if err != nil {
+			return err
+		}
+		day := func(n int) time.Time { return time.Date(2026, 11, n, 0, 0, 0, 0, time.UTC) }
+		post := func(n int, p int64) {
+			if _, err := ledger.Post(ctx, tx, ledger.Entry{HouseholdID: hh, Date: day(n), Narration: "x", CreatedBy: "system",
+				Postings: []ledger.Posting{{AccountID: bank, Paise: p}, {AccountID: inc, Paise: -p}}}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		assert := func(n int, bal int64) {
+			if _, err := tx.Exec(ctx, `INSERT INTO balance_assertion (household_id, account_id, as_of, balance_paise, source)
+				VALUES ($1, $2, $3, $4, 'statement')`, hh, bank, day(n), bal); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// ₹6,000 came in on the 5th; the books have it on the 7th.
+		post(1, 100000)
+		post(7, 600000)
+		assert(1, 100000)
+		assert(5, 700000)
+		assert(7, 700000)
+		gaps, err := ledger.CheckAssertions(ctx, tx, hh)
+		if err != nil {
+			return err
+		}
+		if len(gaps) != 0 {
+			t.Fatalf("gaps: %+v", gaps)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}

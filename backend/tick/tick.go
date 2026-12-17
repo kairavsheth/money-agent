@@ -422,6 +422,9 @@ func (r *Runner) runOne(ctx context.Context, c *claimed) (any, error) {
 		var gaps []ledger.Gap
 		var reps []books.Report
 		err := db.InTx(ctx, r.Sys, func(tx pgx.Tx) (err error) {
+			if _, err = ingest.SyncOpenings(ctx, tx, hh); err != nil {
+				return err
+			}
 			if gaps, err = ledger.CheckAssertions(ctx, tx, hh); err != nil {
 				return err
 			}
@@ -546,11 +549,23 @@ func (r *Runner) runOne(ctx context.Context, c *claimed) (any, error) {
 	case KindPeople:
 		// Transfers first (with brokers and fund houses too), so a transfer is never attributed as
 		// spending.
-		var paired, attributed, suggested, cardPaid, mailRepeats int
+		var paired, attributed, suggested, cardPaid, mailRepeats, undone, openings int
 		var funds *invest.FundsResult
+		var stmts capture.StatementResult
 		err := db.InTx(ctx, r.Sys, func(tx pgx.Tx) (err error) {
 			// Mail payments a backfill misdated (migration 360): the SMS of the same payment wins.
 			if mailRepeats, err = capture.DropEmailRepeats(ctx, tx, *c.hh, r.now()); err != nil {
+				return
+			}
+			// Statement lines next: a statement reading taken back is undone, and every line meets
+			// the alerts of its payment (any member's) before anything books those alerts again.
+			if undone, err = ingest.ReverseVoided(ctx, tx, *c.hh); err != nil {
+				return
+			}
+			if stmts, err = capture.ReconcileStatements(ctx, tx, *c.hh, r.now()); err != nil {
+				return
+			}
+			if openings, err = ingest.SyncOpenings(ctx, tx, *c.hh); err != nil {
 				return
 			}
 			if funds, err = invest.BookFunds(ctx, tx, *c.hh, r.now()); err != nil {
@@ -570,7 +585,8 @@ func (r *Runner) runOne(ctx context.Context, c *claimed) (any, error) {
 			return
 		})
 		return map[string]any{"transfers_paired": paired, "card_payments_filed": cardPaid, "investment_settlements": funds, "entries_attributed": attributed,
-			"settle_ups": suggested, "mail_repeats_left_out": mailRepeats}, err
+			"settle_ups": suggested, "mail_repeats_left_out": mailRepeats, "statement_lines": stmts,
+			"statement_lines_undone": undone, "openings": openings}, err
 
 	case KindOblig:
 		// Subscriptions detected, entries matched, card bills opened, then escalations.
