@@ -137,6 +137,11 @@ func SyncOpenings(ctx context.Context, q db.Q, hh int64) (int, error) {
 		FROM balance_assertion b WHERE b.household_id = $1 AND b.raw_event_id IS NOT NULL
 		  AND NOT EXISTS (SELECT 1 FROM balance_assertion o WHERE o.account_id = b.account_id AND o.as_of = b.as_of
 		      AND o.balance_paise <> b.balance_paise)
+		  -- A statement's opening balance dated inside an older statement's period: the older one's
+		  -- own lines and balances decide that day (a line valued across the edge counts on both).
+		  AND NOT EXISTS (SELECT 1 FROM statement_import si JOIN statement_import o ON o.registry_id = si.registry_id AND o.id <> si.id
+		      WHERE si.raw_event_id = b.raw_event_id AND b.as_of = si.period_from - 1
+		        AND b.as_of BETWEEN o.period_from AND o.period_to)
 		ORDER BY b.account_id, b.as_of, b.id`, hh)
 	if err != nil {
 		return 0, err
