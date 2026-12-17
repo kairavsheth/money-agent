@@ -474,6 +474,23 @@ func (in *Intake) process(ctx context.Context, a attachment, hint string, opt Op
 		// The text layer's figures don't add up; docling may read it properly. Leave it for /tick.
 		return in.setStatus(ctx, a, "pending", map[string]any{"reason": "waiting for docling"}, nil, nil)
 	}
+	if err == nil && useDocling && len(st.Parts) == 0 {
+		if problems := statement.Check(st); len(problems) > 0 {
+			// Neither the text layer nor docling reads it so that its figures add up. A reading like
+			// that drops or misplaces lines, and its balances then open "missing payment" cards for
+			// money that was never missing: never import it. The backfill processor reads it instead;
+			// only when its reading fails too does the member hear about the file.
+			queued, err := in.askReader(ctx, a, data, ropt.Passwords)
+			if err != nil {
+				return err
+			}
+			if queued {
+				return in.setStatus(ctx, a, "pending", map[string]any{"reason": "waiting for the backfill processor",
+					"why": strings.Join(problems, "; ")}, nil, nil)
+			}
+			return in.fail(ctx, a, "unreadable", "its figures don't add up however it is read: "+strings.Join(problems, "; "), "")
+		}
+	}
 	if err != nil {
 		switch {
 		case errors.Is(err, statement.ErrLocked):

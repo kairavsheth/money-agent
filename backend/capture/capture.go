@@ -549,9 +549,10 @@ func Propose(ctx context.Context, q db.Q, c Caller, src Source, p Parsed, confid
 	if accID != nil {
 		if _, err := q.Exec(ctx, `UPDATE txn_proposal SET entry_id = (
 			SELECT e.id FROM journal_entry e JOIN posting po ON po.entry_id = e.id
-			JOIN raw_event r ON r.id = e.raw_event_id AND r.source = 'csv'
+			JOIN raw_event r ON r.id = e.raw_event_id AND r.source = 'csv' AND r.source_ref LIKE 'stmt:%'
 			WHERE e.household_id = $2 AND po.account_id = $3 AND po.amount_paise = $4
-			  AND e.entry_date BETWEEN $5::date - 3 AND $5::date + 3
+			  AND e.entry_date BETWEEN $5::date - 3 AND $5::date + 3 AND e.reverses_id IS NULL
+			  AND NOT EXISTS (SELECT 1 FROM journal_entry x WHERE x.reverses_id = e.id)
 			  AND NOT EXISTS (SELECT 1 FROM txn_proposal x WHERE x.entry_id = e.id)
 			ORDER BY abs(e.entry_date - $5::date), e.id LIMIT 1)
 			WHERE id = $1`, pid, c.HouseholdID, *accID, signed(p), occurred.In(IST).Format("2006-01-02")); err != nil {

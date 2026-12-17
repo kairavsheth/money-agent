@@ -28,6 +28,9 @@ type Gap struct {
 // Diff is what went missing between the previous assertion and this one.
 func (g Gap) Diff() int64 { return g.Expected - g.Ledger - g.Prior }
 
+// timingDays: a gap that closes again within this many days is a dating difference.
+const timingDays = 7
+
 // CheckAssertions compares every balance assertion with the ledger. One missing payment leaves every
 // later daily balance off by the same amount, so a card opens only where the gap changes: one per
 // stretch between two assertions in which money went missing, for the account's legal owner (or
@@ -62,6 +65,7 @@ func CheckAssertions(ctx context.Context, q db.Q, householdID int64) ([]Gap, err
 		return nil, err
 	}
 	var gaps []Gap
+	var changes []row
 	keys := []string{}
 	var account int64 = -1
 	var prior int64
@@ -77,6 +81,23 @@ func CheckAssertions(ctx context.Context, q db.Q, householdID int64) ([]Gap, err
 			continue
 		}
 		prior = x.g.Expected - x.g.Ledger
+		changes = append(changes, x)
+	}
+	// A payment the books date a few days off the statement (an alert matched to the neighbouring
+	// line of the same amount, a value date across a statement's edge) opens a gap that the next
+	// change closes again: no money is missing, so no card.
+	timing := map[int]bool{}
+	for i := 0; i+1 < len(changes); i++ {
+		a, b := changes[i].g, changes[i+1].g
+		if a.AccountID == b.AccountID && a.Diff() == -b.Diff() && b.AsOf.Sub(a.AsOf) <= timingDays*24*time.Hour {
+			timing[i], timing[i+1] = true, true
+			i++
+		}
+	}
+	for i, x := range changes {
+		if timing[i] {
+			continue
+		}
 		gaps = append(gaps, x.g)
 		key := fmt.Sprintf("gap:%d:%d:%d", x.g.AccountID, x.g.AssertionID, x.g.Diff())
 		keys = append(keys, key)
