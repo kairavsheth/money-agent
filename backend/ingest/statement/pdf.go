@@ -189,7 +189,9 @@ func Read(ctx context.Context, data []byte, opt ReadOptions) (*Statement, error)
 			var dst *Statement
 			if dst, err = Parse(md); err == nil {
 				dst.Source = "docling"
-				if n := AccountsIn(md); n > 1 {
+				// The text layer counts the accounts too: a reading of one account of two is a part,
+				// however it was converted.
+				if n := max(accounts, AccountsIn(md)); n > 1 {
 					dst.Accounts = n
 				}
 				problems := Check(dst)

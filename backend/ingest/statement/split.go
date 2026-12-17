@@ -60,6 +60,9 @@ func parseParts(md []byte) []*Statement {
 	}
 	var out []*Statement
 	for _, s := range secs {
+		if !hasRows(s) {
+			continue
+		}
 		st, err := Parse(s)
 		if err != nil || len(Check(st)) > 0 {
 			return nil
@@ -67,11 +70,30 @@ func parseParts(md []byte) []*Statement {
 		st.Source = "docling"
 		out = append(out, st)
 	}
+	if len(out) < 2 {
+		return nil
+	}
 	return out
 }
 
 // accountValueRe takes the number from an account header line ("Account Number : XX9270  Branch").
-var accountValueRe = regexp.MustCompile(`(?i)^\s*(?:account|a/c)\s*(?:no|number)\.?\s*:\s*(\S+)`)
+// Docling's Markdown may put the label and the number in table cells ("| Account Number | XX9270 |").
+var accountValueRe = regexp.MustCompile(`(?i)^[\s|*]*(?:account|a/c)\s*(?:no|number)\.?[\s|*]*:?[\s|*]*([^\s|*]+)`)
+
+// datedRowRe is a transaction line: it opens with a date ("04/04/2026  IB FUNDS TRANSFER",
+// "| 04/04/2026 | ...").
+var datedRowRe = regexp.MustCompile(`^[\s|]*\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}\b`)
+
+// hasRows reports whether a section holds any transaction line. A combined statement prints an
+// account with nothing in the period as a header and no table; there is nothing of it to read.
+func hasRows(sec []byte) bool {
+	for _, l := range Lines(sec) {
+		if datedRowRe.MatchString(l) {
+			return true
+		}
+	}
+	return false
+}
 
 // accountOf is the last 4 digits an account header line names, or "".
 func accountOf(line string) string {
@@ -82,12 +104,19 @@ func accountOf(line string) string {
 	return Last4(m[1])
 }
 
-// AccountsIn counts the different accounts a statement's header lines name. A bank's combined
-// statement names several, one section each; its page headers repeat each one.
+// AccountsIn counts the different accounts with transactions in a statement: a bank's combined
+// statement has one section per account (its page headers repeat the number); a section with no
+// transaction line has nothing to read and isn't counted.
 func AccountsIn(text []byte) int {
 	seen := map[string]bool{}
-	for _, l := range Lines(text) {
-		if a := accountOf(l); a != "" {
+	for _, sec := range splitText(text) {
+		a := ""
+		for _, l := range Lines(sec) {
+			if a = accountOf(l); a != "" {
+				break
+			}
+		}
+		if hasRows(sec) {
 			seen[a] = true
 		}
 	}
@@ -141,12 +170,18 @@ func parseTextParts(text []byte) []*Statement {
 	}
 	var out []*Statement
 	for _, s := range secs {
+		if !hasRows(s) {
+			continue
+		}
 		st, err := Parse(s)
 		if err != nil || len(Check(st)) > 0 {
 			return nil
 		}
 		st.Source = "pdf-text"
 		out = append(out, st)
+	}
+	if len(out) < 2 {
+		return nil
 	}
 	return out
 }

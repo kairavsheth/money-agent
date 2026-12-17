@@ -1,6 +1,8 @@
 package capture_test
 
 import (
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -97,6 +99,38 @@ func TestReconcilePostedCapture(t *testing.T) {
 	}
 	if b := e.balances(); b[bankName] != 4955000 || b["Expenses:Uncategorized"] != 0 {
 		t.Fatalf("balances after the re-read: %v", b)
+	}
+
+	// Taken back again and read by another reader whose wording differs: the line comes back on a
+	// new raw event, and the old one, still void, confirms nothing.
+	e.sys(func(tx pgx.Tx) error {
+		for _, q := range []string{
+			`CREATE TEMP TABLE old_line ON COMMIT DROP AS SELECT l.id, l.raw_event_id, l.entry_date, l.narration FROM journal_entry l
+			JOIN raw_event_entry k ON k.raw_event_id = l.raw_event_id AND k.kind = 'statement_line'
+			WHERE l.household_id = $1 AND l.reverses_id IS NULL AND l.id <> k.entry_id ORDER BY l.id LIMIT 1`,
+			`INSERT INTO statement_void (raw_event_id, household_id, why) SELECT raw_event_id, $1, 'test' FROM old_line`,
+			`CREATE TEMP TABLE new_raw ON COMMIT DROP AS SELECT r.* FROM raw_event r JOIN old_line o ON o.raw_event_id = r.id`,
+			`UPDATE new_raw SET id = nextval('raw_event_id_seq'), source_ref = source_ref || ':docling'`,
+			`INSERT INTO raw_event SELECT * FROM new_raw`,
+			`WITH e AS (INSERT INTO journal_entry (household_id, entry_date, narration, raw_event_id, created_by)
+			SELECT $1, o.entry_date, o.narration, n.id, 'system' FROM old_line o, new_raw n RETURNING id)
+		INSERT INTO posting (entry_id, account_id, amount_paise)
+			SELECT e.id, p.account_id, p.amount_paise FROM e, old_line o JOIN posting p ON p.entry_id = o.id`,
+		} {
+			if _, err := tx.Exec(e.ctx, strings.ReplaceAll(q, "$1", strconv.FormatInt(e.hh, 10))); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if b := e.balances(); b[bankName] != 4910000 {
+		t.Fatalf("expected the new reading's line: %v", b)
+	}
+	if res := e.reconcile(); res.Merged != 1 {
+		t.Fatalf("new reading's line: %+v", res)
+	}
+	if b := e.balances(); b[bankName] != 4955000 {
+		t.Fatalf("balances after the other reading: %v", b)
 	}
 }
 

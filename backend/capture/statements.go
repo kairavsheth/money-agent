@@ -99,7 +99,8 @@ func ReconcileStatements(ctx context.Context, q db.Q, hh int64, now time.Time) (
 		return res, err
 	}
 	// Captures on accounts with statement lines: waiting (nothing posted), or posted on their own
-	// entry that no statement line confirms yet.
+	// entry that no statement line confirms yet. A line of a reading taken back (statement_void)
+	// confirms nothing: the new reading's line (a new raw event when its wording differs) takes over.
 	cr, err := q.Query(ctx, `SELECT p.id, p.raw_event_id, p.registry_id, p.occurred_on,
 		  CASE p.direction WHEN 'debit' THEN -p.amount_paise ELSE p.amount_paise END, p.entry_id,
 		  COALESCE(p.reference, ''), COALESCE(p.counterparty, '')
@@ -112,7 +113,8 @@ func ReconcileStatements(ctx context.Context, q db.Q, hh int64, now time.Time) (
 		        WHERE e.id = p.entry_id AND e.raw_event_id = p.raw_event_id AND e.reverses_id IS NULL
 		          AND po.amount_paise = CASE p.direction WHEN 'debit' THEN -p.amount_paise ELSE p.amount_paise END
 		          AND NOT EXISTS (SELECT 1 FROM journal_entry x WHERE x.reverses_id = e.id)
-		          AND NOT EXISTS (SELECT 1 FROM raw_event_entry k WHERE k.entry_id = e.id AND k.kind = 'statement_line')))
+		          AND NOT EXISTS (SELECT 1 FROM raw_event_entry k WHERE k.entry_id = e.id AND k.kind = 'statement_line'
+		              AND NOT EXISTS (SELECT 1 FROM statement_void v WHERE v.raw_event_id = k.raw_event_id))))
 		ORDER BY p.occurred_on, p.id`, hh)
 	if err != nil {
 		return res, err
