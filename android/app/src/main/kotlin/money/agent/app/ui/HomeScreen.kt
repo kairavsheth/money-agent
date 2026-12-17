@@ -182,6 +182,7 @@ fun HomeScreen(vm: MainViewModel, openPage: (Page, Int?) -> Unit, openTxn: (entr
     var dictating by remember { mutableStateOf(false) }
     var paying by remember { mutableStateOf<PayTarget?>(null) }
     var editingAccount by remember { mutableStateOf<Long?>(null) }
+    var fundsOpen by remember { mutableStateOf<Long?>(null) }
     val undo by vm.undo.collectAsStateWithLifecycle()
     val questions by vm.cardQuestions.collectAsStateWithLifecycle()
 
@@ -241,6 +242,7 @@ fun HomeScreen(vm: MainViewModel, openPage: (Page, Int?) -> Unit, openTxn: (entr
                 "sources" -> openPage(Page.SOURCES, null)
                 "accounts" -> openPage(Page.ACCOUNTS, null)
                 "spending" -> overlay = Overlay.REVIEW
+                "funds" -> a.accountId?.let { fundsOpen = it }
             }
             CardAction.LINK_SPLITWISE -> vm.linkSplitwise { url -> openUrl(context, url) }
             CardAction.LINK_GMAIL -> {
@@ -354,6 +356,7 @@ fun HomeScreen(vm: MainViewModel, openPage: (Page, Int?) -> Unit, openTxn: (entr
     if (dictating) DictateSheet(vm) { dictating = false; vm.refreshHome() }
     paying?.let { t -> PayDialog(t, onDismiss = { paying = null }) }
     editingAccount?.let { id -> AccountEditor(vm, id.takeIf { it > 0 }) { editingAccount = null } }
+    fundsOpen?.let { id -> FundsSheet(vm, id, openTxn = { e -> openTxn(e, null) }) { fundsOpen = null } }
 }
 
 /** ☰, one "Search or ask" bar (a question typed there goes to Ask), Ask, and History. */

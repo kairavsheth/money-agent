@@ -406,3 +406,30 @@ func TestImportCAS(t *testing.T) {
 		t.Fatalf("other PAN: %v", err)
 	}
 }
+
+// The funds view lists every line of a funds account with the balance after it, and each balance
+// the broker reported next to the books that day.
+func TestFundsView(t *testing.T) {
+	f := setup(t)
+	f.importNotes("a.pdf", note("CN-020", "2024-09-10", "sell", 5, 15000, 2000, 2250), note("CN-021", "2024-09-20", "buy", 2, 10000, 2000, 1000))
+	reg := f.scalar(`SELECT registry_id FROM broker_funds WHERE household_id = $1 LIMIT 1`, f.hh)
+	var raw int64
+	f.must(f.d.Sys.QueryRow(f.ctx, `INSERT INTO raw_event (household_id, source, source_ref, received_at, body_redacted, content_sha256)
+		VALUES ($1, 'manual', 'fs1', now(), 'x', 'fs1') RETURNING id`, f.hh).Scan(&raw))
+	_, err := f.d.Sys.Exec(f.ctx, `INSERT INTO funds_statement (household_id, funds_registry_id, raw_event_id, as_of, closing_paise)
+		VALUES ($1, $2, $3, '2024-09-15', 100), ($1, $2, $3, '2024-09-01', 0)`, f.hh, reg, raw)
+	f.must(err)
+	v, err := invest.ViewFunds(f.ctx, f.d.Sys, reg)
+	f.must(err)
+	if len(v.Lines) != 2 || v.Lines[0].Date != "2024-09-20" || v.Lines[0].BalancePaise != v.BalancePaise ||
+		v.Lines[1].BalancePaise != v.Lines[1].AmountPaise || v.Lines[0].BalancePaise != v.Lines[1].BalancePaise+v.Lines[0].AmountPaise {
+		t.Fatalf("lines: %+v", v.Lines)
+	}
+	if len(v.Reports) != 2 || v.Reports[0].Date != "2024-09-15" || v.Reports[0].BooksPaise != v.Lines[1].BalancePaise ||
+		v.Reports[0].GapPaise != 100-v.Lines[1].BalancePaise || v.Reports[1].BooksPaise != 0 {
+		t.Fatalf("reports: %+v", v.Reports)
+	}
+	if _, err := invest.ViewFunds(f.ctx, f.d.Sys, 999999); !errors.Is(err, invest.ErrNoFunds) {
+		t.Fatalf("missing: %v", err)
+	}
+}

@@ -1709,6 +1709,18 @@ class MainViewModel @Inject constructor(
     private val _review = MutableStateFlow(ReviewUi())
     val review: StateFlow<ReviewUi> = _review
 
+    /** A broker funds account line by line, with the broker's reported balances. */
+    suspend fun fundsView(registryId: Long): Result<money.agent.core.api.FundsView> = withContext(Dispatchers.IO) {
+        val api = engine.api() ?: return@withContext Result.failure(IllegalStateException("Register this phone first"))
+        try {
+            Result.success(api.fundsView(registryId))
+        } catch (e: ApiException) {
+            Result.failure(IllegalStateException(if (e.status == 404) "This funds account isn't there any more" else friendly(e)))
+        } catch (e: IOException) {
+            Result.failure(IllegalStateException("Couldn't reach the server"))
+        }
+    }
+
     /** A Coming up row's detail (null with a message when it can't be read). */
     suspend fun dueDetail(ref: String): Result<money.agent.core.api.DueDetail> = withContext(Dispatchers.IO) {
         val api = engine.api() ?: return@withContext Result.failure(IllegalStateException("Register this phone first"))

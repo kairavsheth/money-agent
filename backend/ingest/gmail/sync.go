@@ -135,6 +135,9 @@ func (s *Syncer) Sync(ctx context.Context, id int64, deadline time.Time) (res Sy
 			return res, err
 		}
 	}
+	if err := s.fillSentTo(ctx, c); err != nil {
+		return res, err
+	}
 	tok, err := secrets.OpenBytes(s.Key, tokenLabel(c.id), c.sealed)
 	if err != nil {
 		return res, err
@@ -423,6 +426,24 @@ func Recipient(aliases map[string]int64, to []string, owner *int64, shared bool,
 	}
 }
 
+// SentTo is the address a message was sent to, as a card shows it: the alias that decided whose it
+// is, else the first address it names (To, Cc, Delivered-To), else the mailbox's own.
+func SentTo(aliases map[string]int64, to []string, mailbox string) string {
+	addrs := Addresses(to)
+	for _, a := range addrs {
+		if _, ok := aliases[a]; ok {
+			return a
+		}
+		if _, ok := aliases[unplus(a)]; ok {
+			return unplus(a)
+		}
+	}
+	if len(addrs) > 0 {
+		return addrs[0]
+	}
+	return strings.ToLower(mailbox)
+}
+
 // process triages and reads one batch. It returns the ids left undecided because the triage
 // model failed (they go back on the queue); everything else in the batch is done.
 func (s *Syncer) process(ctx context.Context, mb *Session, c conn, rules Rules, aliases map[string]int64, ids []string, res *SyncResult, model *modelState, lane *external.Lane) ([]string, error) {
@@ -558,7 +579,7 @@ func (s *Syncer) process(ctx context.Context, mb *Session, c conn, rules Rules, 
 		}
 		member, shared := Recipient(aliases, h.To, c.member, c.shared, c.linkedBy)
 		_, err = s.Intake.Receive(ctx, email.Envelope{HouseholdID: c.household, MemberID: member, From: Address(h.From),
-			To: c.address, Kind: v.Kind, GmailConnectionID: c.id, GmailID: h.ID, Shared: shared, ReceivedAt: h.Date}, raw)
+			To: c.address, SentTo: SentTo(aliases, h.To, c.address), Kind: v.Kind, GmailConnectionID: c.id, GmailID: h.ID, Shared: shared, ReceivedAt: h.Date}, raw)
 		if errors.Is(err, email.ErrNotEmail) {
 			s.log().Warn("gmail message is not readable mail", "connection", c.id, "gmail_id", h.ID)
 			continue

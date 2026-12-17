@@ -2,6 +2,7 @@ package home
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -25,5 +26,12 @@ func TestStatementCards(t *testing.T) {
 	c = inboxCards(InboxItem{ID: 3, Kind: "statement_locked", Payload: pay}, Env{})[0]
 	if c.Reply == nil || c.Reply.Path != "/email/attachments/9/reply" || c.Body == "" {
 		t.Fatalf("locked: %+v", c)
+	}
+	// The card says when the mail came and to which address of which mailbox.
+	pay, _ = json.Marshal(map[string]any{"attachment_id": 9, "from": "Groww <noreply@groww.in>",
+		"mail_sent_at": "2026-12-04T15:58:24Z", "mail_to": "kns@family.example", "mailbox": "inv@family.example"})
+	c = inboxCards(InboxItem{ID: 3, Kind: "statement_locked", Payload: pay}, Env{})[0]
+	if want := "Received 4 Dec 2026, 9:28 PM on kns@family.example (inv@family.example mailbox)"; !strings.Contains(c.Body, want) {
+		t.Fatalf("mail line: %q", c.Body)
 	}
 }

@@ -195,6 +195,9 @@ func TestAPI(t *testing.T) {
 	if st, _ := dad.json("POST", "/admin/jobs/settlements/run", nil); st != 200 {
 		t.Fatalf("run now after an old lease: %d", st)
 	}
+	if st, _ := dad.json("GET", "/funds/999999", nil); st != 404 {
+		t.Fatalf("funds view of no account: %d", st)
+	}
 	if st, _ := dad.json("POST", "/admin/jobs/no_such_job/run", nil); st != 409 {
 		t.Fatalf("unknown job: %d", st)
 	}

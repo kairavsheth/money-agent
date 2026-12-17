@@ -85,6 +85,8 @@ type Envelope struct {
 	HouseholdID, MemberID int64
 	From                  string // the sender's address
 	To                    string // the mailbox's address
+	// SentTo is the address the mail was sent to (the member's alias when one decided it).
+	SentTo string
 	// Kind is what the triage decided: "alert" (a bank or card transaction alert, read by the P2
 	// parsers) or "other" (orders, bookings, bills, subscriptions, refunds). "" means "alert". An
 	// email with a statement attachment is "statement" whatever this says.
@@ -215,10 +217,10 @@ func (in *Intake) Receive(ctx context.Context, env Envelope, raw []byte) (Result
 		res.RawEventID = id
 		if _, err := tx.Exec(ctx, `INSERT INTO email_message (raw_event_id, household_id, member_id, envelope_from, envelope_to,
 			header_from, subject, message_id, sent_at, object_key, size_bytes, kind, gmail_connection_id, gmail_id,
-			household_shared) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`,
+			household_shared, sent_to) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)`,
 			id, rt.household, rt.member, strings.ToLower(env.From), strings.ToLower(env.To), msg.From, subject,
 			nullStr(msg.MessageID), msg.Date, key, len(raw), res.Kind, nullID(env.GmailConnectionID), nullStr(env.GmailID),
-			env.Shared); err != nil {
+			env.Shared, nullStr(strings.ToLower(env.SentTo))); err != nil {
 			return err
 		}
 		for i, a := range atts {

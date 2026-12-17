@@ -30,6 +30,7 @@ func (s *Server) investRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /invest/contract-notes", s.importContractNotes)
 	mux.HandleFunc("POST /invest/cas", s.importCAS)
 	mux.HandleFunc("GET /invest/holdings", s.member(s.holdings))
+	mux.HandleFunc("GET /funds/{id}", s.member(s.fundsView))
 	mux.HandleFunc("POST /tax/capital-gains", taxOnly(s.capitalGains))
 	mux.HandleFunc("POST /invest/prices", s.member(s.setPrice))
 	mux.HandleFunc("GET /tax/harvest", taxOnly(s.taxPlan(s.harvest)))
@@ -434,4 +435,21 @@ func (s *Server) capitalGains(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 201, run)
+}
+
+// fundsView: a broker funds account line by line, with the broker's reported balances against the
+// books (the funds card's "See the lines").
+func (s *Server) fundsView(ctx context.Context, tx pgx.Tx, c auth.Caller, r *http.Request) (int, any, error) {
+	id, err := pathID(r)
+	if err != nil {
+		return 0, nil, err
+	}
+	v, err := invest.ViewFunds(ctx, tx, id)
+	if errors.Is(err, invest.ErrNoFunds) {
+		return 0, nil, apiErr{404, "no such funds account"}
+	}
+	if err != nil {
+		return 0, nil, err
+	}
+	return 200, v, nil
 }
