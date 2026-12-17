@@ -154,6 +154,51 @@ func TestAPI(t *testing.T) {
 		t.Fatalf("Dad's accounts: %d %v", st, out)
 	}
 
+	// The admin runs one job now; its schedule stays as it was.
+	if st, out := dad.json("POST", "/admin/jobs/settlements/run", nil); st != 200 || out["ok"] != true {
+		t.Fatalf("run now: %d %v", st, out)
+	}
+	var before, after time.Time
+	if err := d.Sys.QueryRow(ctx, `SELECT next_run_at FROM job WHERE kind = 'settlements'`).Scan(&before); err != nil {
+		t.Fatal(err)
+	}
+	if st, _ := dad.json("POST", "/admin/jobs/settlements/run", nil); st != 200 {
+		t.Fatalf("second run now: %d", st)
+	}
+	if err := d.Sys.QueryRow(ctx, `SELECT next_run_at FROM job WHERE kind = 'settlements'`).Scan(&after); err != nil {
+		t.Fatal(err)
+	}
+	if !before.Equal(after) {
+		t.Fatalf("schedule moved: %v -> %v", before, after)
+	}
+	var claimedAfter *time.Time
+	if err := d.Sys.QueryRow(ctx, `SELECT claimed_until FROM job WHERE kind = 'settlements'`).Scan(&claimedAfter); err != nil || claimedAfter != nil {
+		t.Fatalf("run now left the job claimed: %v %v", claimedAfter, err)
+	}
+	// A job the tick is running right now (claimed, not finished) is refused, and nothing moves.
+	if _, err := d.Sys.Exec(ctx, `UPDATE job SET claimed_until = now() + interval '10 minutes' WHERE kind = 'settlements'`); err != nil {
+		t.Fatal(err)
+	}
+	if st, _ := dad.json("POST", "/admin/jobs/settlements/run", nil); st != 409 {
+		t.Fatalf("run now on a running job: %d", st)
+	}
+	if err := d.Sys.QueryRow(ctx, `SELECT next_run_at FROM job WHERE kind = 'settlements'`).Scan(&after); err != nil {
+		t.Fatal(err)
+	}
+	if !before.Equal(after) {
+		t.Fatalf("schedule moved while running: %v -> %v", before, after)
+	}
+	// A lease that ran out (a crashed tick) doesn't block it.
+	if _, err := d.Sys.Exec(ctx, `UPDATE job SET claimed_until = now() - interval '1 minute' WHERE kind = 'settlements'`); err != nil {
+		t.Fatal(err)
+	}
+	if st, _ := dad.json("POST", "/admin/jobs/settlements/run", nil); st != 200 {
+		t.Fatalf("run now after an old lease: %d", st)
+	}
+	if st, _ := dad.json("POST", "/admin/jobs/no_such_job/run", nil); st != 409 {
+		t.Fatalf("unknown job: %d", st)
+	}
+
 	// /tick needs the scheduler's token.
 	req, _ := http.NewRequest("POST", srv.URL+"/tick", nil)
 	resp, _ := http.DefaultClient.Do(req)

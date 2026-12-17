@@ -7,6 +7,7 @@
 //	backfillworker get   "/external/items?kind=sms_parse&limit=50"
 //	backfillworker post  /external/answers answers.json     (or - for stdin)
 //	backfillworker post  /external/release
+//	backfillworker post  /admin/jobs/settlements/run       (run a job now; its schedule stays)
 //
 // The key file (-key, default $BACKFILL_WORKER_KEY or ~/.config/money-agent/backfill-worker.json)
 // holds the URL, the device id and the private key. Revoking the device in the app ends its access.

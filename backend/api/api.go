@@ -110,6 +110,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /contacts", s.system(s.listContacts))
 	mux.HandleFunc("POST /contacts", s.system(s.linkContacts))
 	mux.HandleFunc("POST /tick", s.tick)
+	mux.HandleFunc("POST /admin/jobs/{kind}/run", s.runJob)
 	mux.HandleFunc("POST /email/attachments/{id}/import", s.importAttachment)
 	mux.HandleFunc("POST /email/attachments/{id}/reply", s.replyAttachment)
 	s.gmailRoutes(mux)

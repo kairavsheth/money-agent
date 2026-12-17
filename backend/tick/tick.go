@@ -263,8 +263,11 @@ type claimed struct {
 
 func (r *Runner) claim(ctx context.Context) (*claimed, error) {
 	var c claimed
-	err := r.Sys.QueryRow(ctx, `UPDATE job SET next_run_at = now() + $1::interval
-		WHERE id = (SELECT id FROM job WHERE next_run_at <= now() ORDER BY next_run_at, id FOR UPDATE SKIP LOCKED LIMIT 1)
+	// claimed_until marks the job as running until it finishes (or the lease runs out), so the
+	// admin hook (RunNow) can't start it in parallel, and a job the hook is running isn't taken here.
+	err := r.Sys.QueryRow(ctx, `UPDATE job SET next_run_at = now() + $1::interval, claimed_until = now() + $1::interval
+		WHERE id = (SELECT id FROM job WHERE next_run_at <= now() AND (claimed_until IS NULL OR claimed_until < now())
+			ORDER BY next_run_at, id FOR UPDATE SKIP LOCKED LIMIT 1)
 		RETURNING id, kind, household_id, scope`, lease.String()).Scan(&c.id, &c.kind, &c.hh, &c.scope)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
@@ -346,7 +349,7 @@ func (r *Runner) Run(ctx context.Context) ([]JobResult, error) {
 			next = r.now()
 		}
 		if _, uerr := r.Sys.Exec(ctx, `UPDATE job SET last_run_at = now(), last_ok = $2, last_error = $3, runs = runs + 1,
-			next_run_at = $4 WHERE id = $1`, c.id, res.OK, errText, next); uerr != nil {
+			next_run_at = $4, claimed_until = NULL WHERE id = $1`, c.id, res.OK, errText, next); uerr != nil {
 			return out, uerr
 		}
 		out = append(out, res)
@@ -780,4 +783,52 @@ func SplitwiseFromEnv(baseURL string, composio *splitwise.Composio) func(c split
 		}
 		return splitwise.NewAPI(t, c.MemberID, baseURL, os.Getenv)
 	}
+}
+
+// ErrNoJob: RunNow found no job of that kind for the household (or it is running right now).
+var ErrNoJob = errors.New("tick: no such job, or it is running")
+
+// RunNow runs one household's job of a kind at once, for a member checking a fix (Kairav 2026-12-17:
+// "create some hooks which you can trigger for rereads ... don't change the frequencies"). Its
+// schedule is left as it was: next_run_at is put back after the run, so the regular runs come at
+// their usual times. A job the tick (or another hook call) is running right now is refused (ErrNoJob).
+func (r *Runner) RunNow(ctx context.Context, hh int64, kind, scope string) (JobResult, error) {
+	res := JobResult{Kind: kind, HouseholdID: &hh}
+	if err := r.ensureJobs(ctx); err != nil {
+		return res, err
+	}
+	// Claim it only if nobody is running it: claimed_until is set by the tick and by this hook for
+	// the length of a run. next_run_at is left alone, so the schedule stays as it was.
+	var c claimed
+	err := r.Sys.QueryRow(ctx, `WITH j AS (SELECT id FROM job WHERE household_id = $1 AND kind = $2
+			AND ($4 = '' OR scope = $4) AND (claimed_until IS NULL OR claimed_until < now())
+			ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED)
+		UPDATE job SET claimed_until = now() + $3::interval FROM j WHERE job.id = j.id
+		RETURNING job.id, job.kind, job.household_id, job.scope`, hh, kind, lease.String(), scope).
+		Scan(&c.id, &c.kind, &c.hh, &c.scope)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return res, ErrNoJob
+	}
+	if err != nil {
+		return res, err
+	}
+	res.Scope = c.scope
+	if r.Budget == 0 {
+		ctx = context.WithValue(ctx, runEndKey{}, time.Now().Add(defaultBudget))
+	} else {
+		ctx = context.WithValue(ctx, runEndKey{}, time.Now().Add(r.Budget))
+	}
+	detail, err := r.runOne(ctx, &c)
+	res.Detail = detail
+	res.OK = err == nil
+	var errText *string
+	if err != nil {
+		res.Error = err.Error()
+		errText = &res.Error
+	}
+	if _, uerr := r.Sys.Exec(context.WithoutCancel(ctx), `UPDATE job SET last_run_at = now(), last_ok = $2, last_error = $3,
+		runs = runs + 1, claimed_until = NULL WHERE id = $1`, c.id, res.OK, errText); uerr != nil {
+		return res, uerr
+	}
+	return res, nil
 }
