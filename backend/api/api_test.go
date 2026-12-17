@@ -154,6 +154,27 @@ func TestAPI(t *testing.T) {
 		t.Fatalf("Dad's accounts: %d %v", st, out)
 	}
 
+	// The admin runs one job now; its schedule stays as it was.
+	if st, out := dad.json("POST", "/admin/jobs/settlements/run", nil); st != 200 || out["ok"] != true {
+		t.Fatalf("run now: %d %v", st, out)
+	}
+	var before, after time.Time
+	if err := d.Sys.QueryRow(ctx, `SELECT next_run_at FROM job WHERE kind = 'settlements'`).Scan(&before); err != nil {
+		t.Fatal(err)
+	}
+	if st, _ := dad.json("POST", "/admin/jobs/settlements/run", nil); st != 200 {
+		t.Fatalf("second run now: %d", st)
+	}
+	if err := d.Sys.QueryRow(ctx, `SELECT next_run_at FROM job WHERE kind = 'settlements'`).Scan(&after); err != nil {
+		t.Fatal(err)
+	}
+	if !before.Equal(after) {
+		t.Fatalf("schedule moved: %v -> %v", before, after)
+	}
+	if st, _ := dad.json("POST", "/admin/jobs/no_such_job/run", nil); st != 409 {
+		t.Fatalf("unknown job: %d", st)
+	}
+
 	// /tick needs the scheduler's token.
 	req, _ := http.NewRequest("POST", srv.URL+"/tick", nil)
 	resp, _ := http.DefaultClient.Do(req)

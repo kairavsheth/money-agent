@@ -781,3 +781,49 @@ func SplitwiseFromEnv(baseURL string, composio *splitwise.Composio) func(c split
 		return splitwise.NewAPI(t, c.MemberID, baseURL, os.Getenv)
 	}
 }
+
+// ErrNoJob: RunNow found no job of that kind for the household (or it is running right now).
+var ErrNoJob = errors.New("tick: no such job, or it is running")
+
+// RunNow runs one household's job of a kind at once, for a member checking a fix (Kairav 2026-12-17:
+// "create some hooks which you can trigger for rereads ... don't change the frequencies"). Its
+// schedule is left as it was: next_run_at is put back after the run, so the regular runs come at
+// their usual times. A job claimed by a running tick is skipped (ErrNoJob).
+func (r *Runner) RunNow(ctx context.Context, hh int64, kind, scope string) (JobResult, error) {
+	res := JobResult{Kind: kind, HouseholdID: &hh}
+	if err := r.ensureJobs(ctx); err != nil {
+		return res, err
+	}
+	var c claimed
+	var next time.Time
+	err := r.Sys.QueryRow(ctx, `WITH j AS (SELECT id, next_run_at FROM job WHERE household_id = $1 AND kind = $2
+			AND ($4 = '' OR scope = $4) ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED)
+		UPDATE job SET next_run_at = now() + $3::interval FROM j WHERE job.id = j.id
+		RETURNING job.id, job.kind, job.household_id, job.scope, j.next_run_at`, hh, kind, lease.String(), scope).
+		Scan(&c.id, &c.kind, &c.hh, &c.scope, &next)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return res, ErrNoJob
+	}
+	if err != nil {
+		return res, err
+	}
+	res.Scope = c.scope
+	if r.Budget == 0 {
+		ctx = context.WithValue(ctx, runEndKey{}, time.Now().Add(defaultBudget))
+	} else {
+		ctx = context.WithValue(ctx, runEndKey{}, time.Now().Add(r.Budget))
+	}
+	detail, err := r.runOne(ctx, &c)
+	res.Detail = detail
+	res.OK = err == nil
+	var errText *string
+	if err != nil {
+		res.Error = err.Error()
+		errText = &res.Error
+	}
+	if _, uerr := r.Sys.Exec(ctx, `UPDATE job SET last_run_at = now(), last_ok = $2, last_error = $3, runs = runs + 1,
+		next_run_at = $4 WHERE id = $1`, c.id, res.OK, errText, next); uerr != nil {
+		return res, uerr
+	}
+	return res, nil
+}

@@ -636,11 +636,7 @@ func reconcileFunds(ctx context.Context, q db.Q, hh int64, now time.Time, report
 	}
 
 	if !report {
-		// Cards already asked follow the books between daily reports (a fix, a late contract note):
-		// their figures update, and one that now agrees closes.
-		n, err := refreshFundsCards(ctx, q, hh)
-		res.Resolved += n
-		return res, err
+		return res, nil
 	}
 	if err := reportFunds(ctx, q, hh, today, lines, ambiguous, res); err != nil {
 		return nil, err
@@ -1146,56 +1142,6 @@ func checkFundsStatements(ctx context.Context, q db.Q, hh int64, since time.Time
 		}
 	}
 	return opened, nil
-}
-
-// refreshFundsCards recomputes each open funds_mismatch card against today's books: retitled while
-// the gap remains, resolved once the books agree. It returns how many it resolved.
-func refreshFundsCards(ctx context.Context, q db.Q, hh int64) (int, error) {
-	rows, err := q.Query(ctx, `SELECT i.id, s.id, s.funds_registry_id, r.account_id, r.institution, f.client_code, s.as_of, s.closing_paise
-		FROM inbox_item i
-		JOIN funds_statement s ON s.id = (i.payload->>'funds_statement_id')::bigint AND s.household_id = i.household_id
-		JOIN broker_funds f ON f.registry_id = s.funds_registry_id JOIN account_registry r ON r.id = f.registry_id
-		WHERE i.household_id = $1 AND i.kind = 'funds_mismatch' AND i.status = 'open'`, hh)
-	if err != nil {
-		return 0, err
-	}
-	type card struct {
-		item, st, reg, acc int64
-		inst, code         string
-		asOf               time.Time
-		closing            int64
-	}
-	var cs []card
-	var c card
-	if _, err := pgx.ForEachRow(rows, []any{&c.item, &c.st, &c.reg, &c.acc, &c.inst, &c.code, &c.asOf, &c.closing},
-		func() error { cs = append(cs, c); return nil }); err != nil {
-		return 0, err
-	}
-	resolved := 0
-	for _, c := range cs {
-		ours, err := fundsBalance(ctx, q, c.acc, c.asOf)
-		if err != nil {
-			return 0, err
-		}
-		if ours == c.closing {
-			if _, err := q.Exec(ctx, `UPDATE inbox_item SET status = 'resolved', resolved_at = now() WHERE id = $1 AND status = 'open'`, c.item); err != nil {
-				return 0, err
-			}
-			resolved++
-			continue
-		}
-		title := fmt.Sprintf("%s (%s) says your funds were %s on %s; the books say %s, %s apart", c.inst, c.code,
-			signedRupees(c.closing), c.asOf.Format("2 Jan 2006"), signedRupees(ours), rupeesText(c.closing-ours))
-		pj, err := json.Marshal(map[string]any{"funds_statement_id": c.st, "funds_registry_id": c.reg, "as_of": c.asOf.Format("2006-01-02"),
-			"statement_paise": c.closing, "books_paise": ours, "difference_paise": c.closing - ours})
-		if err != nil {
-			return 0, err
-		}
-		if _, err := q.Exec(ctx, `UPDATE inbox_item SET title = $2, payload = $3 WHERE id = $1 AND title <> $2`, c.item, title, pj); err != nil {
-			return 0, err
-		}
-	}
-	return resolved, nil
 }
 
 func signedRupees(p int64) string {
