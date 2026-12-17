@@ -66,7 +66,15 @@ func TestCombinedTextLayer(t *testing.T) {
 		len(parts[0].Transactions) != 2 || len(parts[1].Transactions) != 2 {
 		t.Fatalf("parts %+v", parts)
 	}
-	broken := []byte(fmt.Sprintf(combinedText, "Nothing to show for this period"))
+	// An account with nothing in the period has no table: there is nothing of it to read.
+	empty := []byte(fmt.Sprintf(combinedText, "No transactions in this period"))
+	if n := AccountsIn(empty); n != 1 {
+		t.Fatalf("accounts with transactions %d", n)
+	}
+	if st, err := Parse(empty); err != nil || len(Check(st)) > 0 || Last4(st.Entity) != "9253" {
+		t.Fatalf("empty second account: %+v %v", st, err)
+	}
+	broken := []byte(fmt.Sprintf(combinedText, "05/04/26  UPI-SHOP  see overleaf"))
 	if parseTextParts(broken) != nil {
 		t.Fatal("a section that doesn't read still gave parts")
 	}
@@ -77,5 +85,22 @@ func TestCombinedTextLayer(t *testing.T) {
 	st.Accounts = AccountsIn(broken)
 	if len(Check(st)) == 0 {
 		t.Fatal("a reading of one account of two passed the check")
+	}
+}
+
+// Docling may put an account header in table cells; the count still sees both accounts.
+func TestAccountsInMarkdownCells(t *testing.T) {
+	md := "| Account Number | : XX9253 |\n|---|---|\n\n| Date | Narration | Withdrawal Amt | Deposit Amt | Closing Balance |\n|---|---|---|---|---|\n| 01/10/2026 | UPI-SHOP | 100.00 |  | 900.00 |\n\n" +
+		"| Account Number | : XX6222 |\n|---|---|\n\n| Date | Narration | Withdrawal Amt | Deposit Amt | Closing Balance |\n|---|---|---|---|---|\n| 30/10/2026 | INTEREST |  | 12.00 | 1,927.00 |\n"
+	if n := AccountsIn([]byte(md)); n != 2 {
+		t.Fatalf("accounts %d", n)
+	}
+	st, err := Parse([]byte(md))
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Accounts = AccountsIn([]byte(md))
+	if len(Check(st)) == 0 {
+		t.Fatal("one account of two passed")
 	}
 }
