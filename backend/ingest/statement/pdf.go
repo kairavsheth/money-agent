@@ -152,9 +152,20 @@ func Read(ctx context.Context, data []byte, opt ReadOptions) (*Statement, error)
 	if err != nil {
 		return nil, err
 	}
+	// A combined statement (one file, several accounts): each account's section is read on its own.
+	accounts := AccountsIn(text)
+	if accounts > 1 {
+		if parts := parseTextParts(text); parts != nil {
+			parts[0].Parts = parts[1:]
+			return parts[0], nil
+		}
+	}
 	st, parseErr := Parse(text)
 	if parseErr == nil {
 		st.Source = "pdf-text"
+		if accounts > 1 {
+			st.Accounts = accounts
+		}
 		if len(Check(st)) == 0 {
 			return st, nil
 		}
@@ -178,6 +189,9 @@ func Read(ctx context.Context, data []byte, opt ReadOptions) (*Statement, error)
 			var dst *Statement
 			if dst, err = Parse(md); err == nil {
 				dst.Source = "docling"
+				if n := AccountsIn(md); n > 1 {
+					dst.Accounts = n
+				}
 				problems := Check(dst)
 				if len(problems) == 0 || st == nil {
 					dst.Warnings = append(dst.Warnings, problems...)
@@ -237,6 +251,9 @@ func Check(st *Statement) []string {
 		if min(abs(*c-(*o+net)), abs(*c-(*o-net))) > 99 {
 			problems = append(problems, "the summary's opening balance plus the transactions is not its closing balance")
 		}
+	}
+	if read := 1 + len(st.Parts); st.Accounts > read {
+		problems = append(problems, fmt.Sprintf("the file holds %d accounts but only %d was read", st.Accounts, read))
 	}
 	return problems
 }
