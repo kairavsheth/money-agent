@@ -196,3 +196,15 @@ func TestIsFundsStatement(t *testing.T) {
 		}
 	}
 }
+
+// A broker's market digest names "withdrawal" in passing and prints share prices: no payout is read
+// from it (prod 2026-12-02: a share price became a ₹3,450 payout).
+func TestDigestIsNotAPayout(t *testing.T) {
+	body := "Markets Digest\n\n02 December 2026\n\nSensex 83,630.69\n\n" +
+		"FPIs saw net withdrawal from equities this month, the third in a row, amid global worries and a weaker rupee " +
+		"that kept foreign desks cautious through the week; analysts expect flows to steady once results season ends.\n\n" +
+		"Top Gainers\n\nNIFTY 50\n\nSynthetic Retail\n\nRs 3,450.00\n\n▲ 3.76%\n\nSynthetic Ports\n\nRs 1,904.00\n"
+	if p, err := ParseKnownPayout("Groww <noreply@groww.in>", "Forex reserves up, and more\n"+body); err == nil {
+		t.Fatalf("read a payout of %d from a digest", p.AmountPaise)
+	}
+}

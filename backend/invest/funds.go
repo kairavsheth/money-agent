@@ -346,6 +346,46 @@ func undoMarketMail(ctx context.Context, q db.Q, hh int64, now time.Time) (int, 
 	return undone, nil
 }
 
+// undoReversedLines drops broker transfers whose bank entry has since been reversed (a statement
+// line taken back because an SMS of the same payment is in the books, or a reading that didn't add
+// up), reversing the reclassification into the funds account with it. Without this the funds account
+// kept the money twice: prod 2026-12-17, twelve NJ 3530 pay-ins (₹6.95 lakh) whose statement lines
+// capture.ReconcileStatements took back while their SMS copies were booked too. Idempotent.
+func undoReversedLines(ctx context.Context, q db.Q, hh int64) (int, error) {
+	rows, err := q.Query(ctx, `SELECT t.entry_id, t.reclass_entry_id FROM broker_transfer t
+		WHERE t.household_id = $1 AND EXISTS (SELECT 1 FROM journal_entry x WHERE x.reverses_id = t.entry_id)`, hh)
+	if err != nil {
+		return 0, err
+	}
+	type gone struct {
+		entry   int64
+		reclass *int64
+	}
+	var list []gone
+	var g gone
+	if _, err := pgx.ForEachRow(rows, []any{&g.entry, &g.reclass}, func() error { list = append(list, g); return nil }); err != nil {
+		return 0, err
+	}
+	for _, g := range list {
+		if _, err := q.Exec(ctx, `DELETE FROM broker_transfer WHERE entry_id = $1`, g.entry); err != nil {
+			return 0, err
+		}
+		if g.reclass == nil {
+			continue
+		}
+		var reversed bool
+		if err := q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM journal_entry WHERE reverses_id = $1)`, *g.reclass).Scan(&reversed); err != nil {
+			return 0, err
+		}
+		if !reversed {
+			if _, err := ledger.Reverse(ctx, q, hh, *g.reclass, "Undone: its bank line was taken back", "system"); err != nil {
+				return 0, err
+			}
+		}
+	}
+	return len(list), nil
+}
+
 // reclassify moves a bank line's other side (Uncategorized, usually) into account, and returns the
 // bank entry and the reclassifying entry (nil for a proposal, which is placed straight there).
 func reclassify(ctx context.Context, q db.Q, hh int64, b bankLine, account int64, narration string, now time.Time) (entry int64, reclass *int64, err error) {
@@ -408,6 +448,7 @@ type FundsResult struct {
 	FundsMismatches int `json:"funds_mismatch_items"`
 	Resolved        int `json:"items_resolved"`
 	Undone          int `json:"market_mail_transfers_undone"`
+	ReversedLines   int `json:"reversed_line_transfers_undone"`
 }
 
 // ReconcileFunds books the household's bank entries with brokers as transfers with their funds
@@ -431,6 +472,9 @@ func reconcileFunds(ctx context.Context, q db.Q, hh int64, now time.Time, report
 		return nil, err
 	}
 	if res.Undone, err = undoMarketMail(ctx, q, hh, now); err != nil {
+		return nil, err
+	}
+	if res.ReversedLines, err = undoReversedLines(ctx, q, hh); err != nil {
 		return nil, err
 	}
 	lines, err := openBankLines(ctx, q, hh, today.Add(-fundsLookback))
