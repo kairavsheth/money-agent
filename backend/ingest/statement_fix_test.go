@@ -110,7 +110,7 @@ func TestSyncOpeningsAndVoids(t *testing.T) {
 		})
 	}
 	dec := monthCSV("01/12/2026", "31/12/2026", "50,000.00", "05/12/2026", "UPI/Swiggy", "450.00", "49,550.00")
-	if r := imp("dec.csv", dec); r.RowsNew != 1 || r.OpeningPaise == nil {
+	if r := imp("dec.csv", dec); r.RowsNew != 1 {
 		t.Fatalf("december: %+v", r)
 	}
 	check(0)

@@ -232,14 +232,15 @@ func ImportStatement(ctx context.Context, q db.Q, req ImportRequest) (ImportResu
 	}
 	res.PeriodFrom, res.PeriodTo = &first, &last
 
-	// Opening balance: from the first running balance, else the summary's opening balance, else the
-	// closing balance less every line. It is always asserted; it is posted only for an account with
-	// no history yet (SyncOpenings keeps the opening right as alerts and older statements come in).
+	// Opening balance, only for an account with no history yet: from the first running balance, else
+	// the summary's opening balance, else the closing balance less every line. For an account with
+	// history, SyncOpenings keeps the opening right at its earliest balance as alerts and older
+	// statements come in.
 	var hasHistory bool
 	if err := q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM posting WHERE account_id = $1)`, accID).Scan(&hasHistory); err != nil {
 		return res, err
 	}
-	{
+	if !hasHistory {
 		var opening *int64
 		switch {
 		case rows[0].Balance != nil:
@@ -258,7 +259,7 @@ func ImportStatement(ctx context.Context, q db.Q, req ImportRequest) (ImportResu
 		if opening != nil {
 			day := first.AddDate(0, 0, -1)
 			res.OpeningPaise = opening
-			if *opening != 0 && !hasHistory {
+			if *opening != 0 {
 				eq, err := ledger.SystemAccount(ctx, q, req.HouseholdID, ledger.KeyOpeningBalances)
 				if err != nil {
 					return res, err
