@@ -75,7 +75,11 @@ class RuleEngine(private val engine: ExpenseSmsEngine) {
         )
     }
 
-    /** The stated date when it differs from the day the SMS came (its start), else the SMS time. */
+    /**
+     * The stated date when it differs from the day the SMS came, at the stated time when the SMS
+     * gives one ("On 2026-04-14:23:47:58"), else the day's start; else the SMS time. A late SMS kept
+     * at the day's start missed the bank's e-mail alert for the same spend (2026-12-17).
+     */
     private fun occurredAt(m: ParsedExpenseMessage, receivedAt: OffsetDateTime): OffsetDateTime {
         val zone = receivedAt.offset
         val r = runCatching {
@@ -83,7 +87,9 @@ class RuleEngine(private val engine: ExpenseSmsEngine) {
                 receivedAt.toInstant().toEpochMilli(), zone)
         }.getOrNull() ?: return receivedAt
         if (r.fellBack || r.date == receivedAt.toLocalDate() || r.date.isAfter(receivedAt.toLocalDate())) return receivedAt
-        return r.date.atStartOfDay().atOffset(zone)
+        val t = statedTime(m.fields["date"]) ?: return r.date.atStartOfDay().atOffset(zone)
+        val at = r.date.atTime(t).atOffset(zone)
+        return if (at.isAfter(receivedAt)) r.date.atStartOfDay().atOffset(zone) else at
     }
 
     private fun kind(t: String?): AccountKind? = when (t?.lowercase()) {
@@ -98,6 +104,13 @@ class RuleEngine(private val engine: ExpenseSmsEngine) {
     companion object {
         private val VPA = Regex("""[a-z0-9._-]+@[a-z][a-z0-9.]*""")
         private val UTR = Regex("""\d{10,}""")
+        private val TIME = Regex("""(?:^|[\sT:,])([01]?\d|2[0-3]):([0-5]\d)(?::([0-5]\d))?\s*$""")
+
+        /** The 24-hour time at the end of a stated date ("2026-04-14:23:47:58" → 23:47:58), if any. */
+        fun statedTime(raw: String?): java.time.LocalTime? {
+            val g = TIME.find(raw?.trim() ?: return null)?.groupValues ?: return null
+            return java.time.LocalTime.of(g[1].toInt(), g[2].toInt(), g[3].ifEmpty { "0" }.toInt())
+        }
 
         /** The engine's bundled rules carry min_app_version 591 (the original app's numbering). */
         private const val ENGINE_VERSION = 1_000_000

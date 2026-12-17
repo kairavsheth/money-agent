@@ -95,3 +95,39 @@ func TestDropEmailRepeats(t *testing.T) {
 		t.Fatalf("list not emptied: %d", k)
 	}
 }
+
+// A late SMS that states only the day (kept as the day's start) and the bank's mail with the time are
+// one payment, and the payment takes the stated time (HDFC card, ₹5,539 Swiggy, 2026-12-17).
+func TestDayOnlySMSMatchesTimedMail(t *testing.T) {
+	e := setup(t)
+	y, m, d := e.base.Date()
+	day := time.Date(y, m, d, 0, 0, 0, 0, capture.IST)
+	ev := e.debit("late", 0, func(p *capture.Parsed) { p.Reference = ""; p.OccurredAt = &day })
+	ev.ReceivedAt = day.Add(31 * time.Hour) // the next morning
+	sms := e.one(e.kairav, ev)
+	if sms.Status != "new" {
+		t.Fatalf("sms: %+v", sms)
+	}
+	r := e.mail("timed", e.base)
+	if r.Status != "duplicate" || r.ProposalID == nil || *r.ProposalID != *sms.ProposalID {
+		t.Fatalf("mail with the time: %+v", r)
+	}
+	var at time.Time
+	e.sys(func(tx pgx.Tx) error {
+		return tx.QueryRow(e.ctx, `SELECT occurred_at FROM txn_proposal WHERE id = $1`, *sms.ProposalID).Scan(&at)
+	})
+	if !at.Equal(e.base) {
+		t.Fatalf("occurred_at %v, want the mail's %v", at, e.base)
+	}
+	// Another day's mail of the same amount is a payment of its own.
+	if r := e.mail("nextday", e.base.Add(24*time.Hour)); r.Status != "new" {
+		t.Fatalf("next day: %+v", r)
+	}
+}
+
+func TestDayOnly(t *testing.T) {
+	d := time.Date(2026, 4, 14, 0, 0, 0, 0, capture.IST)
+	if !capture.DayOnly(d) || !capture.DayOnly(d.Add(12*time.Hour)) || capture.DayOnly(d.Add(23*time.Hour+47*time.Minute)) {
+		t.Fatal("DayOnly")
+	}
+}

@@ -243,6 +243,7 @@ fun HomeScreen(vm: MainViewModel, openPage: (Page, Int?) -> Unit, openTxn: (entr
                 "accounts" -> openPage(Page.ACCOUNTS, null)
                 "spending" -> overlay = Overlay.REVIEW
                 "funds" -> a.accountId?.let { fundsOpen = it }
+                "payment" -> a.proposalId?.let { openTxn(null, it) }
             }
             CardAction.LINK_SPLITWISE -> vm.linkSplitwise { url -> openUrl(context, url) }
             CardAction.LINK_GMAIL -> {

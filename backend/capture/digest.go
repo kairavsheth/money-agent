@@ -72,7 +72,9 @@ func Digest(ctx context.Context, q db.Q, hh int64, now time.Time) (int, error) {
 			}
 		}
 		member := m
-		title := fmt.Sprintf("%d transaction(s) from today need a category (%s spent)", len(items), money.Format(total))
+		// Not "from today": a late alert or a mailbox read again brings older payments (home.digestCard
+		// names each with its date).
+		title := fmt.Sprintf("%d payment(s) still need a category (%s spent)", len(items), money.Format(total))
 		if _, err := inbox.Open(ctx, q, inbox.Item{HouseholdID: hh, MemberID: &member, Kind: "digest",
 			DedupeKey: fmt.Sprintf("digest:%d:%s", m, day), Title: title, Payload: map[string]any{"items": items}}); err != nil {
 			return 0, err
