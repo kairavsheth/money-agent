@@ -124,10 +124,10 @@ func (s *Syncer) setAside(ctx context.Context, household, raw int64) (int64, err
 }
 
 // fillSentTo reads the address that mail stored before email_message.sent_to existed was sent to,
-// from the stored raw mail, a batch at a time (migration 505; statement cards show it).
+// from the stored raw mail, 50 a sync (each is an R2 read inside the sync's time) (migration 505; statement cards show it).
 func (s *Syncer) fillSentTo(ctx context.Context, c conn) error {
 	rows, err := s.Sys.Query(ctx, `SELECT raw_event_id, object_key FROM email_message
-		WHERE gmail_connection_id = $1 AND sent_to IS NULL ORDER BY raw_event_id DESC LIMIT 200`, c.id)
+		WHERE gmail_connection_id = $1 AND sent_to IS NULL ORDER BY raw_event_id DESC LIMIT 50`, c.id)
 	if err != nil {
 		return err
 	}

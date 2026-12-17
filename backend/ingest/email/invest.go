@@ -407,6 +407,9 @@ func (in *Intake) importNotes(ctx context.Context, a attachment, data []byte, f 
 	if res.AlreadyDone {
 		detail["already_imported"] = true
 	}
+	if res.BilledNew > 0 {
+		detail["dp_charges_booked"] = res.BilledNew
+	}
 	if len(res.Warnings) > 0 {
 		detail["warnings"] = res.Warnings
 	}
